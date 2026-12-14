@@ -121,6 +121,8 @@ Use `--emit check` for editor or CI validation. Both compilers report the target
 | C stage0 | `kinal-sema-v1` | Declaration counts, `hir_unresolved_calls` and binary HIR statistics |
 | Self-hosted | `kinal-selfhost-sema-v1` | Unit and declaration counts, generic instances, `bound_expressions` and `unresolved_expressions` |
 
+Use `build --emit ast` to inspect syntax without loading dependencies. The compiler preserves the syntax of imported generic types even when their declarations are unavailable. For example, `List<List<int>>` can appear in a source-only summary. Use `--emit check` to resolve imports and check type arguments.
+
 Use `--emit tokens` to inspect spelling. Each token row contains its kind, one-based line and byte column, and the original bytes in uppercase hexadecimal. A leading UTF-8 BOM is excluded from the column count. The self-hosted compiler keeps token lists for lexical metrics and releases its references to them after dependency discovery in ordinary checks and backend builds. [Compiler time and memory measurements](../../benchmarks/README.md#source-token-storage)
 
 ### Target Platform

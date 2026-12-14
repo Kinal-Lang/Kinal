@@ -1,5 +1,15 @@
 # Testing Guide
 
+## Self-hosted compiler tests
+
+Run these commands from the source root after a [three-stage build](build.md). Use the exact executables produced by that build. On Windows, add `.exe` to both compiler paths.
+
+```sh
+python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --stage0 out/selfhost/stage1/kinal --compiler out/selfhost/stage3/kinal --out-dir out/selfhost/tests
+```
+
+The suite compares the first and third generations of the current sources. It exercises the parser, type checker, Native backend, KNC execution and CLI. See `out/selfhost/tests/results.json` for the results. Set `KINAL_VM_PATH` to the stage3 VM before running Python unit discovery separately.
+
 ## Native optimization tests
 
 Use the matching LLVM tools and host profile runtime. The first command covers levels, LTO, CPU attributes, fast math, project overrides, stripping, reports and the PGO training cycle. The second compares 22 kernels on Windows and requires a fresh results directory.
@@ -9,7 +19,7 @@ python -X utf8 tests/selfhost/check_native_optimization.py path/to/kinal out/nat
 python -X utf8 benchmarks/native_optimization.py path/to/kinal.exe out/native-bench --pgo
 ```
 
-This guide covers the C compiler (`apps/kinal`), the VM built with that compiler, and the shared runtime/standard library. Run commands from the repository root. Selfhost bootstrap and parity tests are separate workflows.
+The C maintenance tests below use the compiler in `apps/kinal`, the VM built with it, the shared runtime and the standard library.
 
 ## Build and Run
 

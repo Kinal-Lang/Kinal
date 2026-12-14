@@ -197,7 +197,8 @@ Static Async Function int Main()
 ```
 Kinal/
 ├── apps/
-│   ├── kinal/          # Kinal 编译器（C + LLVM）
+│   ├── kinal-selfhost/ # 自举编译器（Kinal）
+│   ├── kinal/          # 参考编译器（C）
 │   ├── kinal-lsp/      # LSP 语言服务器（C++）
 │   └── kinalvm/        # KinalVM 字节码虚拟机（用 Kinal 编写）
 ├── libs/
@@ -217,21 +218,13 @@ Kinal/
 
 ## 从源码构建
 
-**依赖：** Python 3.10+ · CMake 3.20+ · Ninja · LLVM/Clang
+自举编译器位于 `apps/kinal-selfhost`。按构建指南准备工具链并解压对应平台的 [Kinal 1.0.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0)。将 `--stage0-bundle` 指向含有 `kinal` 或 `kinal.exe` 的目录。
 
-```bash
-# 获取预构建 LLVM
-python x.py fetch llvm-prebuilt
-
-# 开发构建
-python x.py dev
-
-# 运行测试
-python x.py test
-
-# 发布构建
-python x.py dist
+```sh
+python x.py selfhost-bootstrap --stage0-bundle path/to/sdk --max-stage 3
 ```
+
+`out/selfhost/stage3/` 中的编译器应与 stage2 逐字节一致。使用本次生成的编译器运行[自举回归测试](dev/zh-CN/testing.md)。
 
 详见 [构建指南](dev/zh-CN/build.md)。
 
@@ -257,7 +250,7 @@ python x.py dist
 | `kinal vm build/run/disasm/pack` | KinalVM 字节码构建、检查、执行、打包 |
 | `kinal fmt` | 代码格式化 |
 | `kinal pkg build/info/unpack` | 包管理 |
-| `kinal-lsp` | LSP 语言服务器（VS Code 等编辑器补全、诊断） |
+| `kinal-lsp-server` | LSP 语言服务器（VS Code 等编辑器补全、诊断） |
 
 ---
 

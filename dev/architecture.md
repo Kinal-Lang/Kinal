@@ -6,7 +6,8 @@ Kinal/
 ├── CMakeLists.txt           # Root CMake configuration
 ├── x.py                     # Build entry script
 ├── apps/
-│   ├── kinal/               # Kinal compiler (C)
+│   ├── kinal-selfhost/      # SDK compiler (Kinal) and native bridge
+│   ├── kinal/               # Reference compiler (C)
 │   │   ├── include/kn/      # Compiler headers (version.h is generated in the build tree)
 │   │   └── src/             # Compiler source code
 │   ├── kinal-lsp/           # LSP language server (C++)
@@ -28,13 +29,20 @@ Kinal/
 
 ## Core Components
 
-- **Kinal Compiler** (`apps/kinal/`): Implemented in C, uses LLVM backend to generate native code or VM bytecode
+- The **SDK compiler** in [apps/kinal-selfhost](../apps/kinal-selfhost/README.md) is written in Kinal. Its two backends generate native code through LLVM and bytecode for KinalVM.
+- The **C compiler** in `apps/kinal/` supports maintenance builds and comparisons with earlier releases.
 - **KinalVM** (`apps/kinalvm/`): A bytecode virtual machine written in Kinal itself
 - **LSP Server** (`apps/kinal-lsp/`): C++ implementation providing IDE language support
 - **Runtime** (`libs/runtime/`): Target platform runtime library (C)
 - **Standard Library** (`libs/std/`): Standard library packages distributed as stdpkg
 
-## Compiler Pipeline
+## Self-hosted compiler
+
+`CompileSession` resolves sources, project profiles and package versions. The lexer and parser retain source locations on tokens and syntax nodes. The specializer materializes generic declarations as needed. `SemanticCompilation` checks visibility, resolves calls and builds typed HIR. The Native backend sends LLVM IR through the bridge in `apps/kinal-selfhost/bridge`. The KNC backend encodes instructions for KinalVM.
+
+CI uses the version in `SEED_TAG` to build stage1, then runs two more generations from the same sources. Stage2 and stage3 must agree byte for byte. The [release process](releasing.md) packages stage3 together with its VM, libraries and toolchain.
+
+## C reference compiler
 
 ```text
 Lexer -> Parser AST -> Sema -> Typed HIR slices (Call v1 + Binary v1) -> Native LLVM / KNC

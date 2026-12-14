@@ -8,7 +8,7 @@ The 1.1 SDK builds from the pinned 1.0.0 release using `python x.py selfhost-boo
 - CMake 3.20+
 - Ninja
 - LLVM/Clang toolchain (obtain via `python x.py fetch llvm-prebuilt`)
-- Zig (optional, for cross-compilation; obtain via `python x.py fetch zig-prebuilt`)
+- Zig (for target runtime builds, obtain via `python x.py fetch zig-prebuilt`)
 - OpenSSL command-line tool on `PATH` for HTTPS fixture tests (OpenSSL 1.1.1/3.x command syntax)
 
 HTTPS tests generate a fresh one-day localhost certificate and private key at
@@ -29,7 +29,20 @@ ready. A complete system installation can also be selected with `LLVM_DIR`.
 
 On an Intel Mac with Homebrew, run `python3 infra/scripts/install_macos_llvm.py`. It verifies the Intel LLVM and lld 21.1.8 bottles before installing them through Homebrew. On Apple Silicon, use `brew install llvm@21 lld@21`.
 
-## Common Commands
+## Build the SDK compiler
+
+Use the same [Kinal-ThirdParty](https://github.com/Kinal-Lang/Kinal-ThirdParty) revision as the checkout step in `.github/workflows/ci.yml`. Place it next to the Kinal repository. The bootstrap uses the LLVM manifests, cJSON and CivetWeb from that directory and uses Zig to build target runtime objects.
+
+Download the ZIP and its `SHA256SUMS-<host>.txt` from the [pinned release](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) into a directory such as `seed-download`. The following commands use Windows x64 as an example. Substitute your host tag and choose a destination that does not exist yet.
+
+```sh
+python -m infra.scripts.selfhost_release extract-seed seed-download v1.0.0 win-x64 out/selfhost/stage0-host
+python x.py selfhost-bootstrap --stage0-bundle out/selfhost/stage0-host --max-stage 3
+```
+
+The first command verifies the archive checksum and host architecture. The second builds three generations and writes `out/selfhost/bootstrap-report.json`. Use the resulting [stage1 and stage3 executables for regression tests](testing.md).
+
+## C maintenance commands
 
 ```bash
 # Check environment
@@ -44,7 +57,7 @@ python x.py dev --release
 # Run tests
 python x.py test
 
-# Build a release distribution
+# Build a C maintenance distribution
 python x.py dist
 ```
 
@@ -52,13 +65,14 @@ python x.py dist
 
 | Path | Description |
 |------|-------------|
+| `out/selfhost/stage3/` | Converged SDK compiler and KinalVM |
 | `out/build/host-debug/` | CMake build directory |
 | `out/stage/host-debug/` | Staged artifacts (compiler + VM + runtime) |
 | `artifacts/release/` | Release packages |
 
 ## Version Numbers
 
-Version numbers are controlled by the root `VERSION` file. CMake reads it during configuration and generates `generated/kn/version.h` in the build directory.
+The root `VERSION` file controls both component versions. Regenerate `apps/kinal-selfhost/src/IO/Kinal/Compiler/Core/BuildInfo.kn` with `python -m infra.scripts.x.compiler_metadata` and verify it with `--check`. CMake reads it during configuration and generates `generated/kn/version.h` in the build directory.
 
 KinalVM embeds the `kinalvm` component version through the generated
 `apps/kinalvm/src/IO/Kinal/VM/BuildInfo.kn` Unit. It is checked in so a clean
@@ -76,7 +90,7 @@ See [releasing.md](releasing.md) for details.
 
 ## Selecting and Checking a C Toolchain
 
-The commands in this guide build the C compiler, LSP and C-built VM; selfhost bootstrap is separate. The current hosted workflows select LLVM 21. When choosing a system LLVM, point LLVM_DIR at its CMake package directory and ensure the matching clang, libraries and target dependencies are available. Do not silently mix llvm-config/clang from another installed major version.
+The C maintenance commands build the reference compiler, its language server and KinalVM. The current hosted workflows select LLVM 21. When choosing a system LLVM, point LLVM_DIR at its CMake package directory and ensure the matching clang, libraries and target dependencies are available. Do not silently mix llvm-config/clang from another installed major version.
 
 ```bash
 python x.py status

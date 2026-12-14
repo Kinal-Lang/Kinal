@@ -121,6 +121,8 @@ kinal build [选项] <文件.kn> [文件2.kn ...]
 | C stage0 | `kinal-sema-v1` | 声明数量、`hir_unresolved_calls`、二元表达式 HIR 统计 |
 | 自举版 | `kinal-selfhost-sema-v1` | 单元数、声明数量、泛型实例数、`bound_expressions`、`unresolved_expressions` |
 
+使用 `build --emit ast` 可以在不加载依赖的情况下检查语法。即使没有读入导入类型的定义，编译器也能识别 `List<List<int>>` 这样的泛型类型。需要解析导入并检查类型实参时，使用 `--emit check`。
+
 需要检查词元原文时，使用 `--emit tokens`。每条记录包含词元类别、从 1 开始的行号和字节列号，以及用大写十六进制表示的原始字节。文件头的 UTF-8 BOM 不计入列号。自举编译器在统计词法指标时保留词元列表，常规语义检查和后端构建会在解析完依赖后释放对列表的引用。[编译耗时与内存实测](../../../benchmarks/README.md#source-token-storage)
 
 ### 目标平台

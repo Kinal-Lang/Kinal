@@ -1,5 +1,15 @@
 # 测试指南
 
+## 自举编译器测试
+
+完成[三阶段构建](build.md)后，在源码根目录运行以下命令。请使用本次构建的编译器，Windows 上给两处编译器路径加上 `.exe`。
+
+```sh
+python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --stage0 out/selfhost/stage1/kinal --compiler out/selfhost/stage3/kinal --out-dir out/selfhost/tests
+```
+
+测试针对同一份源码比较第一代和第三代编译器的行为，覆盖语法分析、类型检查、Native 后端、KNC 执行和命令行。结果写入 `out/selfhost/tests/results.json`。单独运行 Python 单元测试前，请把 `KINAL_VM_PATH` 指向 stage3 的 VM。
+
 ## 原生优化回归测试
 
 用配套的 LLVM 工具和宿主性能采集库运行以下命令。第一条命令验证优化等级、LTO、CPU 属性、快速浮点、项目覆盖、符号裁剪、优化报告，以及 PGO 从采集到回用的流程。第二条命令在 Windows 上比较 22 个用例，结果目录必须尚不存在。
@@ -9,7 +19,7 @@ python -X utf8 tests/selfhost/check_native_optimization.py path/to/kinal out/nat
 python -X utf8 benchmarks/native_optimization.py path/to/kinal.exe out/native-bench --pgo
 ```
 
-本文覆盖 C 编译器（`apps/kinal`）、由它构建的 VM，以及共享运行时和标准库。命令均从仓库根目录执行。自举编译器的 bootstrap、对等性测试属于独立流程。
+下方的 C 维护版测试使用 `apps/kinal` 的编译器、由它构建的 VM、共享运行时及标准库。
 
 ## 构建与运行
 

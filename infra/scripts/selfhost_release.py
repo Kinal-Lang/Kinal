@@ -89,6 +89,27 @@ def smoke(sdk: Path, work: Path) -> None:
             raise SystemExit(f"SDK execution failed for {output.name}")
 
 
+def stage_documentation(sdk: Path, version: str) -> None:
+    """Keep guides readable offline and pin source-only links to this release."""
+    shutil.copytree(ROOT / "docs", sdk / "docs")
+    guides = list((sdk / "docs").rglob("*.md"))
+    for pattern in ("README.md", "README.zh-CN.md", "dev/*.md", "dev/zh-CN/*.md"):
+        for source in ROOT.glob(pattern):
+            page = sdk / source.relative_to(ROOT)
+            page.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, page)
+            guides.append(page)
+    for page in guides:
+        prefix = "../" * len(page.parent.relative_to(sdk).parts)
+        original = page.read_text(encoding="utf-8")
+        text = original
+        for directory in ("apps", "benchmarks"):
+            text = text.replace(f"]({prefix}{directory}/",
+                                f"](https://github.com/Kinal-Lang/Kinal/blob/v{version}/{directory}/")
+        if text != original:
+            page.write_text(text, encoding="utf-8")
+
+
 def package() -> None:
     host = host_tag()
     if os.getenv("HOST_TAG", host) != host:
@@ -110,9 +131,8 @@ def package() -> None:
         for source in (compiler, stage / exe_name("kinalvm"), stage / "VERSION", *stage.glob("*.dll")):
             link_or_copy(source, sdk / source.name)
         shutil.copy2(find_artifact(ROOT / "out/lsp", exe_name("kinal-lsp-server")), sdk)
-        for name in ("LICENSE.txt", "README.md", "README.zh-CN.md"):
-            shutil.copy2(ROOT / name, sdk)
-        shutil.copytree(ROOT / "docs", sdk / "docs")
+        shutil.copy2(ROOT / "LICENSE.txt", sdk)
+        stage_documentation(sdk, version)
         shutil.copytree(LOCALES_DIR, sdk / "locales")
         output = ROOT / "out/release-assets"
         archives = prepare_assets(version, host, sdk, output)

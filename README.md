@@ -121,12 +121,11 @@ Compare stage0 and stage3 build time, startup time, and runtime on Windows with 
 
 ## Building from Source
 
-Requirements: Python 3.10+ CMake 3.20+ Ninja LLVM/Clang
+The self-hosted compiler lives in `apps/kinal-selfhost`. Use the [Kinal 1.0.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) for your host and the toolchain described in the build guide. Point `--stage0-bundle` to the extracted directory containing `kinal` or `kinal.exe`.
 
-    python x.py fetch llvm-prebuilt
-    python x.py dev
-    python x.py test
-    python x.py dist
+    python x.py selfhost-bootstrap --stage0-bundle path/to/sdk --max-stage 3
+
+The compiler in `out/selfhost/stage3/` must match stage2 byte for byte. Run the [self-hosted compiler tests](dev/testing.md) using the executables from this build.
 
 See [Build Guide](dev/build.md) for details.
 

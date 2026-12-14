@@ -1,9 +1,9 @@
 # Kinal self-hosting compiler
 
 This application is the self-hosted compiler. The pinned Kinal SDK builds
-stage1 from the current sources. Stage1 rebuilds the compiler twice through
-stage2 and stage3. The C compiler in `apps/kinal` is a separate reference
-toolchain. See the [release process](../../dev/releasing.md).
+stage1 from the current sources. Stage1 builds stage2, which then builds stage3.
+The stage2 and stage3 compiler binaries must match byte for byte.
+The C compiler in `apps/kinal` is a separate reference toolchain. See the [release process](../../dev/releasing.md).
 
 ## Architecture
 
