@@ -2100,6 +2100,15 @@ def main() -> int:
     )
     results.append({"name": "kinal_runtime_gc", "ok": True})
 
+    lookup = out_dir / f"gc-block-lookup{executable_suffix}"
+    lookup_build = run(
+        [str(compiler), "build", str(runtime_gc_project.parent / "BlockLookup.kn"),
+         "--no-module-discovery", "-O2", "-o", str(lookup)], cwd=root)
+    require(lookup_build.returncode == 0, "GC block lookup fixture build failed", lookup_build)
+    lookup_run = run([str(lookup)], cwd=root)
+    require(lookup_run.returncode == 0, "GC block lookup returned the wrong allocation", lookup_run)
+    results.append({"name": "gc_block_lookup", "ok": True})
+
     ffi_arrays_project = (
         root / "tests" / "selfhost" / "fixtures" / "ffi_arrays" / "kinal.knproj"
     )

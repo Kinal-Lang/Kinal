@@ -421,10 +421,61 @@ Trusted Function byte* FindBlock(byte* pointer, u64* index, int count)
         candidate : null;
 }
 
-Trusted Function int MarkPointer(byte* pointer, u64* index, int indexCount,
-                                 u64* stack, int stackPointer, int capacity)
+// A sorted run of block starts in one 2 KiB window bounds the search.
+// Windows can alias a slot. The last run wins and its address is checked
+// before use. Holes, collisions, small heaps and allocation failure all
+// use the complete index. The table lives only during this collection.
+Trusted Function int* BuildSearchWindows(u64* index, int count)
 {
-    byte* block = FindBlock(pointer, index, indexCount);
+    If (count < 4096 || index == null) Return null;
+    int slots = 512;
+    While (slots < count / 8 && slots < 262144) slots = slots * 2;
+    usize bytes = [usize](1 + slots * 2) * MetadataWordBytes();
+    int* windows = [int*](IO.Kinal.Runtime.Native.HeapAllocate([u64](bytes)));
+    If (windows == null) Return null;
+    RawZero([byte*](windows), bytes);
+    windows[0] = slots - 1;
+    u64 previous = [u64](0);
+    For (int i = 0; i < count; i++)
+    {
+        byte* block = [byte*]([usize](index[i]));
+        u64 page = [u64]([usize](BlockData(block))) >> 11;
+        int key = 1 + 2 * ([int](page) & windows[0]);
+        If (i == 0 || page != previous)
+        {
+            // Include the preceding block. Its payload may cross this boundary.
+            windows[key] = i > 0 ? i - 1 : 0;
+            previous = page;
+        }
+        windows[key + 1] = i + 1;
+    }
+    Return windows;
+}
+
+Trusted Function byte* FindWindowBlock(byte* pointer, u64* index, int count, int* windows)
+{
+    If (windows != null)
+    {
+        u64 page = [u64]([usize](pointer)) >> 11;
+        int key = 1 + 2 * ([int](page) & windows[0]);
+        int end = windows[key + 1];
+        If (end > 0)
+        {
+            byte* last = [byte*]([usize](index[end - 1]));
+            If (([u64]([usize](BlockData(last))) >> 11) == page)
+            {
+                int start = windows[key];
+                Return FindBlock(pointer, index + start, end - start);
+            }
+        }
+    }
+    Return FindBlock(pointer, index, count);
+}
+
+Trusted Function int MarkPointer(byte* pointer, u64* index, int indexCount,
+                                 u64* stack, int stackPointer, int capacity, int* windows = null)
+{
+    byte* block = FindWindowBlock(pointer, index, indexCount, windows);
     If (block == null || BlockMarked(block)) Return stackPointer;
     SetBlockMarked(block, true);
     If (stackPointer < capacity)
@@ -437,7 +488,7 @@ Trusted Function int MarkPointer(byte* pointer, u64* index, int indexCount,
 
 Trusted Function int ScanRegion(byte* address, usize size,
                                 u64* index, int indexCount,
-                                u64* stack, int stackPointer, int capacity)
+                                u64* stack, int stackPointer, int capacity, int* windows = null)
 {
     usize width = PointerBytes();
     If (address == null || size < width || index == null || indexCount <= 0) Return stackPointer;
@@ -455,14 +506,14 @@ Trusted Function int ScanRegion(byte* address, usize size,
         // Interior pointers still go through the exact block lookup.
         If ([usize](value) - minimum < span)
             stackPointer = MarkPointer(value, index, indexCount,
-                stack, stackPointer, capacity);
+                stack, stackPointer, capacity, windows);
         offset = offset + width;
     }
     Return stackPointer;
 }
 
 Trusted Function int ScanNativeStack(u64* index, int indexCount,
-                                     u64* stack, int stackPointer, int capacity)
+                                     u64* stack, int stackPointer, int capacity, int* windows = null)
 {
     usize marker = [usize](0);
     usize current = [usize](&marker);
@@ -475,7 +526,7 @@ Trusted Function int ScanNativeStack(u64* index, int indexCount,
         Return stackPointer;
     }
     Return ScanRegion([byte*](low), high - low + PointerBytes(),
-        index, indexCount, stack, stackPointer, capacity);
+        index, indexCount, stack, stackPointer, capacity, windows);
 }
 
 Trusted Function void Collect()
@@ -529,7 +580,8 @@ Trusted Function void Collect()
     }
     SortBlockIndex(index, indexCount, stack);
 
-    int stackPointer = ScanNativeStack(index, indexCount, stack, 0, blockCount);
+    int* windows = BuildSearchWindows(index, indexCount);
+    int stackPointer = ScanNativeStack(index, indexCount, stack, 0, blockCount, windows);
     byte* frame = CurrentFrame();
     While (frame != null)
     {
@@ -542,7 +594,7 @@ Trusted Function void Collect()
             stackPointer = ScanRegion(
                 [byte*]([usize](roots[rootIndex * 2])),
                 [usize](roots[rootIndex * 2 + 1]),
-                index, indexCount, stack, stackPointer, blockCount);
+                index, indexCount, stack, stackPointer, blockCount, windows);
             rootIndex = rootIndex + 1;
         }
         frame = [byte*]([usize](frameWords[0]));
@@ -555,7 +607,7 @@ Trusted Function void Collect()
         stackPointer = ScanRegion(
             [byte*]([usize](globalRootWords[globalIndex * 2])),
             [usize](globalRootWords[globalIndex * 2 + 1]),
-            index, indexCount, stack, stackPointer, blockCount);
+            index, indexCount, stack, stackPointer, blockCount, windows);
         globalIndex = globalIndex + 1;
     }
 
@@ -564,9 +616,10 @@ Trusted Function void Collect()
         stackPointer = stackPointer - 1;
         byte* reachable = [byte*]([usize](stack[stackPointer]));
         stackPointer = ScanRegion(BlockData(reachable), [usize](BlockSize(reachable)),
-            index, indexCount, stack, stackPointer, blockCount);
+            index, indexCount, stack, stackPointer, blockCount, windows);
     }
 
+    If (windows != null) IO.Kinal.Runtime.Native.HeapFree([byte*](windows));
     byte* previous = null;
     byte* currentBlock = ManagedBlocks;
     ManagedBytes = [u64](0);

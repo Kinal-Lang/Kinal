@@ -51,7 +51,9 @@ for the compiler, a generated native program and KinalVM are in the
 
 When the self-hosted runtime collects a large heap, it sorts allocation addresses using the mark stack as temporary storage. A registered root can hold an interior pointer, such as the address of an array element. The collector locates and retains the allocation containing that address. [Collector measurements](../../benchmarks/README.md#hosted-collector-address-index)
 
-The self-hosted compiler emits GC root frames for managed locals and temporaries, registers globals, and places safepoints at function entry and loop backedges. The legacy C runtime conservatively scans the native stack and interior pointers.
+The self-hosted compiler emits GC root frames for managed locals and temporaries, registers globals, and places safepoints at function entry and loop backedges. Both the self-hosted and legacy C runtimes conservatively scan the native stack.
+
+For heaps with at least 4,096 blocks, the self-hosted collector can narrow each pointer lookup to a range in the sorted index. The temporary table covers 2 KiB address ranges and includes the preceding allocation so that a pointer into a large object still keeps it alive. On a missing entry, a collision or allocation failure, the collector searches the full index. It always checks the exact payload bounds.
 
 ```kinal
 Unit Docs.Collection;

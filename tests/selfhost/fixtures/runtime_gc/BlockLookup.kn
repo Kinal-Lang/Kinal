@@ -1,0 +1,50 @@
+Unit Tests.Selfhost.BlockLookup;
+
+Get GC By IO.Kinal.Runtime.GarbageCollector;
+Get N By IO.Kinal.Runtime.Native;
+
+// Construct a sorted heap with long payloads, gaps and repeating directory
+// slots. Probe every header, both payload edges and interior addresses.
+Trusted Function int Check(u64* index, byte* heap)
+{
+    int count = 8192;
+    byte* block = heap;
+    For (int i = 0; i < count; i++)
+    {
+        int size = i % 64 == 0 ? 12272 : (i % 8 + 1) * 16;
+        index[i] = [u64]([usize](block));
+        ([u64*](block))[1] = [u64](size);
+        GC.SetBlockMarked(block, i % 2 == 0);
+        block = block + size + 32;
+    }
+    If (GC.BuildSearchWindows(index, 8) != null) Return 2;
+    int* windows = GC.BuildSearchWindows(index, count);
+    If (windows == null) Return 3;
+    int status = 0;
+    For (int i = 0; i < count; i++)
+    {
+        byte* header = [byte*]([usize](index[i]));
+        byte* data = GC.BlockData(header);
+        int size = [int](GC.BlockSize(header));
+        If (GC.FindWindowBlock(header, index, count, windows) != null) status = 4;
+        If (GC.FindWindowBlock(data, index, count, windows) != header) status = 5;
+        If (GC.FindWindowBlock(data + size / 2, index, count, windows) != header) status = 6;
+        If (GC.FindWindowBlock(data + size - 1, index, count, windows) != header) status = 7;
+        If (GC.FindWindowBlock(data + size, index, count, windows) != null) status = 8;
+        If (GC.FindWindowBlock(data + 1, index, count, null) != header) status = 9;
+        If (status != 0) Break;
+    }
+    N.HeapFree([byte*](windows));
+    Return status;
+}
+
+Trusted Static Function int Main()
+{
+    u64* index = [u64*](N.HeapAllocate([u64](8192 * 8)));
+    byte* heap = N.HeapAllocate([u64](3 * 1024 * 1024));
+    If (index == null || heap == null) Return 1;
+    int status = Check(index, heap);
+    N.HeapFree([byte*](index));
+    N.HeapFree(heap);
+    Return status;
+}
