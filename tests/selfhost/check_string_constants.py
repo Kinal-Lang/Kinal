@@ -30,6 +30,12 @@ Function string Loop(int count)
     }
     Return snapshot + "/" + result;
 }
+int Sequence;
+Function int Mark()
+{
+    Sequence = Sequence + 1;
+    Return Sequence;
+}
 Function int Current() { Return GlobalText.Length(); }
 Static Unsafe Function int Main()
 {
@@ -42,6 +48,9 @@ Static Unsafe Function int Main()
     If (Message("a", "b") != "got a.b" || Mixed("a", -12) != "a.-12") Return 7;
     If (Number(0) != "temp_0") Return 8;
     If (Loop(4) != ".0.1/.0.1.2.3") Return 9;
+    // Preserve numeric prefix reduction, nested grouping, and evaluation order.
+    string ordered = Mark() + Mark() + ":" + Mark() + ":" + (Mark() + Mark());
+    If (ordered != "3:3:9" || Sequence != 5) Return 10;
     string* address = &GlobalText;
     *address = "hello";
     If (Current() != 5) Return 4;
@@ -113,14 +122,19 @@ def check_string_constants(compiler: Path, vm: Path, out: Path) -> dict:
         body = functions["MarkerCheck." + name]
         assert body.count("ConcatRange") == 1 and "#20," not in body and "IntToString" not in body, body
     # A single expression can span more operands than there are VM registers.
-    long_join = " + ".join(["s"] * 400)
+    # The binder must not reserve a full recursive frame per left-hand term.
+    terms = 1024
+    long_join = " + ".join(["s"] * terms)
     long_source = out / "long.kn"
     long_source.write_text(
         "Unit LongJoin;\n"
         f"Function string Repeat(string s) {{ Return {long_join}; }}\n"
-        'Static Function int Main() { Return Repeat("ab").Length() == 800 ? 0 : 1; }\n',
+        f'Static Function int Main() {{ Return Repeat("ab").Length() == {terms * 2} ? 0 : 1; }}\n',
         encoding="utf-8",
     )
+    long_native = out / ("long" + compiler.suffix)
+    run(compiler, "build", "--no-module-discovery", long_source, "-o", long_native)
+    run(long_native)
     long_image = out / "long.knc"
     run(compiler, "vm", "build", "--no-module-discovery", long_source, "-o", long_image)
     run(vm, long_image)

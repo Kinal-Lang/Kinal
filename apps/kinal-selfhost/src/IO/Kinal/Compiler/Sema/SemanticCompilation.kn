@@ -6148,7 +6148,9 @@ Class SemanticCompilation
             guard.Third = right;
             Return guard;
         }
-        HirExpression result = This.BindExpressionCore(syntax, function, scope, expression, use);
+        HirExpression result = expression.Kind == [int](ExpressionKind.Binary) ?
+            This.BindBinary(syntax, function, scope, expression) :
+            This.BindExpressionCore(syntax, function, scope, expression, use);
         If (result != null && result.Kind == [int](HirExpressionKind.Local) && result.Symbol != null &&
             !borrowCharacters) result.Symbol.PrivateCharacters = false;
         If (borrowCharacters && result != null && result.Kind == [int](HirExpressionKind.CharacterArray))
@@ -6699,178 +6701,6 @@ Class SemanticCompilation
             This.CheckUnaryOperand(syntax, function, result);
             Return result;
         }
-        If (expression.Kind == [int](ExpressionKind.Binary))
-        {
-            bool assignment = expression.Operator == TokenKind.Assign ||
-                expression.Operator == TokenKind.PlusAssign ||
-                expression.Operator == TokenKind.MinusAssign ||
-                expression.Operator == TokenKind.StarAssign ||
-                expression.Operator == TokenKind.SlashAssign ||
-                expression.Operator == TokenKind.PercentAssign;
-            HirExpression left = null;
-            If (expression.Operator == TokenKind.Assign && expression.Left.Kind == [int](ExpressionKind.Index))
-            {
-                left = This.BindIndex(syntax, function, scope, expression.Left, PropertyUse.Write, expression.Right);
-                If (left.Kind != [int](HirExpressionKind.Index)) Return left;
-            }
-            Else left = This.BindExpression(syntax, function, scope, expression.Left,
-                !assignment ? PropertyUse.Read : (expression.Operator == TokenKind.Assign ? PropertyUse.Write : PropertyUse.Update));
-            HirExpression right = null;
-            If (expression.Operator == TokenKind.KwIs)
-            {
-                string targetName = This.ExpressionPath(expression.Right);
-                TypeSymbol targetType = This.ResolveFunctionType(
-                    syntax, function, targetName);
-                If (targetType == null)
-                {
-                    This.UnresolvedTypeCount = This.UnresolvedTypeCount + 1;
-                    This.Report(syntax, "Unknown Type",
-                        This.CanonicalTypeName(targetName),
-                        expression.Right.Line, expression.Right.Column);
-                    targetType = New TypeSymbol([int](TypeKind.Unknown), "unknown");
-                }
-                right = New HirExpression([int](HirExpressionKind.Namespace),
-                    expression.Right, targetType);
-                right.Target = targetType.QualifiedName();
-            }
-            Else right = This.BindExpression(syntax, function, scope, expression.Right);
-            bool comparison = expression.Operator == TokenKind.Equal ||
-                expression.Operator == TokenKind.NotEqual ||
-                expression.Operator == TokenKind.Less || expression.Operator == TokenKind.LessEqual ||
-                expression.Operator == TokenKind.Greater || expression.Operator == TokenKind.GreaterEqual ||
-                expression.Operator == TokenKind.AndAnd || expression.Operator == TokenKind.OrOr ||
-                expression.Operator == TokenKind.KwIs || expression.Operator == TokenKind.KwIn;
-            If (assignment)
-            {
-                If (left.Symbol != null && left.Symbol.IsConst)
-                    This.Report(syntax, "Const Assignment", "Cannot assign to const variable",
-                        expression.Left.Line, expression.Left.Column);
-                This.CheckIntegerRange(syntax, scope, left.Type, right);
-                bool taskMismatch = left.Type.Name == "IO.Async.Task" && left.AsyncResultType != null &&
-                    (right.AsyncResultType == null || !This.SameType(left.AsyncResultType, right.AsyncResultType));
-                If (taskMismatch)
-                    This.Report(syntax, "Task Result Mismatch", "Task assignment must preserve its result type",
-                        expression.Left.Line, expression.Left.Column);
-                bool delegateTarget = left.Kind == [int](HirExpressionKind.Delegate);
-                bool functionReference = right.Kind == [int](HirExpressionKind.FunctionReference);
-                bool cDelegate = delegateTarget && left.Function != null &&
-                    left.Function.Declaration.Abi == "C";
-                bool delegateAssignment = delegateTarget &&
-                    (functionReference ||
-                     (cDelegate && (right.Type.Kind == [int](TypeKind.PointerType) ||
-                                    right.Type.Kind == [int](TypeKind.NullType))) ||
-                     (!cDelegate && (right.Type.Kind == [int](TypeKind.NullType) ||
-                                     right.Type.Name == "IO.Type.Object.Function" ||
-                                     right.Type.Name == "Object.Function")));
-                If (delegateTarget && functionReference &&
-                    !This.SameFunctionSignature(left.Function, right.Function))
-                    This.Report(syntax, "Type Mismatch", "Delegate assignment requires a matching function signature",
-                        expression.Right.Line, expression.Right.Column);
-                ElseIf (delegateTarget && !delegateAssignment)
-                    This.Report(syntax, "Type Mismatch",
-                        cDelegate ?
-                            "By C Delegate assignment requires a top-level function, raw pointer, or null" :
-                            "Delegate assignment requires Object.Function or null",
-                        expression.Right.Line, expression.Right.Column);
-                ElseIf (!delegateTarget && !taskMismatch && !This.IsHirAssignable(left.Type, right))
-                    This.Report(syntax, "Type Mismatch", This.TypeMismatch(left.Type, right.Type),
-                        expression.Right.Line, expression.Right.Column);
-            }
-            If ((expression.Operator == TokenKind.Equal ||
-                 expression.Operator == TokenKind.NotEqual) &&
-                ((left.Type.Kind == [int](TypeKind.NamedType) &&
-                  left.Type.Declaration != null &&
-                  left.Type.Declaration.Kind == TokenKind.KwEnum) ||
-                 (right.Type.Kind == [int](TypeKind.NamedType) &&
-                  right.Type.Declaration != null &&
-                  right.Type.Declaration.Kind == TokenKind.KwEnum)) &&
-                !This.SameType(left.Type, right.Type))
-                This.Report(syntax, "Type Mismatch", This.TypeMismatch(left.Type, right.Type),
-                    expression.Line, expression.Column);
-            If ((expression.Operator == TokenKind.Equal ||
-                 expression.Operator == TokenKind.NotEqual) &&
-                (left.Type.Kind == [int](TypeKind.ArrayType) ||
-                 left.Type.Kind == [int](TypeKind.PackageType) ||
-                 left.Type.Kind == [int](TypeKind.AnyType) ||
-                 (left.Type.Kind == [int](TypeKind.NamedType) &&
-                  left.Type.Declaration != null &&
-                  left.Type.Declaration.Kind == TokenKind.KwStruct)))
-                This.Report(syntax, "Type Mismatch",
-                    "Equality is not defined for aggregate or any values",
-                    expression.Line, expression.Column);
-            If (expression.Operator == TokenKind.Plus &&
-                left.Type.Kind == [int](TypeKind.PointerType) &&
-                right.Type.Kind == [int](TypeKind.PointerType))
-            {
-                This.Report(syntax, "Type Mismatch",
-                    "Arithmetic operators require numeric types",
-                    expression.Line, expression.Column);
-            }
-            TypeSymbol type = comparison ? This.Primitive("bool") : left.Type;
-            // Addition is commutative for an integer offset and a pointer,
-            // but evaluation order remains the original left then right order.
-            If (!assignment && expression.Operator == TokenKind.Plus &&
-                left.Type.Kind == [int](TypeKind.IntegerType) &&
-                right.Type.Kind == [int](TypeKind.PointerType)) type = right.Type;
-            If (!assignment && expression.Operator == TokenKind.Plus &&
-                (left.Type.Kind == [int](TypeKind.StringType) || right.Type.Kind == [int](TypeKind.StringType)))
-                type = This.Primitive("string");
-            TypeSymbol operandType = null;
-            bool bitwise = expression.Operator == TokenKind.Ampersand ||
-                expression.Operator == TokenKind.BitOr || expression.Operator == TokenKind.Xor ||
-                expression.Operator == TokenKind.ShiftLeft || expression.Operator == TokenKind.ShiftRight;
-            bool arithmetic = expression.Operator == TokenKind.Plus || expression.Operator == TokenKind.Minus ||
-                expression.Operator == TokenKind.Star || expression.Operator == TokenKind.Slash ||
-                expression.Operator == TokenKind.Percent;
-            bool numericComparison = expression.Operator == TokenKind.Equal || expression.Operator == TokenKind.NotEqual ||
-                expression.Operator == TokenKind.Less || expression.Operator == TokenKind.LessEqual ||
-                expression.Operator == TokenKind.Greater || expression.Operator == TokenKind.GreaterEqual;
-            If (!assignment && This.IsNumericType(left.Type) && This.IsNumericType(right.Type))
-            {
-                If (numericComparison || bitwise)
-                    operandType = This.CommonNumericType(left.Type, right.Type, bitwise);
-                ElseIf (arithmetic)
-                {
-                    // Arithmetic keeps stage0's left-integer rule, but any
-                    // floating operand promotes both sides to the wider float.
-                    operandType = left.Type.Kind == [int](TypeKind.FloatType) ||
-                        right.Type.Kind == [int](TypeKind.FloatType) ?
-                        This.CommonNumericType(left.Type, right.Type, false) : left.Type;
-                }
-                If (operandType != null && !numericComparison) type = operandType;
-                If (arithmetic) operandType = This.BinaryIntegerType(operandType);
-            }
-            ElseIf (assignment && expression.Operator != TokenKind.Assign &&
-                This.IsNumericType(left.Type) && This.IsNumericType(right.Type))
-            {
-                // Compound arithmetic promotes its operands before the one
-                // final conversion into the destination. Its expression result
-                // remains the destination type, unlike ordinary arithmetic.
-                operandType = left.Type.Kind == [int](TypeKind.FloatType) ||
-                    right.Type.Kind == [int](TypeKind.FloatType) ?
-                    This.CommonNumericType(left.Type, right.Type, false) : left.Type;
-                operandType = This.BinaryIntegerType(operandType);
-            }
-            If (expression.Operator == TokenKind.Plus && type.Kind == [int](TypeKind.StringType))
-            {
-                string firstText = This.FormattedConstantText(left);
-                If (firstText != null)
-                {
-                    string lastText = This.FormattedConstantText(right);
-                    If (lastText != null) Return This.TextConstant(expression, firstText + lastText);
-                }
-                Return This.JoinText(expression, left, right);
-            }
-            HirExpression result = New HirExpression([int](HirExpressionKind.Binary), expression, type);
-            result.OperandType = operandType;
-            result.Left = left;
-            result.Right = right;
-            If (expression.Operator == TokenKind.Plus &&
-                left.Type.Kind == [int](TypeKind.PointerType) &&
-                right.Type.Kind == [int](TypeKind.PointerType))
-                result.HasPrimaryError = true;
-            Return result;
-        }
         If (expression.Kind == [int](ExpressionKind.Conditional))
         {
             HirExpression condition = This.BindExpression(syntax, function, scope, expression.Left);
@@ -6884,6 +6714,211 @@ Class SemanticCompilation
             Return result;
         }
         Return This.InvalidExpression(syntax, expression, "Unsupported expression", expression.Text);
+    }
+
+    Private Safe Function HirExpression BindBinary(SyntaxTree syntax, FunctionSymbol function,
+                                                  BindingScope scope, ExpressionNode expression)
+    {
+        // A left-associative chain can contain many more terms than fit on
+        // the process stack. Bind each + in its original order: an integer
+        // prefix may become a string only partway through the expression.
+        ExpressionNode child = expression.Left;
+        If (expression.Operator != TokenKind.Plus || child == null ||
+            child.Kind != [int](ExpressionKind.Binary) || child.Operator != TokenKind.Plus)
+            Return This.BindBinaryStep(syntax, function, scope, expression, null);
+        list pending = list.Create();
+        ExpressionNode cursor = expression;
+        While (cursor != null && cursor.Kind == [int](ExpressionKind.Binary) &&
+               cursor.Operator == TokenKind.Plus)
+        {
+            pending.Add(cursor);
+            cursor = cursor.Left;
+        }
+        HirExpression prefix = This.BindExpression(syntax, function, scope, cursor);
+        int index = pending.Count();
+        While (index > 0)
+        {
+            index = index - 1;
+            ExpressionNode site = [ExpressionNode](pending.Fetch(index));
+            prefix = This.BindBinaryStep(syntax, function, scope, site, prefix);
+        }
+        Return prefix;
+    }
+
+    Private Safe Function HirExpression BindBinaryStep(SyntaxTree syntax, FunctionSymbol function,
+                                                      BindingScope scope, ExpressionNode expression,
+                                                      HirExpression prefix)
+    {
+        This.BoundExpressionCount = This.BoundExpressionCount + 1;
+        bool assignment = expression.Operator == TokenKind.Assign ||
+            expression.Operator == TokenKind.PlusAssign ||
+            expression.Operator == TokenKind.MinusAssign ||
+            expression.Operator == TokenKind.StarAssign ||
+            expression.Operator == TokenKind.SlashAssign ||
+            expression.Operator == TokenKind.PercentAssign;
+        HirExpression left = prefix;
+        If (expression.Operator == TokenKind.Assign && expression.Left.Kind == [int](ExpressionKind.Index))
+        {
+            left = This.BindIndex(syntax, function, scope, expression.Left, PropertyUse.Write, expression.Right);
+            If (left.Kind != [int](HirExpressionKind.Index)) Return left;
+        }
+        ElseIf (left == null) left = This.BindExpression(syntax, function, scope, expression.Left,
+            !assignment ? PropertyUse.Read : (expression.Operator == TokenKind.Assign ? PropertyUse.Write : PropertyUse.Update));
+        HirExpression right = null;
+        If (expression.Operator == TokenKind.KwIs)
+        {
+            string targetName = This.ExpressionPath(expression.Right);
+            TypeSymbol targetType = This.ResolveFunctionType(
+                syntax, function, targetName);
+            If (targetType == null)
+            {
+                This.UnresolvedTypeCount = This.UnresolvedTypeCount + 1;
+                This.Report(syntax, "Unknown Type",
+                    This.CanonicalTypeName(targetName),
+                    expression.Right.Line, expression.Right.Column);
+                targetType = New TypeSymbol([int](TypeKind.Unknown), "unknown");
+            }
+            right = New HirExpression([int](HirExpressionKind.Namespace),
+                expression.Right, targetType);
+            right.Target = targetType.QualifiedName();
+        }
+        Else right = This.BindExpression(syntax, function, scope, expression.Right);
+        bool comparison = expression.Operator == TokenKind.Equal ||
+            expression.Operator == TokenKind.NotEqual ||
+            expression.Operator == TokenKind.Less || expression.Operator == TokenKind.LessEqual ||
+            expression.Operator == TokenKind.Greater || expression.Operator == TokenKind.GreaterEqual ||
+            expression.Operator == TokenKind.AndAnd || expression.Operator == TokenKind.OrOr ||
+            expression.Operator == TokenKind.KwIs || expression.Operator == TokenKind.KwIn;
+        If (assignment)
+        {
+            If (left.Symbol != null && left.Symbol.IsConst)
+                This.Report(syntax, "Const Assignment", "Cannot assign to const variable",
+                    expression.Left.Line, expression.Left.Column);
+            This.CheckIntegerRange(syntax, scope, left.Type, right);
+            bool taskMismatch = left.Type.Name == "IO.Async.Task" && left.AsyncResultType != null &&
+                (right.AsyncResultType == null || !This.SameType(left.AsyncResultType, right.AsyncResultType));
+            If (taskMismatch)
+                This.Report(syntax, "Task Result Mismatch", "Task assignment must preserve its result type",
+                    expression.Left.Line, expression.Left.Column);
+            bool delegateTarget = left.Kind == [int](HirExpressionKind.Delegate);
+            bool functionReference = right.Kind == [int](HirExpressionKind.FunctionReference);
+            bool cDelegate = delegateTarget && left.Function != null &&
+                left.Function.Declaration.Abi == "C";
+            bool delegateAssignment = delegateTarget &&
+                (functionReference ||
+                 (cDelegate && (right.Type.Kind == [int](TypeKind.PointerType) ||
+                                right.Type.Kind == [int](TypeKind.NullType))) ||
+                 (!cDelegate && (right.Type.Kind == [int](TypeKind.NullType) ||
+                                 right.Type.Name == "IO.Type.Object.Function" ||
+                                 right.Type.Name == "Object.Function")));
+            If (delegateTarget && functionReference &&
+                !This.SameFunctionSignature(left.Function, right.Function))
+                This.Report(syntax, "Type Mismatch", "Delegate assignment requires a matching function signature",
+                    expression.Right.Line, expression.Right.Column);
+            ElseIf (delegateTarget && !delegateAssignment)
+                This.Report(syntax, "Type Mismatch",
+                    cDelegate ?
+                        "By C Delegate assignment requires a top-level function, raw pointer, or null" :
+                        "Delegate assignment requires Object.Function or null",
+                    expression.Right.Line, expression.Right.Column);
+            ElseIf (!delegateTarget && !taskMismatch && !This.IsHirAssignable(left.Type, right))
+                This.Report(syntax, "Type Mismatch", This.TypeMismatch(left.Type, right.Type),
+                    expression.Right.Line, expression.Right.Column);
+        }
+        If ((expression.Operator == TokenKind.Equal ||
+             expression.Operator == TokenKind.NotEqual) &&
+            ((left.Type.Kind == [int](TypeKind.NamedType) &&
+              left.Type.Declaration != null &&
+              left.Type.Declaration.Kind == TokenKind.KwEnum) ||
+             (right.Type.Kind == [int](TypeKind.NamedType) &&
+              right.Type.Declaration != null &&
+              right.Type.Declaration.Kind == TokenKind.KwEnum)) &&
+            !This.SameType(left.Type, right.Type))
+            This.Report(syntax, "Type Mismatch", This.TypeMismatch(left.Type, right.Type),
+                expression.Line, expression.Column);
+        If ((expression.Operator == TokenKind.Equal ||
+             expression.Operator == TokenKind.NotEqual) &&
+            (left.Type.Kind == [int](TypeKind.ArrayType) ||
+             left.Type.Kind == [int](TypeKind.PackageType) ||
+             left.Type.Kind == [int](TypeKind.AnyType) ||
+             (left.Type.Kind == [int](TypeKind.NamedType) &&
+              left.Type.Declaration != null &&
+              left.Type.Declaration.Kind == TokenKind.KwStruct)))
+            This.Report(syntax, "Type Mismatch",
+                "Equality is not defined for aggregate or any values",
+                expression.Line, expression.Column);
+        If (expression.Operator == TokenKind.Plus &&
+            left.Type.Kind == [int](TypeKind.PointerType) &&
+            right.Type.Kind == [int](TypeKind.PointerType))
+        {
+            This.Report(syntax, "Type Mismatch",
+                "Arithmetic operators require numeric types",
+                expression.Line, expression.Column);
+        }
+        TypeSymbol type = comparison ? This.Primitive("bool") : left.Type;
+        // Addition is commutative for an integer offset and a pointer,
+        // but evaluation order remains the original left then right order.
+        If (!assignment && expression.Operator == TokenKind.Plus &&
+            left.Type.Kind == [int](TypeKind.IntegerType) &&
+            right.Type.Kind == [int](TypeKind.PointerType)) type = right.Type;
+        If (!assignment && expression.Operator == TokenKind.Plus &&
+            (left.Type.Kind == [int](TypeKind.StringType) || right.Type.Kind == [int](TypeKind.StringType)))
+            type = This.Primitive("string");
+        TypeSymbol operandType = null;
+        bool bitwise = expression.Operator == TokenKind.Ampersand ||
+            expression.Operator == TokenKind.BitOr || expression.Operator == TokenKind.Xor ||
+            expression.Operator == TokenKind.ShiftLeft || expression.Operator == TokenKind.ShiftRight;
+        bool arithmetic = expression.Operator == TokenKind.Plus || expression.Operator == TokenKind.Minus ||
+            expression.Operator == TokenKind.Star || expression.Operator == TokenKind.Slash ||
+            expression.Operator == TokenKind.Percent;
+        bool numericComparison = expression.Operator == TokenKind.Equal || expression.Operator == TokenKind.NotEqual ||
+            expression.Operator == TokenKind.Less || expression.Operator == TokenKind.LessEqual ||
+            expression.Operator == TokenKind.Greater || expression.Operator == TokenKind.GreaterEqual;
+        If (!assignment && This.IsNumericType(left.Type) && This.IsNumericType(right.Type))
+        {
+            If (numericComparison || bitwise)
+                operandType = This.CommonNumericType(left.Type, right.Type, bitwise);
+            ElseIf (arithmetic)
+            {
+                // Arithmetic keeps stage0's left-integer rule, but any
+                // floating operand promotes both sides to the wider float.
+                operandType = left.Type.Kind == [int](TypeKind.FloatType) ||
+                    right.Type.Kind == [int](TypeKind.FloatType) ?
+                    This.CommonNumericType(left.Type, right.Type, false) : left.Type;
+            }
+            If (operandType != null && !numericComparison) type = operandType;
+            If (arithmetic) operandType = This.BinaryIntegerType(operandType);
+        }
+        ElseIf (assignment && expression.Operator != TokenKind.Assign &&
+            This.IsNumericType(left.Type) && This.IsNumericType(right.Type))
+        {
+            // Compound arithmetic promotes its operands before the one
+            // final conversion into the destination. Its expression result
+            // remains the destination type, unlike ordinary arithmetic.
+            operandType = left.Type.Kind == [int](TypeKind.FloatType) ||
+                right.Type.Kind == [int](TypeKind.FloatType) ?
+                This.CommonNumericType(left.Type, right.Type, false) : left.Type;
+            operandType = This.BinaryIntegerType(operandType);
+        }
+        If (expression.Operator == TokenKind.Plus && type.Kind == [int](TypeKind.StringType))
+        {
+            string firstText = This.FormattedConstantText(left);
+            If (firstText != null)
+            {
+                string lastText = This.FormattedConstantText(right);
+                If (lastText != null) Return This.TextConstant(expression, firstText + lastText);
+            }
+            Return This.JoinText(expression, left, right);
+        }
+        HirExpression result = New HirExpression([int](HirExpressionKind.Binary), expression, type);
+        result.OperandType = operandType;
+        result.Left = left;
+        result.Right = right;
+        If (expression.Operator == TokenKind.Plus &&
+            left.Type.Kind == [int](TypeKind.PointerType) &&
+            right.Type.Kind == [int](TypeKind.PointerType))
+            result.HasPrimaryError = true;
+        Return result;
     }
 
     Public Safe Function void WarnUnusedScope(SyntaxTree syntax, BindingScope scope)
