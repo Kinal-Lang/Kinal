@@ -1191,7 +1191,9 @@ Trusted Function int CompileProject(ProjectBuildRequest request)
         string entryPath = session.Project.ResolvePath(session.Profile.Entry);
         If (!session.HasErrors()) PrepareProjectDependencies(session, entryPath);
     }
-    If (!session.HasErrors()) session.ExpandTemplates();
+    // Syntax output intentionally skips dependency discovery. Treat
+    // imported generic types the same way as ast and project-ast.
+    If (!session.HasErrors()) session.ExpandTemplates(frontendOnly);
     int parseMillis = IO.Time.GetTick() - started;
     int semaStarted = IO.Time.GetTick();
     MetricReport metrics = null;

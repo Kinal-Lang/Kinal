@@ -2717,10 +2717,17 @@ def main() -> int:
 
     # Exercise the syntax-only specialization pass as well as the binding parser.
     comparisons = root / "tests/selfhost/fixtures/generic_comparisons"
-    for args in (["ast", str(comparisons / "Main.kn")],
-                 ["project-ast", str(comparisons / "kinal.knproj"), "test"]):
-        parsed = run([str(compiler), *args], cwd=out_dir)
-        require(parsed.returncode == 0, "comparison parsed as a type application", parsed)
+    single_ast = run([str(compiler), "ast", str(comparisons / "Main.kn")], cwd=out_dir)
+    require(single_ast.returncode == 0, "comparison parsed as a type application", single_ast)
+    project_ast = run([str(compiler), "project-ast", str(comparisons / "kinal.knproj"), "test"], cwd=out_dir)
+    require(project_ast.returncode == 0, "comparison in generic project failed", project_ast)
+    for mode, inputs in (("direct", ["--no-module-discovery", str(comparisons / "Main.kn")]),
+                         ("project", ["--project", str(comparisons), "--profile", "test"])):
+        artifact = out_dir / f"generic-comparisons-{mode}.kast"
+        emitted = run([str(compiler), "build", *inputs, "--emit", "ast", "-o", str(artifact)], cwd=out_dir)
+        require(emitted.returncode == 0, f"generic {mode} syntax emit failed", emitted)
+        require(artifact.read_text(encoding="utf-8").strip() == project_ast.stdout.strip(),
+                f"{mode} syntax emit differs from project-ast")
     for command, profile in ((["run"], "test"), (["vm", "run"], "vm")):
         executed = run([str(compiler), *command, "--project", str(comparisons), "--profile", profile],
                        cwd=out_dir)
