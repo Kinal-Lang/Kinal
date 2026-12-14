@@ -76,6 +76,10 @@ def smoke(sdk: Path, work: Path) -> None:
         output = subprocess.check_output([tool, "--version"], cwd=work, text=True, stderr=subprocess.STDOUT)
         if expected not in output.split():
             raise SystemExit(f"Unexpected {tool.name} version {output!r}")
+    if host_tag().startswith("macos-"):
+        # Test the tools after relocation as well as in the build directory.
+        for name in ("llvm-ar", "llvm-strip", "llvm-profdata"):
+            subprocess.run([sdk / "linker" / name, "--version"], cwd=work, check=True)
     source = work / "Hello.kn"
     source.write_text('Get IO.Console; Static Function int Main() { IO.Console.PrintLine("Kinal SDK"); Return 0; }', encoding="utf-8")
     for options, output, runner in (([], work / exe_name("hello"), []), (["vm"], work / "hello.knc", [vm])):

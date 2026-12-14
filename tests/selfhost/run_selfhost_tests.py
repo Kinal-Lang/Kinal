@@ -3019,7 +3019,7 @@ def main() -> int:
     )
     require(vm_packaging_contract.returncode == 0,
             "VM packaging contract tests failed", vm_packaging_contract)
-    results.append({"name": "vm_packaging_contract", "ok": True, "cases": 4})
+    results.append({"name": "vm_packaging_contract", "ok": True, "cases": 5})
 
     manifest_native = run(
         [

@@ -182,6 +182,8 @@ A binary built for a specific CPU may use instructions unavailable on another ma
 
 A report covers compilation of a module and can be empty when there are no matching decisions. It does not include final linker passes. For `kinal run`, the selfhost driver writes `kinal-run.opt.yaml` in the current directory. For stable report names prefer a single source build with an explicit output. Use `--show-link` to inspect native tool arguments and `--time` to measure build phases.
 
+On macOS, the SDK runs LLVM utilities in their installed directory so they can find the matching dynamic libraries. If you use a custom LLVM 21 installation, set `KINAL_CLANG` to its Clang executable and `KINAL_LLVM_BIN` to the directory containing `llvm-ar`, `llvm-strip` and `llvm-profdata`.
+
 ### Profile-guided optimization
 
 Use a hosted Native executable on the current host with a matching LLVM toolchain, compiler-rt profile runtime and `llvm-profdata`. Choose a representative workload. In PowerShell, add the Windows SDK directory and its `linker/` subdirectory to PATH, then run the example.

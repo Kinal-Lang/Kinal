@@ -1,6 +1,7 @@
 """Selfhost distribution wiring for the matching VM runner and version metadata."""
 from __future__ import annotations
 import importlib.util
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -102,6 +103,27 @@ class VmPackagingTests(unittest.TestCase):
                                  (llvm / name).stat().st_mode & 0o777)
             # This operation must not fabricate a VM or use stage0 as a callback.
             self.assertFalse((target / "kinalvm").exists())
+
+    def test_macos_llvm_tools_run_inside_the_selected_keg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix = Path(temporary) / "llvm with spaces"
+            tools = prefix / "bin"
+            tools.mkdir(parents=True)
+            linker = Path(temporary) / "moved-sdk/linker"
+            linker.mkdir(parents=True)
+            for name in ("llvm-ar", "llvm-strip", "llvm-profdata"):
+                with self.subTest(tool=name), patch.object(selfhost_ops, "host_tag", return_value="macos-arm64"):
+                    source = tools / name
+                    source.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n', encoding="utf-8")
+                    source.chmod(0o755)
+                    selfhost_ops.install_llvm_tool(source, linker)
+                    wrapper = linker / name
+                    self.assertNotIn(str(prefix), wrapper.read_text())
+                    self.assertIn(f"/bin/{name}", wrapper.read_text())
+                    if sys.platform != "win32":
+                        output = subprocess.check_output(
+                            [wrapper, "--", "archive name"], env={"KINAL_LLVM_BIN": str(tools)}, text=True)
+                        self.assertEqual(output.splitlines(), [str(source), "--", "archive name"])
 
     def test_later_stage_preserves_cross_runtime_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:

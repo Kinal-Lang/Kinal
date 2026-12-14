@@ -189,6 +189,32 @@ exit 127
         shutil.copy2(source, elf_linker)
 
 
+def install_llvm_tool(source: Path, directory: Path) -> None:
+    target = directory / source.name
+    if not host_tag().startswith("macos-"):
+        shutil.copy2(source, target)
+        return
+    # Homebrew's Mach-O utilities resolve @rpath/libLLVM.dylib relative
+    # to their own bin directory. Keep running them inside the installed keg.
+    target.write_text(f"""#!/bin/sh
+set -eu
+if [ -n "${{KINAL_LLVM_BIN:-}}" ]; then
+    exec "$KINAL_LLVM_BIN/{source.name}" "$@"
+fi
+if [ -n "${{KINAL_CLANG:-}}" ]; then
+    tool="$(dirname "$KINAL_CLANG")/{source.name}"
+    if [ -x "$tool" ]; then exec "$tool" "$@"; fi
+fi
+if command -v brew >/dev/null 2>&1; then
+    tool="$(brew --prefix llvm@21)/bin/{source.name}"
+    if [ -x "$tool" ]; then exec "$tool" "$@"; fi
+fi
+echo "Install LLVM 21 or set KINAL_LLVM_BIN to the directory containing {source.name}." >&2
+exit 127
+""", encoding="utf-8", newline="\n")
+    target.chmod(0o755)
+
+
 def package_selfhost_toolchain(stage0: Path, stage1: Path) -> None:
     stage0_root = stage0.parent
     stage1_root = stage1.parent
@@ -232,7 +258,7 @@ def package_selfhost_toolchain(stage0: Path, stage1: Path) -> None:
     linker_target.mkdir(parents=True, exist_ok=True)
     write_selfhost_clang_wrapper(stage1_root)
     for tool in tools:
-        shutil.copy2(tool, linker_target / tool.name)
+        install_llvm_tool(tool, linker_target)
 
     # PIC shared artifacts and explicitly requested cross-target builds need
     # the platform ABI source/headers as well as prebuilt host leaves. Runtime

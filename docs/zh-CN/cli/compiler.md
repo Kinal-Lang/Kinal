@@ -182,6 +182,8 @@ kinal build main.kn -O2 --emit ir -o main.ll
 
 报告记录单个模块的编译优化，不包括链接器的最终优化。没有匹配的决策时，文件可能为空。自举版 `kinal run` 会在当前目录写入 `kinal-run.opt.yaml`。需要稳定的报告文件名时，建议用单一源码入口并指定输出。可用 `--show-link` 检查工具参数，用 `--time` 测量构建各阶段的耗时。
 
+在 macOS 上，SDK 从 LLVM 的安装目录调用工具，以便加载配套动态库。使用自定义的 LLVM 21 安装时，将 `KINAL_CLANG` 设为 Clang 的可执行路径，`KINAL_LLVM_BIN` 设为包含 `llvm-ar`、`llvm-strip` 和 `llvm-profdata` 的目录。
+
 ### 性能引导优化
 
 PGO 适用于当前宿主上的 Native Hosted 可执行程序，需要配套的 LLVM 工具链、compiler-rt 性能采集库和 `llvm-profdata`。选择能代表实际使用情况的负载。在 Windows PowerShell 中，可将 SDK 及其 `linker/` 目录加入 PATH 后执行以下命令。
