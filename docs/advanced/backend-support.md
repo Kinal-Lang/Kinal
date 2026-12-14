@@ -87,7 +87,7 @@ A function can address registers 0 through 254. The compiler listing shows its
 frame size as `registers=`. Successive `If` checks can reuse the registers for
 their conditions and for expressions passed to `Return` or `Throw`.
 
-The writer emits format **3**, retaining the magic `KNC2`. Version 3 stores integer constants as signed 64-bit little-endian entries. Current loaders also accept version 2's signed 32-bit entries. Old version-2-only VMs reject version 3; compiler and VM updates should be deployed together.
+The writer emits **KNC2 revision 4**, records the compiler version and stores signed 64-bit integer constants in little-endian order. KinalVM 0.10.0 reads revisions 2, 3 and 4. Update the interpreter when a program uses `LoadChars` or `ConcatRange`, even if an older interpreter can read the revision 4 header.
 
 `FloatToF32` (137) and `IntToF32` (138) perform binary32 conversions. Selfhost emits `CallRange` (139) for calls exceeding four physical arguments. The C emitter also uses it for constructors and direct, virtual and interface instance calls with four or more explicit arguments. The receiver occupies the first argument register. Both compilers emit `UIntToFloat` (140) to convert unsigned 64-bit values directly to binary64. Constant character arrays can use `LoadChars` (141), which refers to a UTF-8 string pool entry. The self-hosted compiler can combine several string fragments into one `ConcatRange` (142) instruction. Distributing these programs requires a matching VM. A loader accepting a header is not sufficient if its interpreter lacks the instructions used by a program. Component versions (`kinal`, `kinalvm`) and bytecode format versions are separate contracts.
 

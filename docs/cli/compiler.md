@@ -2,7 +2,7 @@
 
 `kinal` is the unified command-line tool for the Kinal language. All operations are distinguished by **subcommands**; each subcommand has its own independent set of options.
 
-This reference describes the C implementation. The existing `metrics` link below is explicitly selfhost-only; it is not a C compiler subcommand. For build configuration see [Project Files](project-files.md), and for execution limits see [Backend Support](../advanced/backend-support.md).
+This reference covers the self-hosted compiler in the SDK. The `metrics` command is exclusive to that compiler. Legacy C output formats are identified separately. See [Project Files](project-files.md) for build configuration and [Backend Support](../advanced/backend-support.md) for execution limits.
 
 ## Subcommand Reference
 

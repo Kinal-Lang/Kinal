@@ -1,12 +1,14 @@
 # 安装指南
 
-本文安装基于 C 实现的 Kinal 工具链。源码文档对应当前工作区，旧发行版可能缺少新 CLI 选项或字节码指令，应核对实际执行工具的版本。
+本文安装 Kinal 1.1.0 自举工具链。使用较早发行版时，请核对编译器和 KinalVM 版本，确认所需选项和字节码指令可用。
 
 ## 平台与依赖
 
 官方主机构建流程包含 Windows、Linux、macOS 的 x64 和 ARM64。选择与操作系统及 CPU 架构同时匹配的压缩包。操作系统／libc／SDK 兼容性取决于具体发行构建环境，不能仅根据平台名称推导最低系统版本。
 
 保留完整解压目录。编译器需要 LLVM 库，原生构建还需要所选链接器、目标运行时和系统库，包也可能增加原生依赖。生成的原生程序不需要编译器本身，但仍可能依赖 CRT、系统库或包内库。参见[后端支持](../advanced/backend-support.md)。
+
+Linux 和 macOS 的 Native 构建使用 LLVM 21。macOS 上的 freestanding ELF 链接还需要 lld 21。Apple Silicon 可运行 `brew install llvm@21 lld@21`。Intel Mac 可在 Kinal 1.1.0 源码根目录运行 `python3 infra/scripts/install_macos_llvm.py`，用 Homebrew 安装经过 SHA-256 校验的预编译工具。
 
 ## Linux 与 macOS 安装脚本
 
@@ -152,6 +154,16 @@ kinal build --lang zh hello.kn
 
 扩展支持 `.kn`、`.kinal`、`.knproj` 和 **Kinal: New Project File**。分析范围由最近的 `kinal.knproj` 驱动，参见[项目文件](../cli/project-files.md)及[扩展 README](https://github.com/Kinal-Lang/Kinal-VSCode)。
 
+## 从源码构建自举编译器
+
+要复现 1.1.0 构建，请解压同平台的 Kinal 1.0.0 SDK，按[构建指南](../../../dev/zh-CN/build.md)准备工具链，然后在 1.1.0 源码根目录执行以下命令。将路径替换为包含 `kinal` 或 `kinal.exe` 的目录。
+
+```sh
+python x.py selfhost-bootstrap --stage0-bundle /path/to/extracted-sdk --max-stage 3
+```
+
+构建过程会比较最后两阶段的二进制，结果位于 `out/selfhost/stage3/`。
+
 ## 从源码构建 C 编译器
 
 项目使用 Python 3.10+、CMake 3.20+、Ninja、主机 C／C++ 编译器和 LLVM／Clang。当前主机 workflow 选择 LLVM 21；应使用仓库的 bootstrap／配置，不应假定任意较旧 LLVM 都兼容。
@@ -173,7 +185,7 @@ python x.py test --release
 | 运行了意外版本 | Windows 用 `where.exe kinal`，Unix 用 `command -v kinal`；核对安装器当前版本 |
 | 缺少 LLVM DLL／共享库 | 恢复完整且匹配的发行目录 |
 | 编译器启动但原生链接失败 | 核对链接器、运行时、目标库及 `--show-link` |
-| 新 `.knc` 被拒绝 | 随编译器更新 VM；当前写入格式为 3 |
+| 新 `.knc` 被拒绝 | 随编译器更新 VM，当前写入 KNC2 版本 4 |
 | 可选 HTTP／UI 包失败 | 查看对应包的平台与原生依赖说明 |
 | 编辑器与 CLI 不一致 | 检查工具路径、LSP 配置和项目源码范围 |
 

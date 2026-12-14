@@ -5,7 +5,7 @@ Kinal packages are described by `package.knpkg.json` (legacy name:
 
 ## Package commands
 
-This page documents the current C compiler package commands:
+Use `kinal pkg` in the SDK to build, inspect and unpack archives.
 
 ```sh
 kinal pkg build --manifest ./mylib -o ./mylib.klib
@@ -19,7 +19,7 @@ kinal pkg unpack ./mylib.klib -o ./recovered
 use it instead of `-o`. `pkg info` reports the archive file, producer
 compiler, entry count, and total entry bytes, not a list of compiled exports.
 
-The C compiler writes version-1 `KNKLIB1` archives. The original manifest bytes and all
+The self-hosted compiler writes version-1 `KNKLIB1` archives. The original manifest bytes and all
 payload files below its directory are preserved, including empty files and
 binary/native assets. Package manifests, existing
 `.klib` files, `.git`, and `.kinal-cache` subtrees are excluded. `source_root` and `source_files` control

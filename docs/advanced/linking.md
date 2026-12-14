@@ -1,6 +1,6 @@
 # Linking Configuration
 
-This reference describes native linking in the C compiler. `--emit check`, `tokens`, `ast`, `ir`, `asm` and `obj` stop before final linking. KNC execution uses a separate [VM path](../cli/vm.md).
+This reference describes Native linking in the SDK. `--emit check`, `tokens`, `ast`, `ir`, `asm` and `obj` stop before final linking. KNC execution uses a separate [VM path](../cli/vm.md).
 
 ## Backend and Executable Selection
 

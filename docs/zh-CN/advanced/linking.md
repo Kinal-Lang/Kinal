@@ -1,6 +1,6 @@
 # 链接配置
 
-本页描述 C 编译器的 Native 链接。`--emit check`、`tokens`、`ast`、`ir`、`asm`、`obj` 均在最终链接前停止；KNC 使用独立的 [VM 路径](../cli/vm.md)。
+本页介绍 SDK 的 Native 链接。`--emit check`、`tokens`、`ast`、`ir`、`asm`、`obj` 均在最终链接前停止；KNC 使用独立的 [VM 路径](../cli/vm.md)。
 
 ## 后端与工具选择
 

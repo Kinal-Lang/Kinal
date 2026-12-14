@@ -248,7 +248,7 @@ and compilation against the generated dependency layouts.
 ## Initial KinalVM bytecode CLI
 
 The VM commands feed the same source/project loader and typed HIR into the
-pure-Kinal KNC emitter. It writes deterministic version-3 `.knc` files and never
+pure-Kinal KNC emitter. It writes deterministic KNC2 revision 4 `.knc` files and never
 invokes stage0, LLVM, or a linker to emit bytecode:
 
 ```sh

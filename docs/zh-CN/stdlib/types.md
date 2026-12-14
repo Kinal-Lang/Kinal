@@ -1,6 +1,6 @@
 # IO.Type：转换与值检查
 
-本页列出 C 编译器内建的转换和成员辅助接口，无需安装额外包。声明语法与数值宽度见[类型系统](../language/types.md)；Native／VM 差异见[后端支持](../advanced/backend-support.md)。
+本页列出 编译器内建的转换和成员辅助接口，无需安装额外包。声明语法与数值宽度见[类型系统](../language/types.md)；Native／VM 差异见[后端支持](../advanced/backend-support.md)。
 
 ## 显式转换
 

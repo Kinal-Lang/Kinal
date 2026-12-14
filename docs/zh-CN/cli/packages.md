@@ -5,7 +5,7 @@ Kinal 包使用 `package.knpkg.json` 描述（兼容旧文件名 `package.knpkg`
 
 ## 包管理命令
 
-本页描述当前 C 编译器的包管理命令：
+使用 SDK 中的 `kinal pkg` 构建、查看和解包归档。
 
 ```sh
 kinal pkg build --manifest ./mylib -o ./mylib.klib
@@ -19,7 +19,7 @@ kinal pkg unpack ./mylib.klib -o ./recovered
 与 `-o` 二选一。`pkg info` 显示归档文件、生成它的编译器、
 条目数及条目总字节数，不提供“已编译导出符号表”。
 
-当前 C 编译器生成版本 1 的 `KNKLIB1` 归档。
+自举编译器生成版本 1 的 `KNKLIB1` 归档。
 归档保留原始清单字节和清单目录下的全部载荷，包括空文件及二进制/原生资源。
 排除包清单、已有 `.klib` 文件以及 `.git`、`.kinal-cache` 子树。
 `source_root` 和 `source_files` 控制使用包时的源码发现，不限制归档资源。

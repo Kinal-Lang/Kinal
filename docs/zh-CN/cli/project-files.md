@@ -1,6 +1,6 @@
 # 项目文件：`kinal.knproj`
 
-`kinal.knproj` 定义本地源码图、构建配置、包搜索根、链接输入和编辑器分析范围。它是专用配置语言，不是可执行 Kinal 源码，也不是 JSON。本文对应 C 编译器及共享的项目感知 LSP。
+`kinal.knproj` 定义本地源码图、构建配置、包搜索根、链接输入和编辑器分析范围。它是专用配置语言，不是可执行 Kinal 源码，也不是 JSON。编译器与语言服务器共用这一文件。
 
 ## 选择文件与路径
 
@@ -14,7 +14,7 @@ kinal build --project ./kinal.knproj --emit check -o out/app.kcheck
 
 目录参数优先寻找 `kinal.knproj`；`kinal.pkg.json`、`kinal.pkg` 仅保留兼容回退。文件参数可指向其他名称的 `.knproj`。`--profile` 选择配置；未指定则使用 `DefaultProfile`，该字段缺失时使用首个配置。至少需要一个 Profile；未知配置名会报错。
 
-源码路径、输出路径、包搜索根及 `LibDirs`、`LinkFiles`、`LinkRoots` 相对项目文件目录解析。`Libs` 是库名，`LinkArgs` 是原始参数。当前 C 驱动原样传递 `LinkerPath` 和 `Script`；从其他工作目录调用项目时建议为这两项使用绝对路径。
+源码路径、输出路径、包搜索根及 `LibDirs`、`LinkFiles`、`LinkRoots` 相对项目文件目录解析。`Libs` 是库名，`LinkArgs` 是原始参数。编译驱动原样传递 `LinkerPath` 和 `Script`；从其他工作目录调用项目时建议为这两项使用绝对路径。
 
 输出、目标、环境、入口和链接器等显式命令行标量选项优先于配置。包根与链接条目会与命令行输入合并，不能按单一标量覆盖理解。Profile 之间没有继承关系。
 

@@ -1,6 +1,6 @@
 # Project Files: `kinal.knproj`
 
-`kinal.knproj` describes a project's local source graph, build profiles, package roots, link inputs, and editor analysis. It is a dedicated configuration language, not executable Kinal source or JSON. This reference describes the C compiler and shared project-aware LSP.
+`kinal.knproj` describes a project's local source graph, build profiles, package roots, link inputs, and editor analysis. It is a dedicated configuration language, not executable Kinal source or JSON. The compiler and language server share this file.
 
 ## Selection and Paths
 
@@ -14,7 +14,7 @@ kinal build --project ./kinal.knproj --emit check -o out/app.kcheck
 
 A directory argument prefers `kinal.knproj`; `kinal.pkg.json` and `kinal.pkg` remain legacy fallbacks. A file argument can name another `.knproj` file. `--profile` selects a profile; otherwise `DefaultProfile` is used, falling back to the first declared profile if the field is absent. At least one profile is required. Selecting an unknown profile is an error.
 
-Source paths, output paths, package roots, `LibDirs`, `LinkFiles`, and `LinkRoots` are resolved relative to the project file's directory. `Libs` are library names and `LinkArgs` are raw arguments. `LinkerPath` and `Script` are passed through by the current C driver; use absolute paths for them when invoking a project from another working directory.
+Source paths, output paths, package roots, `LibDirs`, `LinkFiles`, and `LinkRoots` are resolved relative to the project file's directory. `Libs` are library names and `LinkArgs` are raw arguments. `LinkerPath` and `Script` are passed through by the driver; use absolute paths for them when invoking a project from another working directory.
 
 Explicit CLI scalar options such as output, target, environment, entry symbol, and linker take precedence over the corresponding profile setting. Package roots and link items are collected together with CLI inputs; they are not a single replacement scalar. Profiles do not inherit from one another.
 

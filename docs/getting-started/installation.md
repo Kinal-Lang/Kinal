@@ -1,12 +1,14 @@
 # Installation Guide
 
-This guide installs the C-based Kinal toolchain. Source documentation describes the current checkout; an older release can lack newer CLI options or bytecode instructions. Check the versions of the tools you actually run.
+This guide installs the self-hosted Kinal 1.1.0 SDK. If you use an earlier release, check both the compiler and KinalVM versions before relying on new options or bytecode instructions.
 
 ## Platforms and Dependencies
 
 Official host workflows build Windows, Linux, and macOS bundles for x64 and ARM64. Choose the archive matching both your operating system and CPU architecture. OS/libc/SDK compatibility depends on the release's build environment; the platform name alone is not a promise of a particular minimum system version.
 
 Keep the full extracted bundle together. The compiler uses LLVM libraries; native builds also need the selected linker, target runtime and system libraries. Packages can add native dependencies. A generated native executable does not need the compiler, but can still require CRT, system or package libraries. See [Backend Support](../advanced/backend-support.md).
+
+Native builds on Linux and macOS use LLVM 21. Freestanding ELF linking on macOS also needs lld 21. On Apple Silicon, run `brew install llvm@21 lld@21`. On an Intel Mac, run `python3 infra/scripts/install_macos_llvm.py` from the Kinal 1.1.0 source tree to install the checksum-verified Homebrew binaries.
 
 ## Linux and macOS Installer
 
@@ -152,6 +154,16 @@ Install the official [Kinal extension](https://marketplace.visualstudio.com/item
 
 The extension supports `.kn`, `.kinal`, and `.knproj`, plus **Kinal: New Project File**. Project analysis is driven by the nearest `kinal.knproj`; see [Project Files](../cli/project-files.md) and the [extension README](https://github.com/Kinal-Lang/Kinal-VSCode).
 
+## Building the self-hosted compiler
+
+To reproduce the 1.1.0 build, extract the Kinal 1.0.0 SDK for your host and follow the [build prerequisites](../../dev/build.md). From the 1.1.0 source tree, supply the directory containing `kinal` or `kinal.exe`.
+
+```sh
+python x.py selfhost-bootstrap --stage0-bundle /path/to/extracted-sdk --max-stage 3
+```
+
+The build compares the last two compiler binaries and writes the result under `out/selfhost/stage3/`.
+
 ## Building the C Compiler from Source
 
 The project uses Python 3.10+, CMake 3.20+, Ninja, a C/C++ host compiler, and LLVM/Clang. The repository's current host workflows select LLVM 21; use the repository bootstrap/configuration rather than assuming an arbitrary older LLVM is compatible.
@@ -173,7 +185,7 @@ The staged toolchain is under `out/stage/host-release/`. `python x.py dist` crea
 | An unexpected compiler version runs | Inspect `where.exe kinal` on Windows or `command -v kinal` on Unix; check installer current version |
 | Missing LLVM DLL/shared library | Restore the complete matching bundle and its directory layout |
 | Compiler starts, native link fails | Check selected linker, runtime files, target libraries and `--show-link` |
-| New `.knc` rejected | Update the VM with the compiler; current writer emits format 3 |
+| New `.knc` rejected | Update the VM with the compiler. The current writer emits KNC2 revision 4 |
 | Optional HTTP/UI package fails | Check that package's platform support and native dependency notes |
 | Editor differs from CLI | Check executable paths, LSP profile and project source scope |
 

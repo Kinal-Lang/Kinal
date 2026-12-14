@@ -27,6 +27,8 @@ and LLVM's system libraries (such as zlib, zstd, and libxml2). The shared runtim
 is built atomically and a failed link is reported before the toolchain is marked
 ready. A complete system installation can also be selected with `LLVM_DIR`.
 
+On an Intel Mac with Homebrew, run `python3 infra/scripts/install_macos_llvm.py`. It verifies the Intel LLVM and lld 21.1.8 bottles before installing them through Homebrew. On Apple Silicon, use `brew install llvm@21 lld@21`.
+
 ## Common Commands
 
 ```bash

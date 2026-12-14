@@ -1,6 +1,6 @@
 # Compilation Pipeline
 
-This page describes the C compiler. The Native and KNC backends share frontend analysis; KNC is generated from the typed program, not translated from LLVM IR.
+The SDK uses the self-hosted compiler. It parses source, specializes generics on demand and builds typed HIR. The Native backend emits LLVM IR. The KNC backend emits bytecode directly from HIR. C filenames and AST implementation details below refer to the legacy compiler for comparison.
 
 ## Pipeline and Stop Points
 
@@ -78,7 +78,7 @@ Objects/IR for a foreign target are not runnable host programs. Extern ABI decla
 
 The KNC writer directly consumes the semantically bound program and emits supported bytecode operations. Unsupported features fail during emission, even when shared Sema succeeds. Superloop is recognized-loop fusion, not a task scheduler.
 
-The current writer emits KNC format 3; the magic remains KNC2, and current loaders also read version 2. The VM has its own values/registers and interpreter. Packed execution combines a compatible VM template with bytecode; it does not turn the program into LLVM native code. See [VM CLI](../cli/vm.md) and [Backend Support](backend-support.md).
+The writer emits KNC2 revision 4 with the compiler version. Current loaders also read revisions 2 and 3. The VM has its own values/registers and interpreter. Packed execution combines a compatible VM template with bytecode; it does not turn the program into LLVM native code. See [VM CLI](../cli/vm.md) and [Backend Support](backend-support.md).
 
 ## Builtins and Standard Packages
 

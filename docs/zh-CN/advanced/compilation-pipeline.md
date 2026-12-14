@@ -1,6 +1,6 @@
 # 编译流水线
 
-本文描述 C 编译器。Native 与 KNC 共享前端分析；KNC 从有类型程序直接生成，不由 LLVM IR 翻译而来。
+SDK 使用自举编译器。它解析源码、按需实例化泛型并生成有类型的 HIR。Native 后端生成 LLVM IR，KNC 后端直接从 HIR 生成字节码。下文的 C 文件名和 AST 内部结构指向旧 C 编译器，可用于对照。
 
 ## 流水线与停止点
 
@@ -78,7 +78,7 @@ emit check 写出 format=kinal-sema-v1、hir_format=kinal-call-hir-v1、binary_h
 
 KNC 写入器直接消费语义绑定程序。共享 Sema 成功后，仍可能因不支持的特性发射失败。Superloop 是已识别循环融合，不是任务调度器。
 
-当前写入格式为 3，魔数仍 KNC2，加载器也读取 v2。VM 使用独立值／寄存器和解释器。打包将兼容 VM 模板与字节码组合，不会变成 LLVM 原生代码。参见[VM CLI](../cli/vm.md)、[后端支持](backend-support.md)。
+当前写入 KNC2 版本 4，包含生成程序的编译器版本号，加载器也支持 v2 和 v3。VM 使用独立值／寄存器和解释器。打包将兼容 VM 模板与字节码组合，不会变成 LLVM 原生代码。参见[VM CLI](../cli/vm.md)、[后端支持](backend-support.md)。
 
 ## 内建与标准包
 

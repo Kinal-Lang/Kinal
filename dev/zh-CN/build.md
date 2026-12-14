@@ -24,6 +24,8 @@ Linux 上，LLVM 引导脚本会在需要时，用官方归档中的静态组件
 zstd、libxml2）。共享库构建采用原子替换；链接失败会直接报错，不会将不完整
 的工具链标记为可用。也可以通过 `LLVM_DIR` 选择完整的系统 LLVM 安装。
 
+在 Intel Mac 上，安装 Homebrew 后运行 `python3 infra/scripts/install_macos_llvm.py`。脚本会校验 LLVM 和 lld 21.1.8 的 Intel 预编译包，再交给 Homebrew 安装。Apple Silicon 使用 `brew install llvm@21 lld@21`。
+
 ## 常用命令
 
 ```bash

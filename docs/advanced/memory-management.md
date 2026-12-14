@@ -1,6 +1,6 @@
 # Memory and Lifetimes
 
-This page connects language value semantics, the hosted collector, raw memory helpers, and C interop. It describes the C compiler; Native memory layouts and VM value representations are not interchangeable ABIs.
+This page covers value semantics, the hosted collector, raw memory helpers and C interop. Native and KinalVM use different value representations and memory layouts.
 
 ## Values, References, and Aliasing
 
@@ -51,7 +51,7 @@ for the compiler, a generated native program and KinalVM are in the
 
 When the self-hosted runtime collects a large heap, it sorts allocation addresses using the mark stack as temporary storage. A registered root can hold an interior pointer, such as the address of an array element. The collector locates and retains the allocation containing that address. [Collector measurements](../../benchmarks/README.md#hosted-collector-address-index)
 
-Hosted Native output uses the supplied managed runtime. The C implementation tracks managed allocations and scans registered roots/interior pointers and the active native stack conservatively. Global/static roots and escaping closure storage are retained through the runtime's root mechanisms.
+The self-hosted compiler emits GC root frames for managed locals and temporaries, registers globals, and places safepoints at function entry and loop backedges. The legacy C runtime conservatively scans the native stack and interior pointers.
 
 ```kinal
 Unit Docs.Collection;

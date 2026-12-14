@@ -2,7 +2,7 @@
 
 `kinal` 是 Kinal 语言的统一命令行工具。所有操作通过**子命令**区分；每个子命令拥有独立的选项集。
 
-本文以 C 实现为准。下表保留的 `metrics` 链接仅适用于自举版，不是 C 编译器子命令。构建配置参见[项目文件](project-files.md)，执行限制参见[后端支持](../advanced/backend-support.md)。
+本文介绍 SDK 的自举编译器。`metrics` 只在自举版提供。下文会单独标明旧 C 编译器的输出格式。构建配置参见[项目文件](project-files.md)，执行限制参见[后端支持](../advanced/backend-support.md)。
 
 ## 子命令一览
 
