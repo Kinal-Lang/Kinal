@@ -2715,6 +2715,19 @@ def main() -> int:
     )
     results.append({"name": "generic_function_instances", "ok": True})
 
+    # Exercise the syntax-only specialization pass as well as the binding parser.
+    comparisons = root / "tests/selfhost/fixtures/generic_comparisons"
+    for args in (["ast", str(comparisons / "Main.kn")],
+                 ["project-ast", str(comparisons / "kinal.knproj"), "test"]):
+        parsed = run([str(compiler), *args], cwd=out_dir)
+        require(parsed.returncode == 0, "comparison parsed as a type application", parsed)
+    for command, profile in ((["run"], "test"), (["vm", "run"], "vm")):
+        executed = run([str(compiler), *command, "--project", str(comparisons), "--profile", profile],
+                       cwd=out_dir)
+        require(executed.returncode == 0 and executed.stdout.splitlines() == ["ok"],
+                "comparison parsed as a generic call", executed)
+    results.append({"name": "generic_comparisons", "ok": True})
+
     parameter_commas_project = (
         root / "tests" / "selfhost" / "fixtures" / "parameter_nested_commas" / "kinal.knproj"
     )

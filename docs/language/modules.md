@@ -41,6 +41,12 @@ Get Console By IO.Console;
 
 Binds the module `IO.Console` to a local alias `Console`, allowing `Console.PrintLine(...)` instead of `IO.Console.PrintLine(...)`.
 
+Compiler constants keep their compile-time values through a `Get` alias.
+With `Get V By IO.Version;`, `V.VM.Minor` means `IO.Version.VM.Minor`.
+You can also import a single constant with `Get Width By IO.Target.PointerBits;`
+and use it in an array bound such as `int[Width] bits;`. A local value with
+the same name takes precedence over the alias.
+
 A standalone entry file can omit its `Unit` declaration. Its imports stay in the unnamed
 unit. For example, `Get UI By IO.UI;` lets that file use `UI.Window`; code inside
 `Unit IO.UI` can still use `IO.UI.Window`.

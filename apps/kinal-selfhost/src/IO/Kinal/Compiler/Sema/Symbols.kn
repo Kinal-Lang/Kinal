@@ -352,9 +352,11 @@ Class BindingScope
     Private dict Names;
 
     Public FunctionSymbol CaptureOwner;
-    Public Safe Constructor(BindingScope parent)
+    Public FunctionSymbol Context;
+    Public Safe Constructor(BindingScope parent, FunctionSymbol context = null)
     {
         This.Parent = parent;
+        This.Context = context != null || parent == null ? context : parent.Context;
         This.CaptureOwner = null;
         This.FirstValue = null;
     }
@@ -381,7 +383,9 @@ Class BindingScope
         }
     }
 
-    Public Safe Function ValueSymbol Find(string name)
+    // Probing a potentially shadowed module alias must not capture
+    // variables from a discarded compile-time branch.
+    Public Safe Function ValueSymbol Find(string name, bool capture = true)
     {
         BindingScope scope = This;
         While (scope != null)
@@ -400,7 +404,7 @@ Class BindingScope
                     current = current.Next;
                 }
             }
-            If (scope.CaptureOwner != null)
+            If (capture && scope.CaptureOwner != null)
             {
                 // A nested lookup creates one forwarding cell at every intervening callable.
                 ValueSymbol source = scope.Parent.Find(name);

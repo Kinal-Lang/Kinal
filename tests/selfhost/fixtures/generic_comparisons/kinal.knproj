@@ -1,0 +1,15 @@
+Project GenericComparisons
+{
+    DefaultProfile = "test";
+    SourceSet "main" { Roots = ["."]; Include = ["Main.kn"]; RequireUnit = true; }
+    Profile "test"
+    {
+        Source { Entry = "Main.kn"; Sets = ["main"]; Mode = ReachableUnits; }
+        Build { Backend = Native; Environment = Hosted; }
+    }
+    Profile "vm"
+    {
+        Source { Entry = "Main.kn"; Sets = ["main"]; Mode = ReachableUnits; }
+        Build { Backend = VM; Environment = Hosted; }
+    }
+}

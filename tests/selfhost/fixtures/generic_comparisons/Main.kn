@@ -1,0 +1,31 @@
+Unit Tests.Selfhost.GenericComparisons;
+
+Get IO.Collections;
+Get IO.Console;
+
+Function T Identity<T>(T value) { Return value; }
+
+Function bool InRange(int n, int low, int high)
+{
+    If (n < low) Return n > (high);
+    Return n < high && n > (low);
+}
+
+Static Function int Main()
+{
+    List<List<int>> rows = New List<List<int>>();
+    rows.Add(New List<int>());
+    int n = Identity<int>(rows.Count());
+    int low = 0;
+    int high = 2;
+    If (n < low || n > high) Return 1;
+    If (n < low || n > (high)) Return 2;
+    If (n < high && n > (high)) Return 3;
+    If (n < high == n > (high)) Return 4;
+    If (n < high != n > (low)) Return 5;
+    If (n < rows.Count() || n > rows.Count()) Return 6;
+    If (!InRange(n, low, high) || InRange(low, n, high)) Return 7;
+    If (n < low || Identity<int>(high >> 1) != n) Return 8;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

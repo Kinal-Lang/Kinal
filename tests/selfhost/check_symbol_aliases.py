@@ -20,6 +20,12 @@ def check_symbol_aliases(compiler: Path, root: Path, out: Path) -> dict:
         assert result.returncode == 0 and result.stdout.splitlines() == ["method", "7"], result
         checks += 1
 
+        facts = root / "tests/selfhost/fixtures/imported_target_facts.kn"
+        result = execute([*command, "--no-module-discovery", facts], out)
+        expected = "vm" if profile == "vm" else "native"
+        assert result.returncode == 0 and result.stdout.splitlines() == [expected], result
+        checks += 1
+
     with TemporaryDirectory(dir=out) as temp:
         project = Path(temp)
         (project / "kinal.knproj").write_text(

@@ -1600,7 +1600,7 @@ Class SemanticCompilation
                 expression.Line, expression.Column);
             Return -1;
         }
-        If (scope == null) scope = New BindingScope(null);
+        If (scope == null) scope = New BindingScope(null, function);
         HirExpression bound = This.BindExpression(syntax, function, scope, expression);
         If (bound == null || bound.Type.Kind != [int](TypeKind.IntegerType))
         {
@@ -3951,7 +3951,7 @@ Class SemanticCompilation
                 }
                 Else
                 {
-                    BindingScope defaultScope = New BindingScope(null);
+                    BindingScope defaultScope = New BindingScope(null, target);
                     HirExpression defaultArgument = This.BindExpression(target.Syntax, target,
                         defaultScope, defaultValue);
                     If (defaultArgument != null && !This.IsHirAssignable(parameter.Type, defaultArgument))
@@ -5213,26 +5213,46 @@ Class SemanticCompilation
         Return null;
     }
 
-    Private Safe Function string TargetFactPath(ExpressionNode expression)
+    // A Get alias can name a compiler namespace. Check ordinary value
+    // bindings before folding its members, including inside nested scopes.
+    Private Safe Function bool ShadowsModule(SyntaxTree syntax, BindingScope scope, string name)
+    {
+        If (scope != null && scope.Find(name, false) != null) Return true;
+        If (This.FindVisibleGlobal(syntax, name) != null) Return true;
+        FunctionSymbol context = scope == null ? null : scope.Context;
+        TypeSymbol owner = context == null ? null : context.OwnerType;
+        If (This.FindVisibleCallable(syntax, owner, name) != null) Return true;
+        If (owner == null) Return false;
+        If (owner.FindFieldOwner(name) != null) Return true;
+        PropertyBucket properties = [PropertyBucket](This.PropertiesByName.TryFetch(name, null));
+        If (properties == null) Return false;
+        bool onlyStatic = context.Declaration.IsStatic;
+        Return This.FindAccessor(properties.Getters, owner, onlyStatic, 0) != null ||
+            This.FindAccessor(properties.Setters, owner, onlyStatic, 1) != null;
+    }
+
+    Private Safe Function string TargetFactPath(SyntaxTree syntax, BindingScope scope, ExpressionNode expression)
     {
         ExpressionNode part = expression;
         While (part != null && part.Kind == [int](ExpressionKind.Member))
         {
             ExpressionNode parent = part.Left;
-            If (parent != null && parent.Kind == [int](ExpressionKind.Name))
-            {
-                If (parent.Text == "IO" && (part.Text == "Runtime" || part.Text == "Version" ||
-                    part.Text == "Host" || part.Text == "Target")) Return This.ExpressionPath(expression);
-                Return "";
-            }
+            If (parent != null && parent.Kind == [int](ExpressionKind.Name) && parent.Text == "IO" &&
+                (part.Text == "Runtime" || part.Text == "Version" || part.Text == "Host" || part.Text == "Target"))
+                Return This.ExpressionPath(expression);
             part = parent;
         }
-        Return "";
+        If (part == null || part.Kind != [int](ExpressionKind.Name) || syntax == null || syntax.Aliases == null)
+            Return "";
+        ImportDecl binding = [ImportDecl](syntax.Aliases.TryFetch(part.Text, null));
+        If (binding == null || binding.Kind != 1 ||
+            !IO.Kinal.Compiler.Core.IntrinsicUnits.IsImport(binding.Target) ||
+            This.ShadowsModule(syntax, scope, part.Text)) Return "";
+        Return This.ExpandImportPath(syntax, This.ExpressionPath(expression));
     }
 
-    Private Safe Function HirExpression BindTargetFact(ExpressionNode expression)
+    Private Safe Function HirExpression BindTargetFact(ExpressionNode expression, string fullPath)
     {
-        string fullPath = This.TargetFactPath(expression);
         If (fullPath == "") Return null;
         int targetBoolean = This.TargetBooleanConstant(fullPath);
         If (targetBoolean >= 0)
@@ -5267,7 +5287,7 @@ Class SemanticCompilation
     Public Safe Function HirExpression BindMember(SyntaxTree syntax, FunctionSymbol function,
                                                    BindingScope scope, ExpressionNode expression, PropertyUse use)
     {
-        HirExpression fact = This.BindTargetFact(expression);
+        HirExpression fact = This.BindTargetFact(expression, This.TargetFactPath(syntax, scope, expression));
         If (fact != null) Return fact;
         HirExpression receiver = This.BindExpression(syntax, function, scope, expression.Left);
         If (receiver.Kind == [int](HirExpressionKind.Invalid))
@@ -5753,10 +5773,10 @@ Class SemanticCompilation
         Return null;
     }
 
-    Public Safe Function int TargetConditionValue(ExpressionNode expression)
+    Public Safe Function int TargetConditionValue(SyntaxTree syntax, BindingScope scope, ExpressionNode expression)
     {
         If (expression == null) Return -1;
-        string path = This.TargetFactPath(expression);
+        string path = This.TargetFactPath(syntax, scope, expression);
         If (path != "")
         {
             int value = This.TargetIntegerConstant(path);
@@ -5768,24 +5788,24 @@ Class SemanticCompilation
         Return -1;
     }
 
-    Public Safe Function int EvaluateTargetCondition(ExpressionNode expression)
+    Public Safe Function int EvaluateTargetCondition(SyntaxTree syntax, BindingScope scope, ExpressionNode expression)
     {
         If (expression == null) Return -1;
-        If (expression.Kind == [int](ExpressionKind.Member))
+        If (expression.Kind == [int](ExpressionKind.Member) || expression.Kind == [int](ExpressionKind.Name))
         {
-            string path = This.TargetFactPath(expression);
+            string path = This.TargetFactPath(syntax, scope, expression);
             Return path == "" ? -1 : This.TargetBooleanConstant(path);
         }
         If (expression.Kind == [int](ExpressionKind.Unary) && expression.Operator == TokenKind.Not)
         {
-            int operand = This.EvaluateTargetCondition(expression.Left);
+            int operand = This.EvaluateTargetCondition(syntax, scope, expression.Left);
             Return operand < 0 ? -1 : (operand == 0 ? 1 : 0);
         }
         If (expression.Kind != [int](ExpressionKind.Binary)) Return -1;
         If (expression.Operator == TokenKind.AndAnd || expression.Operator == TokenKind.OrOr)
         {
-            int leftCondition = This.EvaluateTargetCondition(expression.Left);
-            int rightCondition = This.EvaluateTargetCondition(expression.Right);
+            int leftCondition = This.EvaluateTargetCondition(syntax, scope, expression.Left);
+            int rightCondition = This.EvaluateTargetCondition(syntax, scope, expression.Right);
             If (expression.Operator == TokenKind.AndAnd)
             {
                 If (leftCondition == 0) Return 0;
@@ -5803,9 +5823,11 @@ Class SemanticCompilation
         // left operand may have effects even when the right operand is known.
         If (expression.Left == null || expression.Right == null) Return -1;
         If (expression.Left.Kind != [int](ExpressionKind.Member) &&
-            expression.Right.Kind != [int](ExpressionKind.Member)) Return -1;
-        int left = This.TargetConditionValue(expression.Left);
-        int right = This.TargetConditionValue(expression.Right);
+            expression.Right.Kind != [int](ExpressionKind.Member) &&
+            This.TargetFactPath(syntax, scope, expression.Left) == "" &&
+            This.TargetFactPath(syntax, scope, expression.Right) == "") Return -1;
+        int left = This.TargetConditionValue(syntax, scope, expression.Left);
+        int right = This.TargetConditionValue(syntax, scope, expression.Right);
         If (left < 0 || right < 0) Return -1;
         bool equal = left == right;
         If (expression.Operator == TokenKind.NotEqual) equal = !equal;
@@ -5860,9 +5882,9 @@ Class SemanticCompilation
         SyntaxTree syntax, BindingScope scope, ExpressionNode expression, int depth)
     {
         If (expression == null || depth > 192) Return New ConstantIntegerValue(false, 0);
-        If (expression.Kind == [int](ExpressionKind.Member))
+        If (expression.Kind == [int](ExpressionKind.Member) || expression.Kind == [int](ExpressionKind.Name))
         {
-            string path = This.TargetFactPath(expression);
+            string path = This.TargetFactPath(syntax, scope, expression);
             If (path != "")
             {
                 int value = This.TargetIntegerConstant(path);
@@ -6315,6 +6337,8 @@ Class SemanticCompilation
             string importedPath = This.ExpandImportPath(syntax, expression.Text);
             If (importedPath != expression.Text)
             {
+                HirExpression fact = This.BindTargetFact(expression, importedPath);
+                If (fact != null) Return fact;
                 TypeSymbol importedType = This.ResolveType(syntax, importedPath);
                 If (importedType == null && syntax.HasSymbolAliases)
                 {
@@ -7005,7 +7029,7 @@ Class SemanticCompilation
         result.RecordOrdinal = statement.RecordOrdinal;
         If (statement.Kind == [int](StatementKind.If))
         {
-            int targetCondition = This.EvaluateTargetCondition(statement.Expression);
+            int targetCondition = This.EvaluateTargetCondition(syntax, scope, statement.Expression);
             If (targetCondition >= 0)
             {
                 ExpressionNode conditionSyntax = New ExpressionNode(
@@ -7414,7 +7438,7 @@ Class SemanticCompilation
             captures.CaptureOwner = function;
             If (function.OwnerType != null) function.Receiver = captures.Find("This");
         }
-        BindingScope scope = New BindingScope(captures);
+        BindingScope scope = New BindingScope(captures, function);
         If (function.OwnerType != null &&
             (!function.Declaration.IsStatic || function.Declaration.IsConstructor))
         {
@@ -7480,7 +7504,7 @@ Class SemanticCompilation
                 context.Syntax = global.Syntax;
                 context.ReturnType = This.Primitive("void");
                 HirExpression initializer = This.BindExpression(global.Syntax, context,
-                    New BindingScope(null), expression);
+                    New BindingScope(null, context), expression);
                 If (initializer != null)
                 {
                     global.Value.AsyncResultType = initializer.AsyncResultType;

@@ -970,21 +970,9 @@ Safe Function void ReadArguments(ParseCursor cursor, ExpressionNode call)
 Safe Function bool IsGenericCallArgumentList(ParseCursor cursor)
 {
     If (CurrentKind(cursor) != TokenKind.Less) Return false;
-    int depth = 0;
-    int index = cursor.Position;
-    While (index < cursor.TokenCount)
-    {
-        TokenKind kind = KindAt(cursor, index);
-        If (kind == TokenKind.Less) depth = depth + 1;
-        ElseIf (kind == TokenKind.Greater)
-        {
-            depth = depth - 1;
-            If (depth == 0) Return KindAt(cursor, index + 1) == TokenKind.LeftParen;
-        }
-        ElseIf (kind == TokenKind.Semicolon || kind == TokenKind.Eof) Return false;
-        index = index + 1;
-    }
-    Return false;
+    int close = IO.Kinal.Compiler.Syntax.Specialization.Close(
+        cursor.Tokens, cursor.Position, TokenKind.Less, TokenKind.Greater);
+    Return close >= 0 && KindAt(cursor, close + 1) == TokenKind.LeftParen;
 }
 
 Safe Function void ReadTypeArguments(ParseCursor cursor, ExpressionNode call)

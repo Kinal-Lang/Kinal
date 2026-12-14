@@ -43,6 +43,16 @@ Safe Function bool CallableTypeAt(list tokens, int index)
     Return false;
 }
 
+// A relational expression can contain both '<' and '>'. A type
+// argument list cannot span two operands of a logical comparison.
+Safe Function bool AngleBoundary(TokenKind k)
+{
+    Return k == TokenKind.Semicolon || k == TokenKind.LeftBrace || k == TokenKind.RightBrace ||
+        k == TokenKind.Assign || k == TokenKind.AndAnd || k == TokenKind.OrOr ||
+        k == TokenKind.Equal || k == TokenKind.NotEqual || k == TokenKind.LessEqual ||
+        k == TokenKind.GreaterEqual || k == TokenKind.Eof;
+}
+
 Safe Function bool Candidate(list tokens)
 {
     If (tokens == null) Return false;
@@ -55,8 +65,7 @@ Safe Function bool Candidate(list tokens)
         {
             TokenKind next = K(tokens,j);
             If (next == TokenKind.Greater || next == TokenKind.ShiftRight) Return true;
-            If (next == TokenKind.Semicolon || next == TokenKind.LeftBrace ||
-                next == TokenKind.RightBrace || next == TokenKind.AndAnd || next == TokenKind.OrOr) Break;
+            If (AngleBoundary(next)) Break;
         }
     }
     Return false;
@@ -65,6 +74,8 @@ Safe Function bool Candidate(list tokens)
 Safe Function int Close(list tokens, int open, TokenKind left, TokenKind right)
 {
     int level = 1;
+    int parens = 0;
+    int brackets = 0;
     For (int i = open+1; i < tokens.Count(); i++)
     {
         TokenKind k = K(tokens,i);
@@ -74,8 +85,15 @@ Safe Function int Close(list tokens, int open, TokenKind left, TokenKind right)
             level--;
             If (level == 0) Return i;
         }
-        If (left == TokenKind.Less && (k == TokenKind.Semicolon || k == TokenKind.LeftBrace ||
-            k == TokenKind.RightBrace || k == TokenKind.Assign)) Break;
+        If (left == TokenKind.Less)
+        {
+            If (AngleBoundary(k)) Break;
+            If (k == TokenKind.LeftParen) parens++;
+            ElseIf (k == TokenKind.RightParen) parens--;
+            ElseIf (k == TokenKind.LeftBracket) brackets++;
+            ElseIf (k == TokenKind.RightBracket) brackets--;
+            If (parens < 0 || brackets < 0) Break;
+        }
     }
     Return -1;
 }
@@ -103,9 +121,7 @@ Safe Function list Angles(list tokens)
                 ElseIf (k == TokenKind.Greater) level--;
                 ElseIf (k == TokenKind.ShiftLeft) { level = level + 2; split = true; }
                 ElseIf (k == TokenKind.ShiftRight) { level = level - 2; split = true; }
-                ElseIf (k == TokenKind.Semicolon || k == TokenKind.LeftBrace || k == TokenKind.RightBrace ||
-                    k == TokenKind.Assign ||
-                    k == TokenKind.AndAnd || k == TokenKind.OrOr) Break;
+                ElseIf (AngleBoundary(k)) Break;
                 If (level <= 0)
                 {
                     TokenKind next = K(tokens,j+1);

@@ -1,0 +1,52 @@
+Unit Tests.ImportFacts;
+Get R By IO.Runtime;
+Get T By IO.Target;
+Get H By IO.Host;
+Get V By IO.Version;
+Get OS By IO.Target.OS;
+Get IsVM By IO.Runtime.IsVM;
+Get Width By IO.Target.PointerBits;
+Get IO.Console;
+
+Class Shadow
+{
+    Public int PointerBits;
+    Public bool IsNative;
+}
+
+Class Owner
+{
+    Public Shadow T;
+    Public Function int Read() { Return T.PointerBits; }
+}
+
+Function int Read(Shadow T)
+{
+    Return T.PointerBits;
+}
+
+Static Function int Main()
+{
+    int[Width] bits;
+    If (bits.Length() != IO.Target.PointerBits || T.PointerBits != Width) Return 1;
+    If (OS != T.OS.Current || OS.Windows != T.Windows || H.Arch.Current != IO.Host.Arch) Return 2;
+    If (V.VM.Minor != IO.Version.VM.Minor || V.String != IO.Version || V != IO.Version.String) Return 3;
+    If (H.NewLine != IO.Host.NewLine || T.DynamicLibrarySuffix != IO.Target.DynamicLibrarySuffix) Return 4;
+    If (R.IsNative && IsVM) { UnreachableOnEitherBackend(); }
+    If (IsVM != R.IsVM) Return 5;
+    Shadow value = New Shadow();
+    value.PointerBits = 17;
+    Owner owner = New Owner();
+    owner.T = value;
+    If (Read(value) != 17 || owner.Read() != 17) Return 6;
+    {
+        Shadow R = value;
+        R.IsNative = false;
+        If (R.IsNative) Return 7;
+        R.IsNative = true;
+        If (!R.IsNative) Return 8;
+    }
+    If (IsVM) IO.Console.PrintLine("vm");
+    Else IO.Console.PrintLine("native");
+    Return 0;
+}

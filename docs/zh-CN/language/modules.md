@@ -46,6 +46,8 @@ Get Console By IO.Console;
 
 将模块 `IO.Console` 绑定到本地别名 `Console`，之后用 `Console.PrintLine(...)` 代替 `IO.Console.PrintLine(...)`。
 
+通过 `Get` 别名访问的编译期常量仍在编译期求值。例如，声明 `Get V By IO.Version;` 后，`V.VM.Minor` 和 `IO.Version.VM.Minor` 等价。也可以用 `Get Width By IO.Target.PointerBits;` 单独导入常量，用于 `int[Width] bits;` 这样的数组声明。同名的局部变量优先于导入别名。
+
 单独编译的入口文件可以省略 `Unit` 声明，其导入属于未命名单元。例如，入口中的 `Get UI By IO.UI;` 允许该文件使用 `UI.Window`，而 `Unit IO.UI` 内的源码仍可使用完整名称 `IO.UI.Window`。
 这类文件中可以直接用 `Counter` 指代类，用 `Counter.Calls` 访问静态字段。构造函数、属性和实例方法在原生后端和 KinalVM 中均可使用。
 
