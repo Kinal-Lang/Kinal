@@ -199,7 +199,7 @@ Kinal/
 ├── apps/
 │   ├── kinal-selfhost/ # 自举编译器（Kinal）
 │   ├── kinal/          # 参考编译器（C）
-│   ├── kinal-lsp/      # LSP 语言服务器（C++）
+│   ├── kinal-lsp/      # LSP 语言服务器（Kinal）
 │   └── kinalvm/        # KinalVM 字节码虚拟机（用 Kinal 编写）
 ├── libs/
 │   ├── runtime/        # 运行时库（C）
@@ -255,6 +255,8 @@ python x.py selfhost-bootstrap --stage0-bundle path/to/sdk --max-stage 3
 ---
 
 ## 编辑器支持
+
+1.2 开发分支用 Kinal 构建[语言服务器](dev/zh-CN/language-server.md)。当前正式版仍为 [1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0)。
 
 Kinal 提供官方 [VS Code 插件](https://marketplace.visualstudio.com/items?itemName=kinal.kinal)，支持：
 

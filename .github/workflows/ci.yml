@@ -172,11 +172,13 @@ jobs:
           "out/selfhost/stage3/kinal$ext" build --project tests/fixtures/native_http -o "out/http-probe$ext"
           python tests/check_native_http.py "out/http-probe$ext"
 
-      - name: Build language server
+      - name: Build the language server with stage3
         working-directory: Kinal
-        run: |
-          cmake -S apps/kinal-lsp/server -B out/lsp -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build out/lsp --target kinal-lsp-server
+        run: python -m infra.scripts.selfhost_release build-lsp
+
+      - name: Test language features and incremental edits
+        working-directory: Kinal
+        run: python tests/lsp/run_lsp_tests.py --profile bounded --out-dir out/lsp-tests
 
       - name: Smoke-test the public SDK and prepare archives
         working-directory: Kinal
@@ -202,5 +204,7 @@ jobs:
           path: |
             Kinal/out/selfhost/bootstrap-report.json
             Kinal/out/selfhost/tests/results.json
+            Kinal/out/lsp-tests/summary.md
+            Kinal/out/lsp-tests/results.json
           if-no-files-found: warn
           retention-days: 14

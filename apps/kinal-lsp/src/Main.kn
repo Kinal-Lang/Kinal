@@ -1,0 +1,117 @@
+Unit IO.Kinal.Editor;
+
+Get IO.Json;
+Get Highlights By IO.Kinal.Editor.Highlights;
+Get IO.Utf8;
+Get IO.Text;
+Get Info By IO.Kinal.Compiler.Core.BuildInfo;
+Get Rpc By IO.Kinal.Editor.Transport;
+Get Json By IO.Kinal.Editor.Values;
+
+Function dict Initialize()
+{
+    dict capabilities = dict.Create();
+    capabilities.Set("positionEncoding", "utf-16");
+    capabilities.Set("textDocumentSync", 2);
+    capabilities.Set("semanticTokensProvider", Highlights.Provider());
+    capabilities.Set("definitionProvider", true);
+    capabilities.Set("hoverProvider", true);
+    capabilities.Set("referencesProvider", true);
+    capabilities.Set("renameProvider", true);
+    capabilities.Set("documentSymbolProvider", true);
+    capabilities.Set("codeActionProvider", true);
+    dict completion = dict.Create();
+    list triggers = list.Create();
+    triggers.Add(".");
+    triggers.Add(":");
+    triggers.Add("[");
+    completion.Set("triggerCharacters", triggers);
+    capabilities.Set("completionProvider", completion);
+    dict experimental = dict.Create();
+    experimental.Set("kinalDeferredDiagnostics", true);
+    experimental.Set("kinalProjectDiagnostics", true);
+    capabilities.Set("experimental", experimental);
+    dict info = dict.Create();
+    info.Set("name", "kinal-lsp-server");
+    info.Set("version", Info.Version());
+    dict result = dict.Create();
+    result.Set("capabilities", capabilities);
+    result.Set("serverInfo", info);
+    Return result;
+}
+
+Trusted Static Function int Main()
+{
+    Rpc.Reader reader = New Rpc.Reader();
+    Server server = New Server();
+    bool initialized = false;
+    bool stopping = false;
+    int status = 0;
+    While (true)
+    {
+        string raw = reader.Read();
+        If (raw == null) Break;
+        dict request = null;
+        Try
+        {
+            If (IO.Utf8.IsValid(raw)) request = Json.Object(IO.Json.ParseValue(raw));
+            Else { If (!Rpc.Failure(null, -32700, "Invalid UTF-8")) Break; Continue; }
+        }
+        Catch (IO.Error e)
+        {
+            If (!Rpc.Failure(null, -32700, "Invalid JSON")) Break;
+            Continue;
+        }
+        string method = Json.Text(request, "method");
+        If (method == "" || Json.Text(request, "jsonrpc") != "2.0")
+        {
+            If (!Rpc.Failure(null, -32600, "Invalid Request")) Break;
+            Continue;
+        }
+        bool response = request.Contains("id");
+        any id = request.Fetch("id");
+        If (response && !(id Is int) && !(id Is string))
+        {
+            If (!Rpc.Failure(null, -32600, "Invalid request id")) Break;
+            Continue;
+        }
+        If (method == "exit" && !response) { status = stopping ? 0 : 1; Break; }
+        dict params = Json.Child(request, "params");
+        Try
+        {
+            If (stopping)
+            {
+                If (response && !Rpc.Failure(id, -32600, "Server has shut down")) Break;
+            }
+            ElseIf (method == "initialize")
+            {
+                If (!response) Continue;
+                If (initialized)
+                {
+                    If (!Rpc.Failure(id, -32600, "Server is already initialized")) Break;
+                    Continue;
+                }
+                server.Configure(Json.Child(params, "initializationOptions"));
+                If (!Rpc.Reply(id, Initialize())) Break;
+                initialized = true;
+            }
+            ElseIf (!initialized)
+            {
+                If (response && !Rpc.Failure(id, -32002, "Server is not initialized")) Break;
+            }
+            ElseIf (method == "shutdown")
+            {
+                If (!response) Continue;
+                stopping = true;
+                If (!Rpc.Reply(id, null)) Break;
+            }
+            Else server.Handle(method, params, id, response);
+        }
+        Catch (IO.Error e)
+        {
+            If (response && !Rpc.Failure(id, -32603, e.Message)) Break;
+        }
+    }
+    reader.Close();
+    Return status;
+}

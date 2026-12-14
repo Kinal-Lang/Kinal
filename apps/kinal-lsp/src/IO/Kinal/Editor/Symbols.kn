@@ -1,0 +1,376 @@
+Unit IO.Kinal.Editor.Symbols;
+
+Get IO.Collections;
+Get IO.Text;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Syntax.Nodes;
+Get IO.Kinal.Compiler.Syntax.Specialization;
+Get IO.Kinal.Editor.Documents;
+Get Json By IO.Kinal.Editor.Values;
+
+// LSP SymbolKind. Keep the symbol identity tied to its original source token,
+// even when the compiler instantiates several copies of the same template.
+Enum Kind By int
+{
+    Module = 2, ClassType = 5, Method = 6, Property = 7, Field = 8,
+    ConstructorSymbol = 9, EnumType = 10, InterfaceType = 11, FunctionSymbol = 12,
+    Variable = 13, Constant = 14, EnumValue = 22, StructType = 23, TypeParameter = 26
+}
+
+Function string Compact(string text)
+{
+    Return IO.Text.Replace(text, " ", "");
+}
+
+Function string Join(Document doc, int first, int end)
+{
+    IO.Text.Builder text = New IO.Text.Builder();
+    For (int i = first; i < end && i < doc.Count; i++) text.Append(doc.Word(i));
+    Return text.Build();
+}
+
+Function int AfterArguments(Document doc, int first)
+{
+    If (doc.Word(first) != "<") Return first;
+    int depth = 0;
+    For (int i = first; i < doc.Count; i++)
+    {
+        string token = doc.Word(i);
+        If (token == "<") depth++;
+        ElseIf (token == ">") depth--;
+        ElseIf (token == ">>") depth -= 2;
+        ElseIf (IO.Kinal.Compiler.Syntax.Specialization.AngleBoundary(doc.Tokens[i].Kind)) Break;
+        If (depth <= 0) Return i + 1;
+    }
+    Return first;
+}
+
+Class Symbol
+{
+    Public Document Doc;
+    Public int Index;
+    Public int End;
+    Public string Name;
+    Public string TypeName;
+    Public string Detail;
+    Public string Owner;
+    Public string BaseName;
+    Public string Parameters;
+    Public int Limit;
+    Public Kind Category;
+    Public bool IsStatic;
+    Public bool IsPrivate;
+    Public bool IsParameter;
+
+    Public Constructor(Document doc, int index, string name, string typeName, Kind category)
+    {
+        This.Doc = doc;
+        This.Index = index;
+        This.Name = name;
+        This.TypeName = Compact(typeName);
+        This.Category = category;
+        This.Owner = "";
+        This.BaseName = "";
+        This.Parameters = "";
+        This.Detail = This.TypeName == "" ? name : This.TypeName + " " + name;
+        This.Limit = -1;
+        This.End = index;
+    }
+
+    Public Function bool IsType()
+    {
+        Return This.Category == Kind.ClassType || This.Category == Kind.EnumType ||
+               This.Category == Kind.StructType || This.Category == Kind.InterfaceType;
+    }
+
+    Public Function bool Callable()
+    {
+        Return This.Category == Kind.Method || This.Category == Kind.FunctionSymbol ||
+               This.Category == Kind.ConstructorSymbol;
+    }
+
+    Public Function dict Location()
+    {
+        Return Json.Location(This.Doc.Uri, This.Doc.Range(This.Index));
+    }
+
+    Public Function dict DocumentSymbol()
+    {
+        dict item = dict.Create();
+        item.Set("name", This.Name);
+        item.Set("detail", This.Detail);
+        item.Set("kind", [int](This.Category));
+        dict name = This.Doc.Range(This.Index);
+        dict end = This.End > This.Index && This.End < This.Doc.Count ? This.Doc.Range(This.End) : name;
+        item.Set("range", Json.Range(Json.Child(name, "start"), Json.Child(end, "end")));
+        item.Set("selectionRange", name);
+        Return item;
+    }
+}
+
+Class FileIndex
+{
+    Public Document Doc;
+    Public string Module;
+    Public List<Symbol> Items;
+    Public dict ByName;
+    Public dict Aliases;
+    Public Symbol UnitSymbol;
+    Private bool Indexed;
+    Private Symbol[] Declarations;
+    Private Symbol[] Hosts;
+
+    Public Constructor(Document doc, string module)
+    {
+        This.Doc = doc;
+        This.Module = module;
+    }
+
+    Private Function Symbol Add(int i, string name, string typeName, Kind category)
+    {
+        Symbol entry = New Symbol(This.Doc, i, name, typeName, category);
+        // Recovery may produce declarations with synthetic names or spans.
+        // Do not turn them into navigation targets or rename edits.
+        If (i >= 0 && i < This.Doc.Count && This.Doc.Word(i) == name)
+        {
+            This.Items.Add(entry);
+            This.Declarations[i] = entry;
+            list named = [list](This.ByName.TryFetch(name, null));
+            If (named == null)
+            {
+                named = list.Create();
+                This.ByName.Set(name, named);
+            }
+            named.Add(entry);
+        }
+        Return entry;
+    }
+
+    Private Function void Fields(FieldDecl field, string owner)
+    {
+        While (field != null)
+        {
+            int i = This.Doc.Before(field.Line, field.Column);
+            Kind kind = owner == "" ? Kind.Variable : Kind.Field;
+            Symbol entry = This.Add(i, field.Name, field.TypeName, field.IsConst ? Kind.Constant : kind);
+            entry.Owner = owner;
+            entry.IsStatic = field.IsStatic || field.IsConst;
+            entry.IsPrivate = owner != "" && field.Access != 1;
+            field = field.Next;
+        }
+    }
+
+    Private Function void Locals(StatementNode node, int limit)
+    {
+        While (node != null)
+        {
+            If (node.NameLine > 0 && !IO.Text.IsEmpty(node.Name))
+            {
+                int i = This.Doc.Before(node.NameLine, node.NameColumn);
+                If (i >= 0)
+                {
+                    string type = node.TypeName;
+                    If (type == "Var" && This.Doc.Word(i + 2) == "New")
+                    {
+                        int last = i + 3;
+                        While (This.Doc.Word(last + 1) == ".") last += 2;
+                        type = Join(This.Doc, i + 3, AfterArguments(This.Doc, last + 1));
+                    }
+                    Symbol local = This.Add(i, node.Name, type, node.IsConst ? Kind.Constant : Kind.Variable);
+                    int end = This.Doc.End(This.Doc.Enclosing[i]);
+                    local.Limit = end < limit ? end : limit;
+                }
+            }
+            If (node.Initializer != null) This.Locals(node.Initializer, limit);
+            If (node.FirstChild != null) This.Locals(node.FirstChild, limit);
+            If (node.ElseBranch != null) This.Locals(node.ElseBranch, limit);
+            node = node.Next;
+        }
+    }
+
+    Private Function void Functions(FunctionDecl fn, string owner)
+    {
+        While (fn != null)
+        {
+            int i = This.Doc.Before(fn.Line, fn.Column);
+            int limit = This.Doc.Before(fn.EndLine, fn.EndColumn - 1);
+            If (limit < i) limit = This.Doc.Count;
+            bool getter = IO.Text.StartsWith(fn.Name, "__get_");
+            bool setter = IO.Text.StartsWith(fn.Name, "__set_");
+            If (i >= 0 && (getter || setter) && This.Doc.Word(i) != fn.Name)
+            {
+                int property = This.Doc.Enclosing[i] - 1;
+                If (property >= 0 && This.Declarations[property] == null)
+                {
+                    string type = getter || fn.FirstParameter == null ? fn.ReturnType : fn.FirstParameter.TypeName;
+                    Symbol def = This.Add(property, This.Doc.Word(property), type, Kind.Property);
+                    def.Owner = owner;
+                    def.End = This.Doc.End(property + 1);
+                    def.IsStatic = fn.IsStatic;
+                    def.IsPrivate = fn.Access != 1;
+                }
+            }
+            ElseIf (i >= 0)
+            {
+                Kind kind = owner == "" ? Kind.FunctionSymbol : Kind.Method;
+                Symbol function = This.Add(i, fn.Name, fn.ReturnType, fn.IsConstructor ? Kind.ConstructorSymbol : kind);
+                function.Owner = owner;
+                function.IsStatic = fn.IsStatic;
+                function.IsPrivate = owner != "" && fn.Access != 1;
+                function.End = limit;
+                function.Parameters = Join(This.Doc, i + 1, AfterArguments(This.Doc, i + 1));
+                IO.Text.Builder signature = New IO.Text.Builder();
+                signature.Append(function.Detail);
+                signature.Append(function.Parameters);
+                signature.Append("(");
+                ParameterDecl param = fn.FirstParameter;
+                While (param != null)
+                {
+                    int position = This.Doc.Before(param.Line, param.Column);
+                    Symbol variable = This.Add(position, param.Name, param.TypeName, Kind.Variable);
+                    variable.Limit = limit;
+                    variable.IsParameter = true;
+                    signature.Append(variable.Detail);
+                    If (param.Next != null) signature.Append(", ");
+                    param = param.Next;
+                }
+                signature.Append(")");
+                function.Detail = signature.Build();
+            }
+            If (fn.Body != null) This.Locals(fn.Body, limit);
+            fn = fn.Next;
+        }
+    }
+
+    Private Function void Types(TypeDecl type)
+    {
+        While (type != null)
+        {
+            int i = This.Doc.Before(type.Line, type.Column);
+            Kind kind = Kind.ClassType;
+            If (type.Kind == TokenKind.KwEnum) kind = Kind.EnumType;
+            ElseIf (type.Kind == TokenKind.KwStruct) kind = Kind.StructType;
+            ElseIf (type.Kind == TokenKind.KwInterface) kind = Kind.InterfaceType;
+            Symbol entry = This.Add(i, type.Name, "", kind);
+            entry.BaseName = type.BaseName;
+            entry.Parameters = Join(This.Doc, i + 1, AfterArguments(This.Doc, i + 1));
+            entry.Detail = This.Doc.Word(i - 1) + " " + type.Name + entry.Parameters;
+            int body = i + 1;
+            While (body < This.Doc.Count && This.Doc.Word(body) != "{" && This.Doc.Word(body) != ";") body++;
+            entry.End = This.Doc.End(body);
+            For (int pos = body; pos <= entry.End && pos < This.Doc.Count; pos++) This.Hosts[pos] = entry;
+            This.Fields(type.FirstField, type.Name);
+            This.Functions(type.FirstMethod, type.Name);
+            int ordinal = body + 1;
+            EnumMemberDecl member = type.FirstEnumMember;
+            While (member != null && ordinal < entry.End)
+            {
+                If (This.Doc.Word(ordinal) == member.Name)
+                {
+                    Symbol value = This.Add(ordinal, member.Name, type.Name, Kind.EnumValue);
+                    value.Owner = type.Name;
+                    value.IsStatic = true;
+                    member = member.Next;
+                }
+                ordinal++;
+            }
+            type = type.Next;
+        }
+    }
+
+    Public Function void Invalidate()
+    {
+        This.Indexed = false;
+        This.UnitSymbol = null;
+        This.Items = null;
+        This.Declarations = null;
+        This.Hosts = null;
+        This.ByName = null;
+        This.Aliases = null;
+    }
+
+    Public Function void Ensure()
+    {
+        If (This.Indexed) Return;
+        This.Doc.Tokenize();
+        This.Items = New List<Symbol>();
+        This.ByName = dict.Create();
+        This.Declarations = New Symbol[This.Doc.Count];
+        This.Hosts = New Symbol[This.Doc.Count];
+        SyntaxTree tree = This.Doc.Tree;
+        This.Module = tree.UnitName;
+        If (This.Module != "" && This.Doc.Word(0) == "Unit" && This.Doc.NameAt(1))
+        {
+            int i = 1;
+            While (This.Doc.Word(i + 1) == "." && This.Doc.SegmentAt(i + 2)) i += 2;
+            This.UnitSymbol = New Symbol(This.Doc, i, This.Module, "", Kind.Module);
+            This.UnitSymbol.Detail = "Unit " + This.Module;
+        }
+        This.Aliases = dict.Create();
+        ImportDecl item = tree.FirstImport;
+        While (item != null)
+        {
+            If (item.Kind != 0)
+            {
+                int at = This.Doc.Before(item.Line, item.Column);
+                If (item.Kind != 2) at++;
+                If (This.Doc.Word(at) == item.Name && (item.Kind != 2 || This.Doc.Word(at + 1) == "By"))
+                {
+                    Symbol alias = New Symbol(This.Doc, at, item.Name, "", Kind.Variable);
+                    alias.Limit = This.Doc.Count;
+                    This.Aliases.Set(item.Name, alias);
+                }
+            }
+            item = item.Next;
+        }
+        This.Fields(tree.FirstGlobal, "");
+        This.Functions(tree.FirstFunction, "");
+        This.Types(tree.FirstType);
+        This.Indexed = true;
+    }
+
+    Public Function Symbol At(int i)
+    {
+        This.Ensure();
+        Return i < 0 || i >= This.Doc.Count ? null : This.Declarations[i];
+    }
+
+    Public Function list Named(string name)
+    {
+        This.Ensure();
+        Return [list](This.ByName.TryFetch(name, null));
+    }
+
+    Public Function Symbol EnclosingType(int i)
+    {
+        This.Ensure();
+        Return i >= 0 && i < This.Doc.Count ? This.Hosts[i] : null;
+    }
+
+    Public Function list Outline()
+    {
+        This.Ensure();
+        list result = list.Create();
+        dict children = dict.Create();
+        For (int j = 0; j < This.Items.Count(); j++)
+        {
+            Symbol entry = This.Items.Fetch(j);
+            If (entry.Limit >= 0) Continue;
+            dict row = entry.DocumentSymbol();
+            If (entry.Owner == "")
+            {
+                result.Add(row);
+                If (entry.IsType())
+                {
+                    list nested = list.Create();
+                    children.Set(entry.Name, nested);
+                    row.Set("children", nested);
+                }
+            }
+            ElseIf (children.Contains(entry.Owner))
+                [list](children.Fetch(entry.Owner)).Add(row);
+        }
+        Return result;
+    }
+}

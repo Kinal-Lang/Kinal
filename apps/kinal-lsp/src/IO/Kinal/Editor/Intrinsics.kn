@@ -1,0 +1,94 @@
+Unit IO.Kinal.Editor.Intrinsics;
+
+Get IO.Text;
+
+// These units are provided by the language itself. Expose read-only
+// declarations for the editor without adding them to compiler source sets.
+Function list Modules()
+{
+    Return IO.Text.Split("IO.Type.string IO.Type.any IO.Collection.dict IO.Collection.list IO.Collection.set IO.Async IO.Meta IO.Error IO.GC IO.Volatile IO.Panic " +
+        "IO.Target IO.Target.OS IO.Target.Arch IO.Target.Env IO.Host IO.Host.OS IO.Host.Arch IO.Host.Env " +
+        "IO.Runtime IO.Runtime.Kind IO.Version IO.Version.VM", " ");
+}
+
+Function string ReceiverModule(string name)
+{
+    If (name == "string" || name == "any") Return "IO.Type." + name;
+    If (name == "list" || name == "dict" || name == "set") Return "IO.Collection." + name;
+    Return name;
+}
+
+Function string Prototypes(string module)
+{
+    If (module == "IO.Type.string")
+        Return "int Length(string value);string Concat(string value, string other);" +
+            "bool Equals(string value, string other);char[] ToChars(string value)";
+    If (module == "IO.Type.any")
+        Return "bool IsNull(any value);string ToString(any value);bool Equals(any value, any other);" +
+            "int Tag(any value);string TypeName(any value);bool IsNumber(any value);bool IsPointer(any value);" +
+            "bool IsInt(any value);bool IsFloat(any value);bool IsString(any value);bool IsBool(any value);" +
+            "bool IsChar(any value);bool IsObject(any value)";
+    If (module == "IO.Collection.dict")
+        Return "dict Create();void Set(dict map, string key, any value);any Fetch(dict map, string key);" +
+            "any TryFetch(dict map, string key, any fallback);bool Contains(dict map, string key);" +
+            "void Clear(dict map);int Count(dict map);bool Remove(dict map, string key);" +
+            "bool IsEmpty(dict map);list Keys(dict map);list Values(dict map)";
+    If (module == "IO.Collection.list")
+        Return "list Create();void Add(list values, any value);any Fetch(list values, int index);" +
+            "void Set(list values, int index, any value);void Insert(list values, int index, any value);" +
+            "any TryFetch(list values, int index, any fallback);int Count(list values);" +
+            "bool EnsureCapacity(list values, int capacity);void Clear(list values);any RemoveAt(list values, int index);" +
+            "bool Contains(list values, any value);any Pop(list values);any Peek(list values);" +
+            "int IndexOf(list values, any value);bool IsEmpty(list values)";
+    If (module == "IO.Collection.set")
+        Return "set Create();void Add(set values, string key);bool Contains(set values, string key);" +
+            "int Count(set values);bool Remove(set values, string key);void Clear(set values);" +
+            "bool IsEmpty(set values);list Values(set values)";
+    If (module == "IO.Async")
+        Return "byte* Spawn(string command);bool IsCompleted(byte* handle);bool Wait(byte* handle, int milliseconds);" +
+            "int ExitCode(byte* handle);bool Close(byte* handle);any Run(IO.Async.Task task);" +
+            "IO.Async.Task Sleep(int milliseconds);IO.Async.Task Yield()";
+    If (module == "IO.Meta")
+        Return "list Query(string name);list Of(string name);bool Has(string name, string key);dict Find(string name, string key)";
+    If (module == "IO.Error")
+        Return "string LastTrace();bool HasException();void Clear();IO.Error? Current()";
+    If (module == "IO.GC") Return "void Collect()";
+    If (module == "IO.Volatile")
+        Return "int Read8(byte* address);int Read16(byte* address);int Read32(byte* address);int Read64(byte* address);" +
+            "void Write8(byte* address, u8 value);void Write16(byte* address, u16 value);" +
+            "void Write32(byte* address, u32 value);void Write64(byte* address, u64 value)";
+    If (module == "IO.Panic") Return "void Abort();void Halt()";
+    Return "";
+}
+
+Function string Constants(string module)
+{
+    If (module == "IO.Target" || module == "IO.Host")
+        Return "int Windows;int Linux;int MacOS;int Unknown;int X86;int X64;int Arm64;int Hosted;" +
+            "int Freestanding;int PointerBits;string PathSeparator;string ExeSuffix;string ObjectSuffix;" +
+            "string DynamicLibrarySuffix;string StaticLibrarySuffix;string NewLine";
+    If (module == "IO.Target.OS" || module == "IO.Host.OS")
+        Return "int Current;int Windows;int Linux;int MacOS;int Unknown";
+    If (module == "IO.Target.Arch" || module == "IO.Host.Arch")
+        Return "int Current;int X86;int X64;int Arm64;int Unknown";
+    If (module == "IO.Target.Env" || module == "IO.Host.Env")
+        Return "int Current;int Hosted;int Freestanding;int Unknown";
+    If (module == "IO.Runtime")
+        Return "int Current;int Unknown;int Native;int VM;bool IsNative;bool IsVM;string Name";
+    If (module == "IO.Runtime.Kind") Return "int Current;int Unknown;int Native;int VM";
+    If (module == "IO.Version" || module == "IO.Version.VM")
+        Return "int Major;int Minor;int Patch;string String";
+    Return "";
+}
+
+Function string Source(string module)
+{
+    string values = Constants(module);
+    If (values != "")
+        Return "Unit " + module + ";\n\n// Compiler constants\nConst " +
+            IO.Text.Replace(values, ";", ";\nConst ") + ";\n";
+    string functions = Prototypes(module);
+    If (functions == "") Return "";
+    string header = "Unit " + module + ";\n\n// Compiler intrinsics\n";
+    Return header + "Extern Function " + IO.Text.Replace(functions, ";", ";\nExtern Function ") + ";\n";
+}

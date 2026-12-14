@@ -17,7 +17,7 @@ def asset_prefix(version: str, release_host_tag: str) -> str:
 def write_checksums(paths: list[Path], output: Path) -> Path:
     lines = [f"{sha256_file(path)}  {path.name}" for path in sorted(paths, key=lambda value: value.name)]
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return output
 
 
@@ -48,7 +48,7 @@ def merge_checksums(input_dir: Path, output: Path) -> Path:
             lines.append(line)
     lines.sort(key=lambda line: line.split(None, 1)[1] if "  " in line else line)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return output
 
 

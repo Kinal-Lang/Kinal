@@ -1,0 +1,122 @@
+Unit IO.Kinal.Editor.Transport;
+
+Get IO.Target;
+Get IO.Text;
+Get IO.Utf8;
+Get IO.Json;
+Get IO.Convert;
+Get IO.Kinal.Runtime;
+Get Console By IO.Kinal.Compiler.Core.ConsoleIO;
+
+// One read can split a UTF-8 sequence or contain several messages. Only
+// decode JSON after consuming exactly Content-Length bytes from the pipe.
+Class Reader
+{
+    Private byte[] Buffer;
+    Private int At;
+    Private int Limit;
+    Private i32 PreviousMode;
+
+    Public Trusted Constructor()
+    {
+        This.Buffer = New byte[16384];
+        If (IO.Target.OS == IO.Target.OS.Windows)
+            This.PreviousMode = Console.WindowsSetMode([i32](0), [i32](32768));
+    }
+
+    Public Trusted Function void Close()
+    {
+        If (IO.Target.OS == IO.Target.OS.Windows)
+            If (This.PreviousMode != [i32](-1)) Console.WindowsSetMode([i32](0), This.PreviousMode);
+    }
+
+    Private Trusted Function bool Ready()
+    {
+        If (This.At < This.Limit) Return true;
+        This.At = 0;
+        If (IO.Target.OS == IO.Target.OS.Windows)
+            This.Limit = [int](Console.WindowsRead([i32](0), This.Buffer, [u32](This.Buffer.Length())));
+        Else This.Limit = [int](Console.PosixRead([i32](0), This.Buffer, [usize](This.Buffer.Length())));
+        Return This.Limit > 0;
+    }
+
+    Private Trusted Function int ReadLength()
+    {
+        int length = -1;
+        IO.Text.Builder header = New IO.Text.Builder();
+        For (int i = 0; i < 16384 && This.Ready(); i++)
+        {
+            char ch = [char](This.Buffer[This.At]);
+            This.At++;
+            If (ch == '\0') Return -1;
+            If (ch == '\r') Continue;
+            If (ch != '\n') { header.AppendChar(ch); Continue; }
+            string line = header.Build();
+            If (line == "") Return length;
+            header = New IO.Text.Builder();
+            int colon = IO.Text.IndexOf(line, ":");
+            If (colon <= 0) Return -1;
+            If (IO.Text.ToLower(IO.Text.Trim(IO.Text.Slice(line, 0, colon))) != "content-length") Continue;
+            If (length >= 0) Return -1;
+            string number = IO.Text.Trim(IO.Text.Slice(line, colon + 1, IO.Text.Length(line) - colon - 1));
+            <bool, int> parsed = IO.Convert.TryParseInt(number);
+            If (!parsed[0] || parsed[1] < 0 || parsed[1] > 67108864) Return -1;
+            length = parsed[1];
+        }
+        Return -1;
+    }
+
+    Public Trusted Function string Read()
+    {
+        int remaining = This.ReadLength();
+        If (remaining < 0) Return null;
+        IO.Text.Builder body = New IO.Text.Builder();
+        While (remaining > 0)
+        {
+            If (!This.Ready()) Return null;
+            int count = This.Limit - This.At;
+            If (count > remaining) count = remaining;
+            For (int i = This.At; i < This.At + count; i++)
+                If (This.Buffer[i] == [byte](0)) Return null;
+            body.Append(IO.Kinal.Runtime.CopyNativeTextLength([char*](This.Buffer) + This.At, count));
+            remaining -= count;
+            This.At += count;
+        }
+        Return body.Build();
+    }
+}
+
+Trusted Function bool Send(dict message)
+{
+    message.Set("jsonrpc", "2.0");
+    string payload = IO.Json.FormatValue(message, false);
+    int length = IO.Text.Length(payload);
+    Return Console.Write(1, [f]"Content-Length: {length}\r\n\r\n{payload}");
+}
+
+Trusted Function bool Reply(any id, any result)
+{
+    dict response = dict.Create();
+    response.Set("id", id);
+    response.Set("result", result);
+    Return Send(response);
+}
+
+Trusted Function bool Failure(any id, int code, string message)
+{
+    dict reason = dict.Create();
+    reason.Set("code", code);
+    reason.Set("message", message);
+    dict response = dict.Create();
+    response.Set("id", id);
+    response.Set("error", reason);
+    Return Send(response);
+}
+
+Trusted Function bool Notify(string method, dict params)
+{
+    dict message = dict.Create();
+    message.Set("method", method);
+    message.Set("params", params);
+    Return Send(message);
+}

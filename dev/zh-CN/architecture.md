@@ -10,8 +10,9 @@ Kinal/
 │   ├── kinal/               # 参考编译器（C）
 │   │   ├── include/kn/      # 编译器头文件（version.h 在构建目录生成）
 │   │   └── src/             # 编译器源码
-│   ├── kinal-lsp/           # LSP 语言服务器（C++）
-│   │   └── server/src/
+│   ├── kinal-lsp/           # 语言服务器
+│   │   ├── src/             # SDK 使用的 Kinal 实现
+│   │   └── server/src/      # C++ 参考实现
 │   └── kinalvm/             # KinalVM 虚拟机（用 Kinal 语言编写）
 │       └── src/
 ├── libs/
@@ -32,7 +33,7 @@ Kinal/
 - [apps/kinal-selfhost](../../apps/kinal-selfhost/README.md) 中的 **SDK 编译器**用 Kinal 编写，分别通过 LLVM 和 KNC 后端生成原生代码和字节码。
 - `apps/kinal/` 中的 **C 编译器**用于维护旧版和对照验证。
 - **KinalVM** (`apps/kinalvm/`)：用 Kinal 语言自身编写的字节码虚拟机
-- **LSP 服务器** (`apps/kinal-lsp/`)：C++ 实现，提供 IDE 语言支持
+- [语言服务器](language-server.md)与自举编译器共享前端，使用原始声明位置为编辑器建立索引。
 - **运行时** (`libs/runtime/`)：目标平台运行时库（C）
 - **标准库** (`libs/std/`)：以 stdpkg 形式分发的标准库包
 
@@ -41,6 +42,8 @@ Kinal/
 `CompileSession` 解析源码、工程配置和包版本。词法和语法分析保留源位置，泛型声明按需实例化。`SemanticCompilation` 检查可见性、解析调用并生成带类型的 HIR。Native 后端通过 `apps/kinal-selfhost/bridge` 中的桥接层调用 LLVM，KNC 后端输出由 KinalVM 执行的指令。
 
 CI 使用 `SEED_TAG` 指定的发行版构建 stage1，再用同一份源码依次构建 stage2 和 stage3。最后两代的编译器必须逐字节一致。[发行流程](releasing.md)将 stage3 与配套的 VM、库和工具链一起打包。
+
+词法分析和语法分析使用同一类型的 `List<Token>`。工程按规范化路径和单元名索引源码。编辑器可复用只读词元，语义分析使用重新构建的语法树。
 
 ## C 参考编译器
 

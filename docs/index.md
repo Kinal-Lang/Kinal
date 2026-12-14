@@ -2,6 +2,8 @@
 
 [Kinal 1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) adds generic types, typed collections, variadic calls and Native optimization profiles. Start with the installation guide and Hello World, or read the [migration guide](getting-started/upgrading.md) if you use 1.0. See [Native/VM support](advanced/backend-support.md) for backend-specific limits.
 
+The public SDK is 1.1.0. To try the Kinal language server on the 1.2 development branch, see the [build and editor tests](../dev/language-server.md).
+
 > **Kinal** is a statically typed, object-oriented general-purpose compiled language. It builds native code via LLVM and includes a built-in KNC bytecode virtual machine (KinalVM) for dual-mode execution. Design goals: clear and intuitive syntax, clearly defined safety levels, and a complete toolchain.
 
 ---

@@ -98,13 +98,26 @@ Run the same edit sequence against each language server with its matching SDK pa
 python benchmarks/lsp_edits.py --server ../Kinal-Studio/out/studio/kinal-lsp-server.exe --project ../Kinal-Studio/templates/MochaGallery --member form.Window.Run --output gallery.csv
 ```
 
-The benchmark opens the source in memory, queues diagnostics on one edit, then inserts a newline and asks for a specific member. It checks the completion and diagnostics, times a second completion on the idle server, and discards the first round. The reported times cover the language-server protocol round trip.
+Use `--edit trivia` for comments and whitespace or `--edit code` to change a function body on each edit. Compare the same mode, project, SDK and server build profile. The benchmark opens the source in memory, queues diagnostics on one edit, then inserts a newline and asks for a specific member. It checks the completion and diagnostics, times a second completion on the idle server, and discards the first round. The reported times cover the language-server protocol round trip. Each sample’s `round_trip_ms` runs from the first validation request through both completions to the final diagnostics. Compare the median of these complete rounds because adding the three individual medians can misrepresent the observed latency.
+
+On Windows x64 the script also samples the server's peak commit and working set after each timed round. Use the last row for each process. The benchmark rejects diagnostics for an older document version.
+
+Windows x64, i7-13700KF, one performance core, 151 measured rounds after warm-up. Both servers ran the same source edits in each Kinal Studio template. We used the 1.1 SDK server (`b1d262de`) and the 1.2 development build (`59b428b0`), each with its own packages. Both templates completed the edit sequence faster with the Kinal server. Its peak memory use was higher.
+
+| Template | Server | Median round trip (ms) | 95th percentile (ms) | Peak commit (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| ConnectionDesk | 1.1 C++ | 127.18 | 157.84 | 35.20 |
+| ConnectionDesk | 1.2 Kinal | 78.03 | 115.78 | 61.21 |
+| MochaGallery | 1.1 C++ | 132.97 | 164.20 | 35.60 |
+| MochaGallery | 1.2 Kinal | 79.58 | 103.41 | 53.56 |
+
+[Per-round results](baselines/20261215-lsp-code-edits.csv). Run with `--edit code --rounds 151` and use `--member form.Run` for ConnectionDesk or `--member form.Window.Run` for MochaGallery. These are local protocol measurements. They exclude editor rendering, startup and the first semantic token request.
 
 On Windows x64, indexing package manifests and Unit declarations once per root per analysis reduced median queued completion from 85.81 to 73.89 ms in ConnectionDesk and from 90.38 to 78.89 ms in MochaGallery. Idle completion measured 0.33 and 0.45 ms respectively on both servers. Each comparison used 18 measured rounds per version. [Baseline and server hashes](baselines/20261122-lsp-package-resolution.csv)
 
 ## Compiler token storage
 
-Run `python benchmarks/compiler_collections.py --compiler <SDK>/kinal.exe --out <scratch>/cursor.json --samples 5`. The script builds nine copies of the real selfhost compiler in a temporary directory. Each optimization level from O1 to O3 uses the existing dynamic list, a preallocated `List<Token>`, and a `Token[]` in ParseCursor. The lexer still supplies a dynamic list. Conversion is part of the typed variants' parse time. The source tree stays unchanged.
+Run `python benchmarks/compiler_collections.py --compiler <SDK>/kinal.exe --out <scratch>/cursor.json --samples 5`. The script builds nine copies of the real selfhost compiler in a temporary directory. Each optimization level from O1 to O3 compares a dynamic list, `List<Token>` and `Token[]` in ParseCursor. The lexer supplies a typed list. The default parser reads it directly. The other variants include conversion in the parse time and keep the original list for generic lookahead. The source tree stays unchanged.
 
 Every compiler must return the same symbol listing for the original selfhost project. One warm-up round precedes randomized interleaved runs of `build --emit check --time`. The JSON records all measured samples in milliseconds. The printed medians cover parsing, semantic analysis, compiler total and process wall time. Code generation and linking are outside the timed workload.
 
@@ -472,6 +485,26 @@ The Native lexer copies short token spellings into 2 KiB blocks during full scan
 Use `python benchmarks/compile_speed.py --projects --only compiler-ir --previous C:/previous/kinal.exe --stage3 out/selfhost/stage3/kinal.exe --project-rounds 6` for the whole-compiler IR case. [Per-build elapsed time, memory and artifact hashes](baselines/20261122-lexer-storage.csv)
 
 ## Hosted collector address index
+
+### Searching by address range
+
+On heaps of at least 4,096 blocks the 1.2 Native runtime builds a temporary table for 2 KiB address ranges. A matching entry narrows the search in the sorted index. The previous block is always a candidate because its payload may span several ranges. A miss uses the original full search.
+
+These are medians from nine measured Windows x64 processes per case after warm-up on an i7-13700KF. Both SDKs used the same development compiler (`b6b4ac36`) and source. Only the hosted runtime package changed. The benchmark checks the value of every node after the first collection. For 262,144 nodes, collecting the live list took about 20% less time and peak process commit grew by 1.49 MiB. The small case uses the same search in both builds.
+
+| Live nodes | Live list, sorted index (ms) | Live list, range table (ms) | Peak commit, sorted index (MiB) | Peak commit, range table (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 0.067 | 0.069 | 1.12 | 1.12 |
+| 8,192 | 0.750 | 0.612 | 1.79 | 1.79 |
+| 262,144 | 41.279 | 33.174 | 22.05 | 23.54 |
+
+[Native samples](baselines/20261215-gc-address-ranges.csv) include both collections and the compiler and executable hashes. To compare runtime builds, put one compiler in each SDK with the corresponding `IO.Kinal.Runtime.klib` and run the following command. Compare the `native` rows with `phase=run`.
+
+```sh
+python benchmarks/heap_profile.py --workload vm_handles --sdk sorted=C:/sorted/kinal.exe --sdk directory=C:/directory/kinal.exe --count 262144 --vm-count 2048 --repeat 9 --output ranges.csv
+```
+
+### Sorting the address index
 
 Windows x64, i7-13700KF. Stage3 `ce99734a` → `4a34d055`. During a collection of at least 1,024 blocks the hosted runtime sorts their addresses one byte at a time, using the mark stack as temporary storage. It skips address bytes shared by every block. Small collections use the existing in-place heapsort. The collector continues to recognize interior pointers.
 

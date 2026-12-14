@@ -2,6 +2,8 @@
 
 [Kinal 1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) 支持泛型类型、类型化集合、可变参数和原生优化配置。从 1.0 升级时，请先阅读[迁移指南](getting-started/upgrading.md)。首次使用请从安装指南和 Hello World 开始。[Native／VM 支持](advanced/backend-support.md)说明后端限制。
 
+当前正式版为 1.1.0。试用 1.2 开发分支的 Kinal 语言服务器，参见[构建与编辑器测试](../../dev/zh-CN/language-server.md)。
+
 > **Kinal** 是一门静态类型、面向对象的通用编译型语言，基于 LLVM 构建原生代码，并内置 KNC 字节码虚拟机（KinalVM）以双链路使用。设计目标是：语法清晰直观、安全等级分明、工具链完整。
 
 ---

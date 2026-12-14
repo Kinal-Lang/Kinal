@@ -21,6 +21,10 @@ macOS 上的独立 ELF 构建需要安装 Homebrew 的 `lld@21`。
 
 本地构建要与源码中 `.github/workflows/ci.yml` 的 `SEED_TAG` 保持一致。在当前分支使用解压后的 v1.1.0 SDK 运行 `python x.py selfhost-bootstrap --stage0-bundle <sdk>`。构建工具在隔离副本中更新运行库、标准包和桥接对象，保留已发布的编译器。运行 `tests/selfhost/run_selfhost_tests.py` 时，用 `--stage0-role bootstrap`，`--stage0` 指向 stage1，`--compiler` 指向 stage3。Linux 和 macOS 的原生链接使用 LLVM 21，也可通过 `KINAL_CLANG` 指定 clang 路径。
 
+每台主机用通过收敛验证的 stage3 编译器构建[语言服务器](language-server.md)，并运行 `bounded` 测试。打包时检查服务器架构，解压后再运行编辑器协议测试，验证版本号和本地化诊断。
+
+SDK 含中英文离线文档。指向仓库源码和基准测试的链接使用构建所对应的提交号，开发版在创建标签前也可访问。源码包缺少 Git 元数据且未设置 `GITHUB_SHA` 时，打包脚本使用版本标签。
+
 ## 创建 GitHub Release
 
 六个平台全部通过后，在同一提交上触发 **Release**，可指定 CI 运行编号。推送匹配 `v<编译器版本>` 的标签也会准备草稿。发行工作流核对默认分支、提交、工作流、六项成功结果和所有归档校验和，直接使用已验证的 SDK。手动触发默认生成草稿。明确选择 `publish` 时，资产上传完成后才会公开发布。

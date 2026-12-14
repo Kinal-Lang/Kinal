@@ -1,0 +1,63 @@
+Unit IO.Kinal.Editor.Values;
+
+Get IO.Json;
+
+Function dict Object(any value)
+{
+    Return IO.Json.IsDict(value) ? [dict](value) : null;
+}
+
+Function list Array(any value)
+{
+    Return IO.Json.IsList(value) ? [list](value) : null;
+}
+
+Function dict Child(dict obj, string key)
+{
+    Return obj == null ? null : Object(obj.Fetch(key));
+}
+
+Function string Text(dict obj, string key, string fallback = "")
+{
+    If (obj == null) Return fallback;
+    any value = obj.Fetch(key);
+    Return value Is string ? [string](value) : fallback;
+}
+
+Function int Number(dict obj, string key, int fallback = 0)
+{
+    If (obj == null) Return fallback;
+    any value = obj.Fetch(key);
+    Return value Is int ? [int](value) : fallback;
+}
+
+Function bool Flag(dict obj, string key)
+{
+    If (obj == null) Return false;
+    any value = obj.Fetch(key);
+    Return value Is bool && [bool](value);
+}
+
+Function dict Position(int line, int character)
+{
+    dict pos = dict.Create();
+    pos.Set("line", line);
+    pos.Set("character", character);
+    Return pos;
+}
+
+Function dict Range(dict start, dict end)
+{
+    dict result = dict.Create();
+    result.Set("start", start);
+    result.Set("end", end);
+    Return result;
+}
+
+Function dict Location(string uri, dict span)
+{
+    dict result = dict.Create();
+    result.Set("uri", uri);
+    result.Set("range", span);
+    Return result;
+}

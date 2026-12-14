@@ -1,0 +1,222 @@
+Unit IO.Kinal.Editor.Highlights;
+
+Get IO.Text;
+Get IO.Utf8;
+Get IO.Kinal.Compiler.Lex.Token;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Editor.Documents;
+Get IO.Kinal.Editor.Lookup;
+Get IO.Kinal.Editor.Symbols;
+Get Parser By IO.Kinal.Compiler.Syntax.Parser;
+Get Json By IO.Kinal.Editor.Values;
+
+Function dict Provider()
+{
+    dict legend = dict.Create();
+    legend.Set("tokenTypes", IO.Text.Split("namespace type class struct interface enum enumMember function method variable parameter property keyword string number operator comment", " "));
+    legend.Set("tokenModifiers", IO.Text.Split("declaration static defaultLibrary readonly deprecated", " "));
+    dict full = dict.Create();
+    full.Set("delta", true);
+    dict provider = dict.Create();
+    provider.Set("legend", legend);
+    provider.Set("full", full);
+    Return provider;
+}
+
+Function int Color(Document doc, int i)
+{
+    Token current = doc.Tokens[i];
+    If (doc.HasReplacements && doc.Replacements[i] != null) current = doc.Replacements[i];
+    TokenKind kind = current.Kind;
+    If (kind == TokenKind.Number) Return 14;
+    If (kind == TokenKind.String || kind == TokenKind.BadString ||
+        kind == TokenKind.Character || kind == TokenKind.BadCharacter) Return 13;
+    If ([int](kind) >= [int](TokenKind.TypeVoid) && [int](kind) <= [int](TokenKind.TypeAny)) Return 1;
+    If ([int](kind) >= [int](TokenKind.KwUnit) && [int](kind) <= [int](TokenKind.KwNull)) Return 12;
+    If (kind != TokenKind.Identifier) Return 15;
+    string previous = doc.Word(i - 1);
+    string next = doc.Word(i + 1);
+    If (previous == "Class") Return 2;
+    If (previous == "Struct") Return 3;
+    If (previous == "Interface") Return 4;
+    If (previous == "Enum") Return 5;
+    If (previous == "New" || previous == "Is") Return 1;
+    If (current.Text == "Expand" && (previous == "(" || previous == ",") && i + 1 < doc.Count &&
+        Parser.ExpansionOperand(doc.Tokens[i + 1].Kind)) Return 12;
+    If (previous == "[" && next == "]" && Parser.IsStringPrefix(current.Text)) Return 12;
+    If (next == "(") Return previous == "." ? 8 : 7;
+    If (next == "<")
+    {
+        int depth = 0;
+        For (int j = i + 1; j < doc.Count; j++)
+        {
+            string word = doc.Word(j);
+            If (word == "<") depth++;
+            ElseIf (word == ">") depth--;
+            ElseIf (word == ">>") depth -= 2;
+            ElseIf (word == ";" || word == "{") Break;
+            If (depth == 0) Return doc.Word(j + 1) == "(" ? 7 : 1;
+        }
+    }
+    If (previous == "Unit" || previous == "Get" || previous == "By" || next == ".") Return 0;
+    If (previous == ".") Return 11;
+    If (doc.NameAt(i + 1)) Return 1;
+    Return 9;
+}
+
+Function int SymbolColor(Symbol symbol)
+{
+    If (symbol.Category == Kind.Module) Return 0;
+    If (symbol.Category == Kind.ClassType) Return 2;
+    If (symbol.Category == Kind.StructType) Return 3;
+    If (symbol.Category == Kind.InterfaceType) Return 4;
+    If (symbol.Category == Kind.EnumType) Return 5;
+    If (symbol.Category == Kind.EnumValue) Return 6;
+    If (symbol.Category == Kind.FunctionSymbol) Return 7;
+    If (symbol.Category == Kind.Method || symbol.Category == Kind.ConstructorSymbol) Return 8;
+    If (symbol.IsParameter) Return 10;
+    If (symbol.Owner != "") Return 11;
+    Return 9;
+}
+
+Class Stream
+{
+    Private int PreviousLine;
+    Private int PreviousColumn;
+    Public list Data;
+
+    Public Constructor()
+    {
+        This.Data = list.Create();
+    }
+
+    Private Function void Add(int row, int column, int length, int kind, int modifiers)
+    {
+        If (length <= 0) Return;
+        This.Data.Add(row - This.PreviousLine);
+        This.Data.Add(row == This.PreviousLine ? column - This.PreviousColumn : column);
+        This.Data.Add(length);
+        This.Data.Add(kind);
+        This.Data.Add(modifiers);
+        This.PreviousLine = row;
+        This.PreviousColumn = column;
+    }
+
+    // The lexer skips comments. Scan only gaps between compiler tokens to
+    // keep comment markers inside strings and character literals intact.
+    Public Function list Build(Document doc, Workspace workspace)
+    {
+        doc.Tokenize();
+        FileIndex file = workspace == null ? New FileIndex(doc, doc.Tree.UnitName) : workspace.Current;
+        file.Ensure();
+        bool block = false;
+        int index = 0;
+        list lines = doc.Source.Lines;
+        For (int row = 0; row < lines.Count(); row++)
+        {
+            string line = [string](lines.Fetch(row));
+            int bytes = IO.Text.Length(line);
+            int at = 0;
+            int column = 0;
+            While (at < bytes)
+            {
+                While (index < doc.Count && (doc.Tokens[index].Line < row + 1 ||
+                    (doc.Tokens[index].Line == row + 1 && doc.Tokens[index].Column - 1 < at))) index++;
+                int first = at;
+                int kind = -1;
+                int mods = 0;
+                If (block)
+                {
+                    While (at < bytes && !(line[at] == '*' && at + 1 < bytes && line[at + 1] == '/')) at++;
+                    If (at < bytes) { at += 2; block = false; }
+                    kind = 16;
+                }
+                ElseIf (index < doc.Count && doc.Tokens[index].Line == row + 1 && doc.Tokens[index].Column == at + 1)
+                {
+                    kind = Color(doc, index);
+                    If (kind < 12 && doc.NameAt(index))
+                    {
+                        Symbol declared = file.At(index);
+                        Symbol target = declared;
+                        If (target == null && workspace != null) target = workspace.Resolve(file, index);
+                        If (target != null)
+                        {
+                            kind = SymbolColor(target);
+                            Symbol alias = [Symbol](file.Aliases.TryFetch(doc.Word(index), null));
+                            If (declared != null || (alias != null && alias.Index == index)) mods += 1;
+                            If (target.IsStatic) mods += 2;
+                            If (target.Doc.Library()) mods += 4;
+                            If (target.Category == Kind.Constant || target.Category == Kind.EnumValue) mods += 8;
+                        }
+                    }
+                    at += IO.Text.Length(doc.Tokens[index].Text);
+                    If (at > bytes) at = bytes;
+                    index++;
+                }
+                ElseIf (line[at] == '/' && at + 1 < bytes && line[at + 1] == '/')
+                { at = bytes; kind = 16; }
+                ElseIf (line[at] == '/' && at + 1 < bytes && line[at + 1] == '*')
+                {
+                    at += 2;
+                    block = true;
+                    While (at < bytes && !(line[at] == '*' && at + 1 < bytes && line[at + 1] == '/')) at++;
+                    If (at < bytes) { at += 2; block = false; }
+                    kind = 16;
+                }
+                Else
+                {
+                    at = IO.Utf8.Next(line, at);
+                    If (at <= first) at = first + 1;
+                }
+                If (at <= first) at = first + 1;
+                int length = IO.Utf8.Utf16Column(IO.Text.Slice(line, first, at - first), at - first);
+                If (length < 0) length = at - first;
+                If (kind >= 0) This.Add(row, column, length, kind, mods);
+                column += length;
+            }
+        }
+        Return This.Data;
+    }
+}
+
+// The LSP delta offsets address integers, not five-element tokens. A line
+// inserted at the top can be encoded by replacing just the first integer.
+Function dict Tokens(Document doc, string previous, int serial, Workspace workspace)
+{
+    Stream stream = New Stream();
+    list data = stream.Build(doc, workspace);
+    list old = doc.SentTokens;
+    int before = old == null ? 0 : old.Count();
+    int after = data.Count();
+    int prefix = 0;
+    While (prefix < before && prefix < after && [int](old.Fetch(prefix)) == [int](data.Fetch(prefix))) prefix++;
+    bool changed = old == null || before != after || prefix != after;
+    bool delta = old != null && previous != "" && previous == doc.ResultId;
+    dict result = dict.Create();
+    If (delta)
+    {
+        list edits = list.Create();
+        If (changed)
+        {
+            int tail = 0;
+            While (tail < before - prefix && tail < after - prefix &&
+                [int](old.Fetch(before - tail - 1)) == [int](data.Fetch(after - tail - 1))) tail++;
+            dict edit = dict.Create();
+            edit.Set("start", prefix);
+            edit.Set("deleteCount", before - prefix - tail);
+            If (prefix + tail < after)
+            {
+                list inserted = list.Create();
+                For (int i = prefix; i < after - tail; i++) inserted.Add(data.Fetch(i));
+                edit.Set("data", inserted);
+            }
+            edits.Add(edit);
+        }
+        result.Set("edits", edits);
+    }
+    Else result.Set("data", data);
+    If (changed) doc.ResultId = [string](serial);
+    doc.SentTokens = data;
+    result.Set("resultId", doc.ResultId);
+    Return result;
+}

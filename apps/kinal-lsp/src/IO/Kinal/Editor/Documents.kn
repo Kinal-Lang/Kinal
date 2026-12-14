@@ -1,0 +1,406 @@
+Unit IO.Kinal.Editor.Documents;
+
+Get IO.Text;
+Get IO.Json;
+Get IO.Collections;
+Get IO.Kinal.Compiler.Lex.Lexer;
+Get IO.Path;
+Get IO.Target;
+Get IO.Utf8;
+Get IO.Kinal.Compiler.Lex.Token;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get Lexer By IO.Kinal.Compiler.Lex.Lexer;
+Get Parser By IO.Kinal.Compiler.Syntax.Parser;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Source.SourceFile;
+Get SourcePath By IO.Kinal.Compiler.Source.SourcePath;
+Get Json By IO.Kinal.Editor.Values;
+
+Function int HexDigit(char c)
+{
+    If (c >= '0' && c <= '9') Return [int](c) - 48;
+    If (c >= 'A' && c <= 'F') Return [int](c) - 55;
+    If (c >= 'a' && c <= 'f') Return [int](c) - 87;
+    Return -1;
+}
+
+Function string Decode(string text)
+{
+    IO.Text.Builder output = New IO.Text.Builder();
+    int n = IO.Text.Length(text);
+    For (int i = 0; i < n; i++)
+    {
+        If (text[i] == '%' && i + 2 < n)
+        {
+            int high = HexDigit(text[i + 1]);
+            int low = HexDigit(text[i + 2]);
+            If (high >= 0 && low >= 0)
+            {
+                int octet = high * 16 + low;
+                If (octet == 0) Return "";
+                output.AppendChar([char](octet));
+                i += 2;
+                Continue;
+            }
+        }
+        output.AppendChar(text[i]);
+    }
+    Return output.Build();
+}
+
+Function string FromUri(string uri)
+{
+    If (!IO.Text.StartsWith(uri, "file://")) Return "";
+    string path = Decode(IO.Text.Slice(uri, 7, IO.Text.Length(uri) - 7));
+    If (IO.Text.StartsWith(path, "localhost/")) path = IO.Text.Slice(path, 9, IO.Text.Length(path) - 9);
+    If (IO.Text.IsEmpty(path)) Return "";
+    If (path[0] != '/') path = "//" + path;
+    If (IO.Target.OS == IO.Target.OS.Windows && IO.Text.Length(path) >= 3 && path[0] == '/' && path[2] == ':')
+        path = IO.Text.ToUpper(IO.Text.Slice(path, 1, 1)) + IO.Text.Slice(path, 2, IO.Text.Length(path) - 2);
+    Return SourcePath.Canonical(path);
+}
+
+Function string Encode(string path)
+{
+    string digits = "0123456789ABCDEF";
+    IO.Text.Builder output = New IO.Text.Builder();
+    int count = IO.Text.Length(path);
+    For (int i = 0; i < count; i++)
+    {
+        char c = path[i];
+        If ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '/')
+            output.AppendChar(c);
+        Else
+        {
+            int n = [int]([u8](c));
+            output.AppendChar('%');
+            output.AppendChar(digits[n / 16]);
+            output.AppendChar(digits[n % 16]);
+        }
+    }
+    Return output.Build();
+}
+
+Function string ToUri(string file)
+{
+    string path = IO.Text.Replace(SourcePath.Canonical(file), "\\", "/");
+    If (IO.Target.OS == IO.Target.OS.Windows && IO.Text.Length(path) > 1 && path[1] == ':')
+        path = "/" + IO.Text.ToLower(IO.Text.Slice(path, 0, 1)) + IO.Text.Slice(path, 1, IO.Text.Length(path) - 1);
+    Return (IO.Text.StartsWith(path, "//") ? "file:" : "file://") + Encode(path);
+}
+
+// Keep byte offsets for edits. The compiler counts UTF-8 bytes from one,
+// while the protocol counts UTF-16 code units from zero.
+Class Document
+{
+    Public string Uri;
+    Public string Path;
+    Public int Version;
+    Public SourceFile Source;
+    Public list SentTokens;
+    Public string ResultId;
+    Private bool HasTokens;
+    Private List<Token> Raw;
+    Private bool CleanSyntax;
+    Public Token[] Tokens;
+    Public Token[] Replacements;
+    Public bool HasReplacements;
+    Public int Count;
+    Public int[] Pair;
+    Public int[] Enclosing;
+    Public SyntaxTree Tree;
+
+    Public Constructor(string uri, string path, string text, int version)
+    {
+        This.Uri = uri;
+        This.Path = path;
+        This.Version = version;
+        This.Source = New SourceFile(path, text);
+    }
+
+    Private Function bool Formatted(List<Token> tokens)
+    {
+        int i = tokens.Count() - 1;
+        While (i >= 2 && tokens.Fetch(i).Text == "]" && tokens.Fetch(i - 2).Text == "[")
+        {
+            string name = tokens.Fetch(i - 1).Text;
+            If (Parser.IsFormatPrefix(name)) Return true;
+            If (!Parser.IsStringPrefix(name)) Break;
+            i -= 3;
+        }
+        Return false;
+    }
+
+    // The regular syntax tree keeps the whole literal. Navigation needs
+    // the identifiers inside placeholders at their original byte offsets.
+    Private Trusted Function void Interpolation(List<Token> tokens, Token token)
+    {
+        string text = token.Text;
+        int length = IO.Text.Length(text);
+        int end = token.Kind == TokenKind.String ? length - 1 : length;
+        int first = 0;
+        int at = 1;
+        While (at < end)
+        {
+            If (text[at] != '{') { at++; Continue; }
+            If (at + 1 < end && text[at + 1] == '{') { at += 2; Continue; }
+            at++;
+            tokens.Add(New Token(TokenKind.String, IO.Text.Slice(text, first, at - first),
+                                 token.Line, token.Column + first));
+            int close = Parser.FindFormattedClose(text, at, end);
+            LexerState fragment = New LexerState(This.Source, text);
+            fragment.Length = close;
+            fragment.Position = at;
+            fragment.Line = token.Line;
+            fragment.Column = token.Column + at;
+            Var inner = Lexer.ReadTokenList(fragment, null);
+            For (int i = 0; i + 1 < inner.Count(); i++) tokens.Add(inner[i]);
+            first = close;
+            at = close + 1;
+        }
+        If (first < length)
+            tokens.Add(New Token(token.Kind, IO.Text.Slice(text, first, length - first),
+                                 token.Line, token.Column + first));
+    }
+
+    Public Function void Tokenize()
+    {
+        If (This.HasTokens) Return;
+        list diagnostics = list.Create();
+        Var raw = Lexer.Tokenize(This.Source, diagnostics);
+        Var visible = New List<Token>(raw.Count());
+        For (int i = 0; i + 1 < raw.Count(); i++)
+        {
+            Token token = raw[i];
+            If ((token.Kind == TokenKind.String || token.Kind == TokenKind.BadString) && This.Formatted(visible))
+                This.Interpolation(visible, token);
+            Else visible.Add(token);
+        }
+        This.Count = visible.Count();
+        This.Tokens = visible.ToArray();
+        This.Pair = New int[This.Count];
+        This.Enclosing = New int[This.Count];
+        int[] stack = New int[This.Count];
+        int depth = 0;
+        int scope = -1;
+        For (int i = 0; i < This.Count; i++)
+        {
+            Token token = This.Tokens[i];
+            This.Pair[i] = -1;
+            This.Enclosing[i] = scope;
+            If (token.Kind == TokenKind.String || token.Kind == TokenKind.BadString) Continue;
+            string value = token.Text;
+            If (value == "{" || value == "(" || value == "[")
+            {
+                stack[depth] = i;
+                depth++;
+                If (value == "{") scope = i;
+            }
+            ElseIf (value == "}" || value == ")" || value == "]")
+            {
+                string left = value == "}" ? "{" : (value == ")" ? "(" : "[");
+                While (depth > 0)
+                {
+                    depth--;
+                    int begin = stack[depth];
+                    If (This.Tokens[begin].Text == "{") scope = This.Enclosing[begin];
+                    If (This.Tokens[begin].Text == left)
+                    {
+                        This.Pair[i] = begin;
+                        This.Pair[begin] = i;
+                        Break;
+                    }
+                }
+            }
+        }
+        // Preserve a recovery tree over the original text. The compiler's
+        // semantic pass replaces generic units with concrete instances.
+        This.Tree = Parser.Build(This.Source, raw, diagnostics, true, false, true);
+        If (This.Word(0) == "Unsafe")
+        {
+            Var prepared = Parser.PrepareTokens(This.Source, raw, list.Create());
+            If (prepared.HasUnsafeAlias)
+            {
+                This.HasReplacements = true;
+                This.Replacements = New Token[This.Count];
+                For (int i = 0; i + 1 < prepared.Tokens.Count(); i++)
+                {
+                    Token replacement = prepared.Tokens[i];
+                    int at = This.Before(replacement.Line, replacement.Column);
+                    If (at >= 0 && This.Replacements[at] == null && This.Tokens[at].Text != replacement.Text)
+                        This.Replacements[at] = replacement;
+                }
+            }
+        }
+        This.Raw = raw;
+        This.CleanSyntax = diagnostics.Count() == 0;
+        This.HasTokens = true;
+    }
+
+    // A comment or whitespace edit can reuse an empty diagnostic set.
+    // Alias directives have line-sensitive terminators and must be parsed.
+    Public Function bool SameTokens(List<Token> previous)
+    {
+        This.Tokenize();
+        If (!This.CleanSyntax || This.HasReplacements || This.Word(0) == "Unsafe" ||
+            This.Raw.Count() != previous.Count()) Return false;
+        For (int i = 0; i < previous.Count(); i++)
+        {
+            Token a = previous[i];
+            Token b = This.Raw[i];
+            If (a.Kind != b.Kind || a.Text != b.Text) Return false;
+        }
+        Return true;
+    }
+
+    Public Function string Word(int index)
+    {
+        If (index < 0 || index >= This.Count) Return "";
+        Return This.Tokens[index].Text;
+    }
+
+    Public Function int Match(int index)
+    {
+        If (index < 0 || index >= This.Count) Return -1;
+        Return This.Pair[index];
+    }
+
+    Public Function int End(int index)
+    {
+        int last = This.Match(index);
+        Return last < index ? This.Count : last;
+    }
+
+    Public Function bool Library()
+    {
+        Return IO.Text.StartsWith(This.Uri, "kinal-stdlib:/");
+    }
+
+    Public Function bool SegmentAt(int index)
+    {
+        Return index >= 0 && index < This.Count && Parser.IsNameToken(This.Tokens[index].Kind);
+    }
+
+    Public Function bool NameAt(int index)
+    {
+        If (index < 0 || index >= This.Count) Return false;
+        TokenKind kind = This.Tokens[index].Kind;
+        Return kind == TokenKind.Identifier || kind == TokenKind.KwSet || kind == TokenKind.KwGet;
+    }
+
+    Public Function int Before(int line, int column)
+    {
+        int low = 0;
+        int high = This.Count;
+        While (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            Token token = This.Tokens[mid];
+            If (token.Line < line || (token.Line == line && token.Column <= column)) low = mid + 1;
+            Else high = mid;
+        }
+        Return low - 1;
+    }
+
+    Public Function int TokenAt(dict pos, bool left = false)
+    {
+        This.Tokenize();
+        int line = Json.Number(pos, "line") + 1;
+        int column = IO.Utf8.Utf8Column(This.Source.GetLine(line), Json.Number(pos, "character")) + 1;
+        int index = This.Before(line, column);
+        If (index < 0) Return -1;
+        Token token = This.Tokens[index];
+        If (left && token.Column == column && !This.NameAt(index)) index--;
+        If (index < 0) Return -1;
+        token = This.Tokens[index];
+        If (token.Line != line || token.Column + IO.Text.Length(token.Text) < column) Return -1;
+        Return index;
+    }
+
+    Public Function dict Range(int index)
+    {
+        Token token = This.Tokens[index];
+        Return Span(This.Source, token.Line, token.Column, IO.Text.Length(token.Text));
+    }
+
+    Public Function int Offset(dict pos)
+    {
+        Return This.TextOffset(This.Source.Text, pos);
+    }
+
+    Private Function int TextOffset(string text, dict pos)
+    {
+        int line = Json.Number(pos, "line", -1);
+        int character = Json.Number(pos, "character", -1);
+        If (line < 0 || character < 0) Return -1;
+        int i = 0;
+        int count = IO.Text.Length(text);
+        While (line > 0 && i < count)
+        {
+            If (text[i] == '\n') line--;
+            ElseIf (text[i] == '\r')
+            {
+                line--;
+                If (i + 1 < count && text[i + 1] == '\n') i++;
+            }
+            i++;
+        }
+        If (line > 0) Return -1;
+        int end = i;
+        While (end < count && text[end] != '\n' && text[end] != '\r') end++;
+        string row = IO.Text.Slice(text, i, end - i);
+        int bytes = IO.Utf8.Utf8Column(row, character);
+        If (bytes < 0) Return -1;
+        // A column past the line clamps to its end. A column in the
+        // middle of a surrogate pair cannot be applied to UTF-8.
+        If (bytes < end - i && IO.Utf8.Utf16Column(row, bytes) != character) Return -1;
+        Return i + bytes;
+    }
+
+    Public Function bool Apply(list changes, int version)
+    {
+        If (changes == null || changes.Count() == 0 || version <= This.Version) Return false;
+        // Apply sequential ranges to a private candidate. Do not publish a
+        // partial buffer or invalidate the last token delta on a bad edit.
+        string text = This.Source.Text;
+        For (int i = 0; i < changes.Count(); i++)
+        {
+            dict edit = Json.Object(changes.Fetch(i));
+            If (edit == null || !(edit.Fetch("text") Is string)) Return false;
+            string next = Json.Text(edit, "text");
+            If (edit.Contains("range"))
+            {
+                dict span = Json.Child(edit, "range");
+                int first = This.TextOffset(text, Json.Child(span, "start"));
+                int last = This.TextOffset(text, Json.Child(span, "end"));
+                If (first < 0 || last < first) Return false;
+                next = IO.Text.Slice(text, 0, first) + next + IO.Text.Slice(text, last, IO.Text.Length(text) - last);
+            }
+            text = next;
+        }
+        This.Source = New SourceFile(This.Path, text);
+        This.Version = version;
+        This.HasTokens = false;
+        This.Raw = null;
+        This.Tokens = null;
+        This.HasReplacements = false;
+        This.Replacements = null;
+        This.Tree = null;
+        This.Pair = null;
+        This.Enclosing = null;
+        This.Count = 0;
+        Return true;
+    }
+}
+
+Function dict Span(SourceFile source, int line, int column, int length)
+{
+    string text = source.GetLine(line);
+    int start = IO.Utf8.Utf16Column(text, column - 1);
+    int finish = IO.Utf8.Utf16Column(text, column - 1 + length);
+    If (line < 1) line = 1;
+    If (start < 0) start = 0;
+    If (finish < start) finish = start;
+    Return Json.Range(Json.Position(line - 1, start), Json.Position(line - 1, finish));
+}

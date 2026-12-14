@@ -1,0 +1,590 @@
+Unit IO.Kinal.Editor.Lookup;
+
+Get IO.Collections;
+Get IO.Text;
+Get IO.Path;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Compiler.Project.PackageManifest;
+Get Manifest By IO.Kinal.Compiler.Project.PackageManifest;
+Get IO.Kinal.Compiler.Source.SourceManager;
+Get Lexer By IO.Kinal.Compiler.Lex.Lexer;
+Get Builtins By IO.Kinal.Editor.Intrinsics;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Core.CompileSession;
+Get IO.Kinal.Compiler.Source.SourceFile;
+Get IO.Kinal.Editor.Analysis;
+Get IO.Kinal.Editor.Documents;
+Get Docs By IO.Kinal.Editor.Documents;
+Get IO.Kinal.Editor.Symbols;
+Get Symbols By IO.Kinal.Editor.Symbols;
+
+// A search is always relative to one project snapshot. In particular a
+// different editor may have a different version of the same unit in scope.
+Function string Parent(string name)
+{
+    int dot = IO.Text.LastIndexOf(name, ".");
+    Return dot < 0 ? "" : IO.Text.Slice(name, 0, dot);
+}
+
+Function string Leaf(string name)
+{
+    int dot = IO.Text.LastIndexOf(name, ".");
+    Return IO.Text.Slice(name, dot + 1, IO.Text.Length(name) - dot - 1);
+}
+
+Function string Bare(string name)
+{
+    int end = IO.Text.Length(name);
+    For (int i = 0; i < end; i++)
+        If (name[i] == '<' || name[i] == '?' || name[i] == '[' || name[i] == '*')
+            Return IO.Text.Slice(name, 0, i);
+    Return name;
+}
+
+Function string Arguments(string name)
+{
+    int start = IO.Text.IndexOf(name, "<");
+    int end = IO.Text.LastIndexOf(name, ">");
+    Return start < 0 || end < start ? "" : IO.Text.Slice(name, start, end - start + 1);
+}
+
+Function list ArgumentList(string args)
+{
+    list values = list.Create();
+    int depth = 0;
+    int start = 1;
+    For (int i = 1; i < IO.Text.Length(args); i++)
+    {
+        char c = args[i];
+        If ((c == ',' || c == '>') && depth == 0)
+        {
+            values.Add(IO.Text.Slice(args, start, i - start));
+            start = i + 1;
+        }
+        ElseIf (c == '<' || c == '(' || c == '[') depth++;
+        ElseIf (c == '>' || c == ')' || c == ']') depth--;
+    }
+    Return values;
+}
+
+Function bool IdentifierByte(char c)
+{
+    Return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || [int]([u8](c)) > 127;
+}
+
+Function string Substitute(string text, string formals, string actuals)
+{
+    If (IO.Text.IsEmpty(formals) || IO.Text.IsEmpty(actuals)) Return text;
+    list names = ArgumentList(formals);
+    list values = ArgumentList(actuals);
+    If (names.Count() != values.Count()) Return text;
+    IO.Text.Builder result = New IO.Text.Builder();
+    int length = IO.Text.Length(text);
+    int i = 0;
+    While (i < length)
+    {
+        If (!IdentifierByte(text[i])) { result.AppendChar(text[i]); i++; Continue; }
+        int first = i;
+        While (i < length && IdentifierByte(text[i])) i++;
+        string name = IO.Text.Slice(text, first, i - first);
+        For (int j = 0; j < names.Count(); j++)
+        {
+            If (name == [string](names.Fetch(j)))
+            {
+                name = [string](values.Fetch(j));
+                Break;
+            }
+        }
+        result.Append(name);
+    }
+    Return result.Build();
+}
+
+Function string ExpandAlias(FileIndex file, string name)
+{
+    int dot = IO.Text.IndexOf(name, ".");
+    string first = dot < 0 ? name : IO.Text.Slice(name, 0, dot);
+    ImportDecl item = file.Doc.Tree.FirstImport;
+    While (item != null)
+    {
+        If (item.Kind != 0 && item.Name == first)
+            Return dot < 0 ? item.Target : item.Target + IO.Text.Slice(name, dot, IO.Text.Length(name) - dot);
+        item = item.Next;
+    }
+    Return name;
+}
+
+Function bool IsDot(string word)
+{
+    Return word == "." || word == "?.";
+}
+
+Function string Chain(Document doc, int i)
+{
+    int first = i;
+    While (doc.SegmentAt(first - 2) && doc.Word(first - 1) == ".") first -= 2;
+    Return Symbols.Join(doc, first, i + 1);
+}
+
+Class Receiver
+{
+    Public Symbol Type;
+    Public string Arguments;
+    Public bool StaticOnly;
+    Public string Builtin;
+    Public FileIndex Context;
+
+    Public Constructor(Symbol type, string args, bool staticOnly, string builtin = "", FileIndex context = null)
+    {
+        This.Type = type;
+        This.Builtin = builtin;
+        This.Context = context;
+        This.Arguments = args;
+        This.StaticOnly = staticOnly;
+    }
+
+    Public Function string Format(string text)
+    {
+        Return This.Type == null ? text : Substitute(text, This.Type.Parameters, This.Arguments);
+    }
+}
+
+Class Workspace
+{
+    Public FileIndex Current;
+    Public List<FileIndex> Files;
+    Public dict Modules;
+    Public dict ByPath;
+    Public dict Virtual;
+    Public dict Editable;
+    Private string Cache;
+    Private dict Packages;
+    Private SourceManager Catalog;
+    Private dict Available;
+    Private list Names;
+    Private list Official;
+    Private list External;
+
+    Public Constructor(Analysis analysis, dict opened, dict virtual)
+    {
+        This.Files = New List<FileIndex>();
+        This.Modules = dict.Create();
+        This.ByPath = dict.Create();
+        This.Virtual = virtual;
+        This.Packages = dict.Create();
+        This.Catalog = analysis.Catalog;
+        This.Official = analysis.OfficialSources;
+        This.External = analysis.PackageSources;
+        This.Cache = IO.Text.Replace(analysis.CacheDirectory, "\\", "/") + "/";
+        This.Editable = dict.Create();
+        list paths = analysis.SourcePaths;
+        For (int i = 0; i < paths.Count(); i++) This.Editable.Set([string](paths.Fetch(i)), true);
+        Document focus = analysis.Focus;
+        If (!focus.Library()) This.Editable.Set(focus.Path, true);
+        focus.Tokenize();
+        This.Current = This.Add(focus, focus.Tree.UnitName);
+        dict overlays = dict.Create();
+        list keys = opened.Keys();
+        For (int i = 0; i < keys.Count(); i++)
+        {
+            Document doc = [Document](opened.Fetch([string](keys.Fetch(i))));
+            overlays.Set(doc.Path, doc);
+        }
+        For (int i = 0; i < analysis.Units.Count(); i++)
+        {
+            UnitSnapshot unit = analysis.Units[i];
+            SourceFile source = unit.Source;
+            If (!This.ByPath.Contains(source.Path))
+            {
+                Document doc = [Document](overlays.TryFetch(source.Path, null));
+                If (doc == null)
+                    doc = New Document(This.SourceUri(source), source.Path, source.Text, 0);
+                This.Add(doc, unit.Name);
+            }
+        }
+    }
+
+    Private Function string SourceUri(SourceFile source)
+    {
+        string path = IO.Text.Replace(source.Path, "\\", "/");
+        If (!IO.Text.StartsWith(path, This.Cache)) Return Docs.ToUri(path);
+        int prefix = IO.Text.Length(This.Cache);
+        string relative = IO.Text.Slice(path, prefix, IO.Text.Length(path) - prefix);
+        int slash = IO.Text.IndexOf(relative, "/");
+        If (slash <= 0) Return Docs.ToUri(path);
+        string folder = IO.Text.Slice(relative, 0, slash);
+        If (!This.Packages.Contains(folder))
+        {
+            PackageManifestConfig manifest = Manifest.ReadPackageManifest(This.Cache + folder + "/package.knpkg.json");
+            string label = folder;
+            If (IO.Text.IsEmpty(manifest.Error)) label += "/" + manifest.Name + "/" + manifest.Version;
+            This.Packages.Set(folder, label);
+        }
+        string key = "klib/" + Docs.Encode([string](This.Packages.Fetch(folder)) +
+            IO.Text.Slice(relative, slash, IO.Text.Length(relative) - slash));
+        This.Virtual.Set(key, source.Text);
+        Return "kinal-stdlib:/" + key;
+    }
+
+    Private Function FileIndex Add(Document doc, string module)
+    {
+        FileIndex file = New FileIndex(doc, module);
+        This.Files.Add(file);
+        This.ByPath.Set(doc.Path, file);
+        list sources = [list](This.Modules.TryFetch(module, null));
+        If (sources == null)
+        {
+            sources = list.Create();
+            This.Modules.Set(module, sources);
+        }
+        sources.Add(file);
+        Return file;
+    }
+
+    Public Function FileIndex File(Symbol symbol)
+    {
+        Return [FileIndex](This.ByPath.Fetch(symbol.Doc.Path));
+    }
+
+    // Only index the selected package versions. A module can span a
+    // canonical file and several sibling files in different directories.
+    Public Function list ModuleNames()
+    {
+        If (This.Names != null) Return This.Names;
+        This.Available = dict.Create();
+        This.Names = This.Modules.Keys();
+        dict external = dict.Create();
+        If (This.Official != null)
+            For (int i = 0; i < This.Official.Count(); i++) external.Set([string](This.Official.Fetch(i)), true);
+        If (This.External != null)
+            For (int i = 0; i < This.External.Count(); i++) external.Set([string](This.External.Fetch(i)), true);
+        SourceEntry source = This.Catalog.First;
+        While (source != null)
+        {
+            If (!This.ByPath.Contains(source.Path) && (This.Editable.Contains(source.Path) || external.Contains(source.Path)))
+            {
+                string name = Lexer.ProbeUnitName(source.Source);
+                If (!IO.Text.IsEmpty(name) && !This.Modules.Contains(name))
+                {
+                    list sources = [list](This.Available.TryFetch(name, null));
+                    If (sources == null)
+                    {
+                        sources = list.Create();
+                        This.Available.Set(name, sources);
+                        This.Names.Add(name);
+                    }
+                    sources.Add(source.Source);
+                }
+            }
+            source = source.Next;
+        }
+        list builtin = Builtins.Modules();
+        For (int i = 0; i < builtin.Count(); i++)
+        {
+            string name = [string](builtin.Fetch(i));
+            If (!This.Names.Contains(name)) This.Names.Add(name);
+        }
+        Return This.Names;
+    }
+
+    Public Function list Sources(string name)
+    {
+        If (!This.Modules.Contains(name))
+        {
+            string text = Builtins.Source(name);
+            If (text != "")
+            {
+                string uri = "kinal-stdlib:/" + name + ".kn";
+                This.Virtual.Set(name, text);
+                This.Add(New Document(uri, uri, text, 0), name);
+            }
+            ElseIf (This.Available != null && This.Available.Contains(name))
+            {
+                list entries = [list](This.Available.Fetch(name));
+                For (int i = 0; i < entries.Count(); i++)
+                {
+                    SourceFile source = [SourceFile](entries.Fetch(i));
+                    This.Add(New Document(This.SourceUri(source), source.Path, source.Text, 0), name);
+                }
+            }
+        }
+        Return [list](This.Modules.TryFetch(name, null));
+    }
+
+    Public Function string Text(string module)
+    {
+        If (This.Virtual.Contains(module)) Return [string](This.Virtual.Fetch(module));
+        This.ModuleNames();
+        list sources = This.Sources(module);
+        If (sources == null) Return "";
+        IO.Text.Builder text = New IO.Text.Builder();
+        For (int j = 0; j < sources.Count(); j++)
+        {
+            FileIndex file = [FileIndex](sources.Fetch(j));
+            If (j > 0) text.Append("\n");
+            text.Append(file.Doc.Source.Text);
+        }
+        Return text.Build();
+    }
+
+    Public Function Symbol InModule(string module, string name, string owner = "")
+    {
+        list sources = This.Sources(module);
+        If (sources == null) Return null;
+        For (int j = 0; j < sources.Count(); j++)
+        {
+            FileIndex file = [FileIndex](sources.Fetch(j));
+            file.Ensure();
+            If (name == "" && file.UnitSymbol != null) Return file.UnitSymbol;
+            list matches = file.Named(name);
+            If (matches == null) Continue;
+            For (int k = 0; k < matches.Count(); k++)
+            {
+                Symbol symbol = [Symbol](matches.Fetch(k));
+                If (symbol.Owner == owner && symbol.Limit < 0) Return symbol;
+            }
+        }
+        Return null;
+    }
+
+    Public Function Symbol Qualified(string name)
+    {
+        If (name == "") Return null;
+        If (This.Modules.Contains(name)) Return This.InModule(name, "");
+        string prefix = Parent(name);
+        If (prefix == "") Return null;
+        If (This.Modules.Contains(prefix) || Builtins.Prototypes(prefix) != "" || Builtins.Constants(prefix) != "")
+            Return This.InModule(prefix, Leaf(name));
+        string unit = Parent(prefix);
+        Return unit == "" ? null : This.InModule(unit, Leaf(name), Leaf(prefix));
+    }
+
+    Public Function Symbol Visible(FileIndex file, string name)
+    {
+        file.Ensure();
+        string full = ExpandAlias(file, name);
+        If (full != name || IO.Text.Contains(full, ".")) Return This.Qualified(full);
+        Symbol local = This.InModule(file.Module, name);
+        If (local != null) Return local;
+        ImportDecl item = file.Doc.Tree.FirstImport;
+        Symbol result = null;
+        While (item != null)
+        {
+            If (item.Kind == 0)
+            {
+                Symbol found = This.InModule(item.Target, name);
+                If (found != null && found.Callable()) found = null;
+                If (found != null && result != null && found != result) Return null;
+                If (found != null) result = found;
+            }
+            item = item.Next;
+        }
+        Return result != null ? result : This.Qualified(name);
+    }
+
+    Public Function Symbol BaseType(Symbol type)
+    {
+        If (type == null || IO.Text.IsEmpty(type.BaseName)) Return null;
+        Return This.Visible(This.File(type), Bare(type.BaseName));
+    }
+
+    Public Function Symbol Member(Symbol type, string name)
+    {
+        For (int depth = 0; type != null && depth < 64; depth++)
+        {
+            Symbol found = This.InModule(This.File(type).Module, name, type.Name);
+            If (found != null) Return found;
+            type = This.BaseType(type);
+        }
+        Return null;
+    }
+
+    Public Function Symbol Local(FileIndex file, int i, string name)
+    {
+        list named = file.Named(name);
+        If (named == null) Return null;
+        Symbol best = null;
+        For (int j = 0; j < named.Count(); j++)
+        {
+            Symbol symbol = [Symbol](named.Fetch(j));
+            If (symbol.Limit >= i && i >= symbol.Index && (best == null || best.Index < symbol.Index))
+                best = symbol;
+        }
+        Return best;
+    }
+
+    // Hover and definition follow an alias. A rename instead applies to
+    // its local binding and must leave the imported declaration untouched.
+    Public Function Symbol Binding(FileIndex file, int i)
+    {
+        file.Ensure();
+        string name = file.Doc.Word(i);
+        If (file.Aliases.Contains(name) && !IsDot(file.Doc.Word(i - 1)) &&
+            file.At(i) == null && This.Local(file, i, name) == null)
+            Return [Symbol](file.Aliases.Fetch(name));
+        Return This.Resolve(file, i);
+    }
+
+    Private Function Receiver ReceiverType(FileIndex context, string name, FileIndex use)
+    {
+        If (IO.Text.IsEmpty(name)) Return null;
+        If (IO.Text.EndsWith(name, "[]"))
+            Return New Receiver(null, IO.Text.Slice(name, 0, IO.Text.Length(name) - 2), false, "array", context);
+        string base = Bare(name);
+        string builtin = Builtins.ReceiverModule(base);
+        If (Builtins.Prototypes(builtin) != "" || base == "Object.Block" || base == "IO.Type.Object.Block")
+            Return New Receiver(null, "", false, builtin);
+        Symbol type = This.Visible(context, base);
+        If ((type == null || !type.IsType()) && use != context) type = This.Visible(use, base);
+        Return type == null || !type.IsType() ? null : New Receiver(type, Arguments(name), false, "", context);
+    }
+
+    Private Function Receiver ResultType(FileIndex use, Receiver owner, Symbol member, string arguments = "")
+    {
+        If (member == null) Return null;
+        string declared = member.TypeName;
+        string type = Substitute(declared, member.Parameters, arguments);
+        If (owner != null) type = owner.Format(type);
+        FileIndex context = This.File(member);
+        // The spelling of T in List<T>.Fetch belongs to the library, while
+        // the concrete argument may be a name imported by the caller.
+        If (type != declared)
+        {
+            FileIndex caller = owner != null && owner.Context != null ? owner.Context : use;
+            Return This.ReceiverType(caller, type, context);
+        }
+        Return This.ReceiverType(context, type, use);
+    }
+
+    Private Function int InitializerEnd(Document doc, int first)
+    {
+        int last = first;
+        While (last < doc.Count)
+        {
+            string part = doc.Word(last + 1);
+            If (IsDot(part)) last += 2;
+            ElseIf (part == "(" || part == "[")
+            {
+                int right = doc.Match(last + 1);
+                If (right <= last) Break;
+                last = right;
+            }
+            ElseIf (part == "<")
+            {
+                int after = Symbols.AfterArguments(doc, last + 1);
+                If (after <= last + 1 || doc.Word(after) != "(") Break;
+                last = after - 1;
+            }
+            Else Break;
+        }
+        Return last;
+    }
+
+    Public Function Receiver ReceiverAt(FileIndex file, int end, int depth = 0)
+    {
+        If (end < 0 || end >= file.Doc.Count || depth > 64) Return null;
+        Document doc = file.Doc;
+        If (doc.Word(end) == "]")
+        {
+            Receiver indexed = This.ReceiverAt(file, doc.Match(end) - 1, depth + 1);
+            If (indexed == null) Return null;
+            If (indexed.Builtin == "array") Return This.ReceiverType(indexed.Context, indexed.Arguments, file);
+            // Class subscripts use the same Fetch contract as BindIndex.
+            Return This.ResultType(file, indexed, This.Member(indexed.Type, "Fetch"));
+        }
+        bool call = doc.Word(end) == ")";
+        If (call)
+        {
+            int start = doc.Match(end);
+            If (start < 0) Return null;
+            If (doc.Word(start - 1) == "]")
+            {
+                int left = doc.Match(start - 1);
+                If (left >= 0) Return This.ReceiverType(file, Symbols.Join(doc, left + 1, start - 1), file);
+            }
+            If (!doc.SegmentAt(start - 1) && doc.Word(start - 1) != ">" && doc.Word(start - 1) != ">>")
+                Return This.ReceiverAt(file, end - 1, depth + 1);
+            end = start - 1;
+        }
+        string arguments = "";
+        If (doc.Word(end) == ">" || doc.Word(end) == ">>")
+        {
+            int nesting = 0;
+            int after = end + 1;
+            While (end >= 0)
+            {
+                string part = doc.Word(end);
+                If (part == ">" || part == ">>") nesting += part == ">" ? 1 : 2;
+                ElseIf (part == "<") nesting--;
+                end--;
+                If (nesting == 0) Break;
+            }
+            arguments = Symbols.Join(doc, end + 1, after);
+        }
+        If (end < 0) Return null;
+        string word = doc.Word(end);
+        If (doc.Tokens[end].Kind == TokenKind.String)
+            Return New Receiver(null, "", false, "IO.Type.string");
+        If (word == "dict" || word == "list" || word == "set" || word == "string" || word == "any")
+            Return New Receiver(null, "", true, Builtins.ReceiverModule(word));
+        If (word == "This" || word == "Base")
+        {
+            Symbol type = file.EnclosingType(end);
+            If (word == "Base") type = This.BaseType(type);
+            Return type == null ? null : New Receiver(type, "", false);
+        }
+        Receiver owner = null;
+        Symbol target = null;
+        If (IsDot(doc.Word(end - 1)))
+        {
+            int left = end - 2;
+            If (doc.Word(left) == "?") left--;
+            owner = This.ReceiverAt(file, left, depth + 1);
+            If (owner != null && owner.Builtin != "") target = This.InModule(owner.Builtin, word);
+            ElseIf (owner != null) target = This.Member(owner.Type, word);
+            Else target = This.Qualified(ExpandAlias(file, Chain(doc, end)));
+        }
+        Else target = This.Resolve(file, end, depth + 1);
+        If (target == null || target.Category == Kind.Module) Return null;
+        If (target.IsType()) Return New Receiver(target, arguments, !call, "", file);
+        If (target.TypeName == "Var" && target.Doc.Word(target.Index + 1) == "=")
+        {
+            int last = This.InitializerEnd(target.Doc, target.Index + 2);
+            If (last == end && target.Doc == doc) Return null;
+            Return This.ReceiverAt(This.File(target), last, depth + 1);
+        }
+        Return This.ResultType(file, owner, target, arguments);
+    }
+
+    Public Function Symbol Resolve(FileIndex file, int i, int depth = 0)
+    {
+        If (i < 0 || depth > 64) Return null;
+        file.Ensure();
+        Document doc = file.Doc;
+        string name = doc.Word(i);
+        If (name == "") Return null;
+        Symbol declaration = file.At(i);
+        If (declaration != null) Return declaration;
+        If (name == "This") Return file.EnclosingType(i);
+        If (name == "Base") Return This.BaseType(file.EnclosingType(i));
+        If (!doc.SegmentAt(i)) Return null;
+        If (IsDot(doc.Word(i - 1)))
+        {
+            int end = i - 2;
+            If (doc.Word(end) == "?") end--;
+            Receiver target = This.ReceiverAt(file, end, depth + 1);
+            If (target != null && target.Builtin != "") Return This.InModule(target.Builtin, name);
+            If (target != null) Return This.Member(target.Type, name);
+            Return This.Qualified(ExpandAlias(file, Chain(doc, i)));
+        }
+        Symbol local = This.Local(file, i, name);
+        If (local != null) Return local;
+        Symbol member = This.Member(file.EnclosingType(i), name);
+        Symbol visible = This.Visible(file, name);
+        If (member == null) Return visible;
+        If (visible == null || member.Callable()) Return member;
+        // A field and a visible global need explicit qualification.
+        Return null;
+    }
+}

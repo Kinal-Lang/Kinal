@@ -1,0 +1,276 @@
+Unit IO.Kinal.Editor;
+
+Get IO.File;
+Get IO.Kinal.Runtime;
+Get Diag By IO.Kinal.Compiler.Core.Diagnostics;
+Get Builtins By IO.Kinal.Editor.Intrinsics;
+Get Highlights By IO.Kinal.Editor.Highlights;
+Get IO.Text;
+Get IO.Path;
+Get IO.Json;
+Get IO.Kinal.Compiler.Core.CompileSession;
+Get IO.Kinal.Compiler.Core.Diagnostics;
+Get IO.Kinal.Editor.Documents;
+Get IO.Kinal.Editor.Analysis;
+Get IO.Kinal.Editor.Symbols;
+Get IO.Kinal.Editor.Lookup;
+Get IO.Kinal.Editor.Completion;
+Get Nav By IO.Kinal.Editor.Navigation;
+Get Docs By IO.Kinal.Editor.Documents;
+Get Rpc By IO.Kinal.Editor.Transport;
+Get Json By IO.Kinal.Editor.Values;
+
+Class Server
+{
+    Private dict Opened;
+    Private dict Pending;
+    Private Analysis Current;
+    Private Workspace Index;
+    Private dict Virtual;
+    Private int TokenSerial;
+    Private string Language;
+    Private string Locale;
+
+    Public Constructor()
+    {
+        This.Opened = dict.Create();
+        This.Virtual = dict.Create();
+        This.Pending = dict.Create();
+        This.Language = "en";
+        This.Locale = "";
+    }
+
+    Public Function bool Configure(dict options)
+    {
+        If (options == null) Return false;
+        dict nested = Json.Child(options, "kinal");
+        If (nested != null) options = nested;
+        string language = IO.Text.ToLower(Json.Text(options, "diagnosticsLanguage", This.Language));
+        If (language == "zh-cn" || language == "zh-hans") language = "zh";
+        string locale = Json.Text(options, "localeFile", This.Locale);
+        If (language == This.Language && locale == This.Locale) Return false;
+        This.Language = language;
+        This.Locale = locale;
+        If (locale == "" && language == "zh")
+        {
+            string file = IO.Path.Combine(IO.Path.Directory(IO.Kinal.Runtime.ExecutablePath()), "locales/zh-CN.json");
+            If (IO.File.Exists(file)) locale = file;
+        }
+        Diag.Configure("never", language, locale, false, 1);
+        Return true;
+    }
+
+    Private Function string LibraryText(string module)
+    {
+        // A virtual URI is a key issued by this process, never a filesystem path.
+        If (This.Virtual.Contains(module)) Return [string](This.Virtual.Fetch(module));
+        If (IO.Text.StartsWith(module, "klib/"))
+        {
+            // Some clients send URI.path after percent-decoding it.
+            string encoded = Docs.Encode(module);
+            Return [string](This.Virtual.TryFetch(encoded, ""));
+        }
+        If (IO.Text.EndsWith(module, ".kn")) module = IO.Text.Slice(module, 0, IO.Text.Length(module) - 3);
+        If (This.Virtual.Contains(module)) Return [string](This.Virtual.Fetch(module));
+        string source = Builtins.Source(module);
+        If (source != "") Return source;
+        If (This.Current != null && !This.Current.Focus.Library())
+            Return This.Symbols(This.Current.Focus).Text(module);
+        string path = IO.Path.Combine(IO.Path.Directory(IO.Kinal.Runtime.ExecutablePath()), "library.kn");
+        Document doc = New Document(Docs.ToUri(path), path, "Unit Library;", 0);
+        Analysis analysis = New Analysis(doc, dict.Create());
+        analysis.Manifest = "";
+        analysis.Analyze();
+        Workspace library = New Workspace(analysis, dict.Create(), This.Virtual);
+        Return library.Text(module);
+    }
+
+    Private Function dict Report(string uri, int version, list issues)
+    {
+        dict result = dict.Create();
+        result.Set("uri", uri);
+        If (version > 0) result.Set("version", version);
+        result.Set("diagnostics", issues);
+        Return result;
+    }
+
+    Private Function Analysis Resolve(Document doc)
+    {
+        If (This.Current == null || This.Current.Focus != doc || This.Current.Input != doc.Source)
+        {
+            If (This.Current != null && This.Current.AcceptTrivia(doc)) Return This.Current;
+            Analysis snapshot = New Analysis(doc, This.Opened);
+            If (This.Current != null && This.Current.CanReuse(doc)) snapshot.Analyze(false, This.Current);
+            Else
+            {
+                This.Index = null;
+                snapshot.Analyze();
+            }
+            This.Current = snapshot;
+        }
+        Return This.Current;
+    }
+
+    Private Function Workspace Symbols(Document doc)
+    {
+        // Deferred edits may need completion before validation. Reindex the
+        // changed document immediately without binding every body twice.
+        Analysis analysis = This.Current;
+        If (analysis == null || analysis.Focus != doc ||
+            (analysis.Input != doc.Source && !analysis.CanReuse(doc))) analysis = This.Resolve(doc);
+        If (This.Index == null) This.Index = New Workspace(analysis, This.Opened, This.Virtual);
+        Return This.Index;
+    }
+
+    Private Function void Query(string method, Document doc, dict params, any id)
+    {
+        If (method == "textDocument/codeAction") { Rpc.Reply(id, Nav.Actions(doc, params)); Return; }
+        Workspace workspace = This.Symbols(doc);
+        dict pos = Json.Child(params, "position");
+        If (method == "textDocument/completion")
+        {
+            Suggestions suggestions = New Suggestions(workspace);
+            Rpc.Reply(id, suggestions.Complete(pos));
+            Return;
+        }
+        If (method == "textDocument/documentSymbol") { Rpc.Reply(id, workspace.Current.Outline()); Return; }
+        int index = doc.TokenAt(pos, true);
+        If (method == "textDocument/hover") Rpc.Reply(id, Nav.Hover(workspace, index));
+        ElseIf (method == "textDocument/definition") Rpc.Reply(id, Nav.Definition(workspace, index));
+        ElseIf (method == "textDocument/references")
+        {
+            bool include = Json.Flag(Json.Child(params, "context"), "includeDeclaration");
+            Rpc.Reply(id, Nav.References(workspace, workspace.Binding(workspace.Current, index), include));
+        }
+        ElseIf (method == "textDocument/rename")
+            Rpc.Reply(id, Nav.Rename(workspace, workspace.Binding(workspace.Current, index), Json.Text(params, "newName")));
+        Else Rpc.Failure(id, -32601, "Method not found");
+    }
+
+    Private Function void Publish(Document doc)
+    {
+        Analysis analysis = This.Resolve(doc);
+        This.Pending.Remove(doc.Uri);
+        Rpc.Notify("textDocument/publishDiagnostics", This.Report(doc.Uri, doc.Version, analysis.Issues(doc.Path)));
+    }
+
+    Private Function list ProjectDiagnostics(string uri)
+    {
+        list result = list.Create();
+        string path = Docs.FromUri(uri);
+        If (IO.Path.Extension(path) != "knproj") Return result;
+        Document manifest = [Document](This.Opened.TryFetch(uri, null));
+        If (manifest == null && !IO.File.Exists(path)) Return result;
+        If (manifest == null) manifest = New Document(uri, path, IO.File.ReadAllText(path), 0);
+        Analysis analysis = New Analysis(manifest, This.Opened);
+        analysis.Analyze(true);
+        result.Add(This.Report(uri, manifest.Version, analysis.Issues(path)));
+        dict local = dict.Create();
+        list sources = analysis.SourcePaths;
+        For (int i = 0; i < sources.Count(); i++) local.Set([string](sources.Fetch(i)), true);
+        dict checked = dict.Create();
+        For (int i = 0; i < analysis.Units.Count(); i++)
+        {
+            string file = analysis.Units[i].Source.Path;
+            If (local.Contains(file)) checked.Set(file, true);
+        }
+        // A parse failure has diagnostics but no CompilationUnit. Include
+        // its file so project scans never silently lose syntax errors.
+        list diagnostics = analysis.Diagnostics;
+        For (int i = 0; i < diagnostics.Count(); i++)
+        {
+            Diagnostic issue = [Diagnostic](diagnostics.Fetch(i));
+            If (issue.Source != null && local.Contains(issue.Source.Path)) checked.Set(issue.Source.Path, true);
+        }
+        dict overlay = dict.Create();
+        list keys = This.Opened.Keys();
+        For (int i = 0; i < keys.Count(); i++)
+        {
+            Document open = [Document](This.Opened.Fetch([string](keys.Fetch(i))));
+            overlay.Set(open.Path, open);
+        }
+        For (int i = 0; i < sources.Count(); i++)
+        {
+            string file = [string](sources.Fetch(i));
+            If (!checked.Contains(file)) Continue;
+            Document open = [Document](overlay.TryFetch(file, null));
+            string target = open == null ? Docs.ToUri(file) : open.Uri;
+            result.Add(This.Report(target, open == null ? 0 : open.Version, analysis.Issues(file)));
+        }
+        Return result;
+    }
+
+    Public Function void Handle(string method, dict params, any id, bool response)
+    {
+        bool notification = method == "textDocument/didOpen" || method == "textDocument/didChange" ||
+            method == "textDocument/didSave" || method == "textDocument/didClose" ||
+            method == "workspace/didChangeWatchedFiles" || method == "workspace/didChangeConfiguration" ||
+            method == "workspace/didChangeWorkspaceFolders" || method == "kinal/validateDocument";
+        If (response && notification) { Rpc.Failure(id, -32600, "Expected a notification"); Return; }
+        If (!response && !notification) Return;
+        dict descriptor = Json.Child(params, "textDocument");
+        string uri = Json.Text(descriptor, "uri", Json.Text(params, "uri"));
+        Document doc = [Document](This.Opened.TryFetch(uri, null));
+        If (method == "textDocument/didOpen")
+        {
+            string path = Docs.FromUri(uri);
+            If (IO.Text.StartsWith(uri, "kinal-stdlib:/")) path = uri;
+            If (path == "" || descriptor == null || !(descriptor.Fetch("text") Is string)) Return;
+            doc = New Document(uri, path, Json.Text(descriptor, "text"), Json.Number(descriptor, "version"));
+            This.Pending.Remove(uri);
+            This.Opened.Set(uri, doc);
+            This.Current = null;
+            This.Index = null;
+            This.Publish(doc);
+        }
+        ElseIf (method == "textDocument/didChange" && doc != null && !doc.Library())
+        {
+            If (descriptor == null || !(descriptor.Fetch("version") Is int)) Return;
+            If (!doc.Apply(Json.Array(params.Fetch("contentChanges")), Json.Number(descriptor, "version"))) Return;
+            If (This.Current != null && This.Current.Focus != doc) This.Current = null;
+            If (This.Index != null && This.Index.Current.Doc == doc) This.Index.Current.Invalidate();
+            Else This.Index = null;
+            If (Json.Flag(params, "kinalDeferDiagnostics")) This.Pending.Set(uri, true);
+            Else This.Publish(doc);
+        }
+        ElseIf (method == "kinal/validateDocument")
+        {
+            If (doc != null && This.Pending.Contains(uri) && Json.Number(params, "version", -1) == doc.Version)
+                This.Publish(doc);
+        }
+        ElseIf (method == "textDocument/didClose")
+        {
+            This.Opened.Remove(uri);
+            This.Pending.Remove(uri);
+            This.Current = null;
+            This.Index = null;
+            Rpc.Notify("textDocument/publishDiagnostics", This.Report(uri, 0, list.Create()));
+        }
+        ElseIf (method == "textDocument/didSave" || method == "workspace/didChangeWatchedFiles" ||
+                method == "workspace/didChangeConfiguration" || method == "workspace/didChangeWorkspaceFolders")
+        {
+            If (method == "workspace/didChangeConfiguration" && !This.Configure(Json.Child(params, "settings"))) Return;
+            This.Current = null;
+            This.Index = null;
+            list keys = This.Opened.Keys();
+            For (int i = 0; i < keys.Count(); i++)
+            {
+                Document current = [Document](This.Opened.Fetch([string](keys.Fetch(i))));
+                If (!This.Pending.Contains(current.Uri)) This.Publish(current);
+            }
+        }
+        ElseIf (method == "kinal/projectDiagnostics") Rpc.Reply(id, This.ProjectDiagnostics(uri));
+        ElseIf (doc != null && (method == "textDocument/semanticTokens/full" || method == "textDocument/semanticTokens/full/delta"))
+        {
+            This.TokenSerial++;
+            string previous = method == "textDocument/semanticTokens/full/delta" ? Json.Text(params, "previousResultId") : "";
+            Workspace context = null;
+            If (!This.Pending.Contains(uri) || (This.Current != null && This.Current.CanReuse(doc)))
+                context = This.Symbols(doc);
+            Rpc.Reply(id, Highlights.Tokens(doc, previous, This.TokenSerial, context));
+        }
+        ElseIf (method == "kinal/stdlibText") Rpc.Reply(id, This.LibraryText(Json.Text(params, "module")));
+        ElseIf (response && doc != null) This.Query(method, doc, params, id);
+        ElseIf (response) Rpc.Failure(id, -32601, "Method not found");
+    }
+}

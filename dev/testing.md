@@ -10,6 +10,10 @@ python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --s
 
 The suite compares the first and third generations of the current sources. It exercises the parser, type checker, Native backend, KNC execution and CLI. The KNC tests cover the registered VM programs and a separate language suite with generics, aggregates and invalid inputs. The suite runs successful builds on the stage3 VM and the stage1 VM when present, checks repeated emission and exercises the superloop and listing options. See `out/selfhost/tests/results.json` for the results. Set `KINAL_VM_PATH` to the stage3 VM before running Python unit discovery separately.
 
+The Native GC tests retain a chain of 100,000 nodes across a collection. The separate `gc_block_lookup` fixture checks interior pointers across address ranges, index collisions, headers, gaps, one-past-the-end addresses and the fallback search.
+
+The [language server tests](language-server.md) exercise the stage3 executable, including incremental updates, UTF-16 ranges, project scope, generic navigation and SDK relocation.
+
 ## Native optimization tests
 
 Use the matching LLVM tools and host profile runtime. The first command covers levels, LTO, CPU attributes, fast math, project overrides, stripping, reports and the PGO training cycle. The second compares 22 kernels on Windows and requires a fresh results directory.

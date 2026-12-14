@@ -157,6 +157,8 @@ For a Native release, start with `kinal build main.kn -O2 -o app`. Try `-Oz` to 
 
 ## Editor Support
 
+The 1.2 development branch builds its [language server](dev/language-server.md) in Kinal. The current published SDK is [1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0).
+
 Kinal has an official [VS Code extension](https://marketplace.visualstudio.com/items?itemName=kinal.kinal).
 
 Extension source: [Kinal-Lang/Kinal-VSCode](https://github.com/Kinal-Lang/Kinal-VSCode)

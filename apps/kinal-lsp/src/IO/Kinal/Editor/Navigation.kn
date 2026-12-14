@@ -1,0 +1,228 @@
+Unit IO.Kinal.Editor.Navigation;
+
+Get IO.Text;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Compiler.Lex.Token;
+Get Lexer By IO.Kinal.Compiler.Lex.Lexer;
+Get IO.Kinal.Compiler.Source.SourceFile;
+Get IO.Kinal.Editor.Documents;
+Get IO.Kinal.Editor.Symbols;
+Get IO.Kinal.Editor.Lookup;
+Get Lookup By IO.Kinal.Editor.Lookup;
+Get Json By IO.Kinal.Editor.Values;
+
+Function list Definition(Workspace workspace, int index)
+{
+    list result = list.Create();
+    Symbol target = workspace.Resolve(workspace.Current, index);
+    If (target == null) Return result;
+    If (target.Limit >= 0) { result.Add(target.Location()); Return result; }
+    list files = workspace.Sources(workspace.File(target).Module);
+    If (files == null) Return result;
+    For (int j = 0; j < files.Count(); j++)
+    {
+        FileIndex file = [FileIndex](files.Fetch(j));
+        file.Ensure();
+        If (target.Category == Kind.Module)
+        {
+            If (file.UnitSymbol != null) result.Add(file.UnitSymbol.Location());
+            Continue;
+        }
+        list entries = file.Named(target.Name);
+        If (entries == null) Continue;
+        For (int k = 0; k < entries.Count(); k++)
+        {
+            Symbol option = [Symbol](entries.Fetch(k));
+            If (option.Limit < 0 && option.Owner == target.Owner && option.Category == target.Category)
+                result.Add(option.Location());
+        }
+    }
+    Return result;
+}
+
+Function dict Hover(Workspace workspace, int index)
+{
+    FileIndex current = workspace.Current;
+    Symbol target = workspace.Resolve(current, index);
+    If (target == null) Return null;
+    string detail = target.Detail;
+    If (Lookup.IsDot(current.Doc.Word(index - 1)) && target.Owner != "")
+    {
+        Receiver receiver = workspace.ReceiverAt(current, index - 2);
+        If (receiver != null) detail = receiver.Format(detail);
+    }
+    string module = workspace.File(target).Module;
+    If (target.Owner != "") module += "." + target.Owner;
+    dict contents = dict.Create();
+    contents.Set("kind", "markdown");
+    string fence = "~~~";
+    contents.Set("value", fence + "kinal\n" + detail + "\n" + fence + "\n\n" + module);
+    dict result = dict.Create();
+    result.Set("contents", contents);
+    result.Set("range", current.Doc.Range(index));
+    Return result;
+}
+
+Function bool Identifier(string name)
+{
+    If (IO.Text.IsEmpty(name)) Return false;
+    SourceFile source = New SourceFile("", name);
+    list problems = list.Create();
+    Var tokens = Lexer.Tokenize(source, problems);
+    If (problems.Count() > 0 || tokens.Count() != 2) Return false;
+    Token first = [Token](tokens.Fetch(0));
+    Return first.Kind == TokenKind.Identifier && first.Text == name;
+}
+
+// Calls are indexed by their visible overload set. A rename must update
+// all its declarations, including declarations in other files of the Unit.
+Function bool SameBinding(Workspace workspace, Symbol target, Symbol candidate)
+{
+    If (target == candidate) Return true;
+    If (candidate == null || !target.Callable() || target.Limit >= 0 || candidate.Limit >= 0 ||
+        target.Category != candidate.Category || target.Owner != candidate.Owner || target.Name != candidate.Name)
+        Return false;
+    Return workspace.File(target).Module == workspace.File(candidate).Module;
+}
+
+// A new local can capture existing uses of a global. Conversely, an
+// unqualified member can become a reference to a parameter at a call
+// site in a different file. Check the use site as well as the definition.
+Function bool Captures(Workspace workspace, FileIndex file, int at, Symbol target)
+{
+    If (Lookup.IsDot(file.Doc.Word(at - 1)) || file.At(at) != null) Return false;
+    If (target.Limit >= 0)
+    {
+        If (at < target.Index || at > target.Limit) Return false;
+        Return workspace.Binding(file, at) != null;
+    }
+    If (workspace.Local(file, at, file.Doc.Word(at)) != null) Return false;
+    Symbol host = file.EnclosingType(at);
+    If (target.Owner != "")
+    {
+        If (host == null || host.Name != target.Owner || file.Module != workspace.File(target).Module)
+            Return false;
+    }
+    ElseIf (file.Module != workspace.File(target).Module) Return false;
+    Return workspace.Binding(file, at) != null;
+}
+
+Function list References(Workspace workspace, Symbol target, bool declarations, string replacement = "")
+{
+    list result = list.Create();
+    If (target == null) Return result;
+    For (int j = 0; j < workspace.Files.Count(); j++)
+    {
+        FileIndex file = workspace.Files.Fetch(j);
+        Document doc = file.Doc;
+        If (target.Limit >= 0 && doc != target.Doc) Continue;
+        If (doc != target.Doc && !workspace.Editable.Contains(doc.Path)) Continue;
+        If (!IO.Text.Contains(doc.Source.Text, target.Name) &&
+            (replacement == "" || !IO.Text.Contains(doc.Source.Text, replacement))) Continue;
+        file.Ensure();
+        For (int k = 0; k < doc.Count; k++)
+        {
+            If (replacement != "" && doc.Word(k) == replacement && Captures(workspace, file, k, target)) Return null;
+            If (doc.Word(k) != target.Name) Continue;
+            Symbol candidate = workspace.Binding(file, k);
+            If (!SameBinding(workspace, target, candidate)) Continue;
+            If (!declarations && candidate.Doc == doc && candidate.Index == k) Continue;
+            If (replacement != "" && !Lookup.IsDot(doc.Word(k - 1)) && file.At(k) == null)
+            {
+                If (file.Aliases.Contains(replacement) || workspace.Local(file, k, replacement) != null)
+                    Return null;
+                If (target.Limit < 0 && (workspace.Member(file.EnclosingType(k), replacement) != null ||
+                    workspace.Visible(file, replacement) != null)) Return null;
+            }
+            result.Add(Json.Location(doc.Uri, doc.Range(k)));
+        }
+    }
+    Return result;
+}
+
+Function dict Edit(dict range, string text)
+{
+    dict edit = dict.Create();
+    edit.Set("range", range);
+    edit.Set("newText", text);
+    Return edit;
+}
+
+Function dict Changes(list locations, string text)
+{
+    dict result = dict.Create();
+    dict changes = dict.Create();
+    For (int i = 0; i < locations.Count(); i++)
+    {
+        dict location = [dict](locations.Fetch(i));
+        string uri = Json.Text(location, "uri");
+        list edits = [list](changes.TryFetch(uri, null));
+        If (edits == null)
+        {
+            edits = list.Create();
+            changes.Set(uri, edits);
+        }
+        edits.Add(Edit(Json.Child(location, "range"), text));
+    }
+    result.Set("changes", changes);
+    Return result;
+}
+
+Function dict Rename(Workspace workspace, Symbol target, string name)
+{
+    If (target == null || !Identifier(name) || !workspace.Editable.Contains(target.Doc.Path) ||
+        target.Category == Kind.Module || target.Category == Kind.ConstructorSymbol) Return null;
+    If (target.Name == name) Return null;
+    FileIndex file = workspace.File(target);
+    If (file.Aliases.Contains(name)) Return null;
+    If (file.Aliases.Contains(target.Name) && workspace.InModule(file.Module, name) != null) Return null;
+    If (target.Limit >= 0)
+    {
+        list existing = file.Named(name);
+        If (existing != null)
+        {
+            For (int i = 0; i < existing.Count(); i++)
+            {
+                Symbol other = [Symbol](existing.Fetch(i));
+                If (other.Limit >= target.Index && other.Index <= target.Limit) Return null;
+            }
+        }
+    }
+    ElseIf (workspace.InModule(file.Module, name, target.Owner) != null) Return null;
+    list occurrences = References(workspace, target, true, name);
+    If (occurrences == null || occurrences.Count() == 0) Return null;
+    Return Changes(occurrences, name);
+}
+
+Function list Actions(Document doc, dict params)
+{
+    list result = list.Create();
+    dict context = Json.Child(params, "context");
+    If (context == null) Return result;
+    list diagnostics = Json.Array(context.Fetch("diagnostics"));
+    If (diagnostics == null) Return result;
+    For (int i = 0; i < diagnostics.Count(); i++)
+    {
+        dict issue = Json.Object(diagnostics.Fetch(i));
+        If (Json.Text(issue, "code") != "W-SYN-00001") Continue;
+        int start = doc.TokenAt(Json.Child(Json.Child(issue, "range"), "start"));
+        If (start < 2 || doc.Word(start) != "[" || !doc.NameAt(start - 1)) Continue;
+        int end = doc.Match(start);
+        If (end < start || doc.Tokens[end].Line != doc.Tokens[start - 1].Line) Continue;
+        While (doc.Word(end + 1) == "[" && doc.Match(end + 1) > end) end = doc.Match(end + 1);
+        int left = doc.Offset(Json.Child(doc.Range(start), "start"));
+        int right = doc.Offset(Json.Child(doc.Range(end), "end"));
+        If (left < 0 || right < left) Continue;
+        string suffix = IO.Text.Slice(doc.Source.Text, left, right - left);
+        dict span = Json.Range(Json.Child(doc.Range(start - 2), "end"), Json.Child(doc.Range(end), "end"));
+        list locations = list.Create();
+        locations.Add(Json.Location(doc.Uri, span));
+        dict action = dict.Create();
+        action.Set("title", "Convert to Type[] name");
+        action.Set("kind", "quickfix");
+        action.Set("isPreferred", true);
+        action.Set("edit", Changes(locations, suffix + " " + doc.Word(start - 1)));
+        result.Add(action);
+    }
+    Return result;
+}

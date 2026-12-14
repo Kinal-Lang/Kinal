@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,19 +116,8 @@ def path_to_uri(path: Path) -> str:
     p = path.resolve().as_posix()
     if os.name == "nt" and len(p) >= 2 and p[1] == ":":
         p = "/" + p[0].lower() + p[1:]
-    out = []
-    for ch in p:
-        o = ord(ch)
-        if (
-            0x30 <= o <= 0x39
-            or 0x41 <= o <= 0x5A
-            or 0x61 <= o <= 0x7A
-            or ch in "-._~/"
-        ):
-            out.append(ch)
-        else:
-            out.append(f"%{o:02X}")
-    return "file://" + "".join(out)
+    # URI escapes encode UTF-8 bytes, including the encoded Windows drive colon.
+    return "file://" + quote(p, safe="/")
 
 
 def line_col(text: str, needle: str, offset: int = 0) -> tuple[int, int]:
@@ -596,6 +586,7 @@ class LspClient:
         self.stderr_chunks: list[str] = []
         self.diags_by_uri: dict[str, list[dict[str, Any]]] = {}
         self.diag_seq: dict[str, int] = {}
+        self.diag_versions: dict[str, int | None] = {}
         self.next_id = 1
         self.reader_thread: threading.Thread | None = None
         self.stderr_thread: threading.Thread | None = None
@@ -739,6 +730,7 @@ class LspClient:
         if not isinstance(diags, list):
             return
         self.diags_by_uri[uri] = diags
+        self.diag_versions[uri] = params.get("version")
         self.diag_seq[uri] = self.diag_seq.get(uri, 0) + 1
 
     def wait_for_diagnostics(self, uri: str, previous_seq: int = 0, timeout_sec: float | None = None) -> list[dict[str, Any]]:
@@ -1630,6 +1622,7 @@ def write_results(out_dir: Path, profile: StressProfile, metrics: Metrics, elaps
 def find_default_server() -> Path:
     exe = "kinal-lsp-server.exe" if os.name == "nt" else "kinal-lsp-server"
     candidates = [
+        ROOT / "out" / "selfhost" / "stage3" / exe,
         ROOT / "out" / "stage" / "host-release" / exe,
         ROOT / "out" / "stage" / "host-debug" / exe,
         ROOT / "out" / "build" / "host-release" / "apps" / "kinal-lsp" / "server" / exe,

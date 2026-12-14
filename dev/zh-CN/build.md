@@ -39,6 +39,10 @@ python x.py selfhost-bootstrap --stage0-bundle out/selfhost/stage0-host --max-st
 
 第一条命令验证归档校验和与主机架构。第二条命令依次构建三代编译器并生成 `out/selfhost/bootstrap-report.json`。接下来可以用 [stage1 和 stage3 运行回归测试](testing.md)。
 
+编译器工程的三代构建都使用 `Optimization = O2`，Windows x64 的 stage2 和 stage3 还启用完整 LTO。以上设置只影响编译器自身，用户工程的优化级别仍由各自的配置和命令行决定。
+
+自举收敛后，运行 `python -m infra.scripts.selfhost_release build-lsp` 将 Kinal 语言服务器与诊断语言包放入 stage3 目录。配置和测试见[语言服务器指南](language-server.md)。
+
 ## C 维护工具链命令
 
 ```bash

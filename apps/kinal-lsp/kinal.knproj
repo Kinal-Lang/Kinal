@@ -1,0 +1,17 @@
+Project KinalLanguageServer
+{
+    DefaultProfile = "server";
+    SourceSet "editor"
+    {
+        Roots = ["src", "../kinal-selfhost/src/IO"];
+        Include = ["**/*.kn"];
+        Exclude = ["Kinal/Compiler/Driver/Driver.kn", "Kinal/Compiler/Backend/**"];
+        RequireUnit = true;
+    }
+    Profile "server"
+    {
+        Source { Entry = "src/Main.kn"; Sets = ["editor"]; Mode = ReachableUnits; }
+        Build { Backend = Native; Environment = Hosted; Optimization = O2; }
+    }
+    Lsp { Profile = "server"; StrictProjectScope = true; }
+}

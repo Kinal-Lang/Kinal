@@ -36,9 +36,8 @@ configure_file(
     @ONLY
 )
 
-# Root build:
-# - kinal compiler (requires LLVM)
-# - kinal LSP server (no LLVM dependency)
+# Legacy C compiler and its C++ reference language server.
+# The public SDK builds the Kinal server via selfhost_release build-lsp.
 
 add_subdirectory(apps/kinal)
 add_subdirectory(apps/kinal-lsp/server)

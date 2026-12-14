@@ -1,0 +1,394 @@
+Unit IO.Kinal.Editor.Analysis;
+
+Get IO.Text;
+Get IO.Collections;
+Get IO.Kinal.Compiler.Lex.Token;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get Parser By IO.Kinal.Compiler.Syntax.Parser;
+Get Lexer By IO.Kinal.Compiler.Lex.Lexer;
+Get IO.Path;
+Get IO.File;
+Get IO.Directory;
+Get IO.Kinal.Runtime;
+Get IO.Kinal.Compiler.Project.ProjectConfig;
+Get IO.Kinal.Compiler.Project.ProjectLoader;
+Get IO.Kinal.Compiler.Source.SourceFile;
+Get IO.Kinal.Compiler.Source.SourceManager;
+Get IO.Kinal.Compiler.Core.CompileSession;
+Get IO.Kinal.Compiler.Core.TargetInfo;
+Get IO.Kinal.Compiler.Core.Diagnostics;
+Get IO.Kinal.Compiler.Sema.SemanticCompilation;
+Get Dependencies By IO.Kinal.Compiler.Project.CompilationDependencies;
+Get IO.Kinal.Editor.Documents;
+Get Docs By IO.Kinal.Editor.Documents;
+Get Json By IO.Kinal.Editor.Values;
+Get Diag By IO.Kinal.Compiler.Core.Diagnostics;
+
+Function string FindProject(string path, list overlays)
+{
+    If (IO.Path.Extension(path) == "knproj") Return path;
+    string directory = IO.Path.Directory(path);
+    While (!IO.Text.IsEmpty(directory))
+    {
+        string manifest = IO.Path.Combine(directory, "kinal.knproj");
+        If (IO.File.Exists(manifest) || (overlays != null && overlays.Contains(manifest))) Return manifest;
+        string parent = IO.Path.Directory(directory);
+        If (parent == directory) Break;
+        directory = parent;
+    }
+    Return "";
+}
+
+Function string StandardRoot(string entry)
+{
+    string here = IO.Path.Directory(IO.Kinal.Runtime.ExecutablePath());
+    string adjacent = IO.Path.Combine(here, "stdpkg");
+    If (IO.Directory.Exists(adjacent)) Return adjacent;
+    // Studio starts the worker in the selected compiler's directory. Its
+    // portable archive also supports launching directly from the workbench.
+    string selected = IO.Path.Combine(IO.Path.CurrentDirectory(), "stdpkg");
+    If (IO.Directory.Exists(selected)) Return selected;
+    string portable = IO.Path.Combine(here, "toolchain/stdpkg");
+    If (IO.Directory.Exists(portable)) Return portable;
+    Return Dependencies.FindStandardLibraryPackageRoot(entry);
+}
+
+Function dict DiagnosticJson(Diagnostic issue)
+{
+    dict row = dict.Create();
+    int length = issue.Length > 0 ? issue.Length : 1;
+    row.Set("range", Docs.Span(issue.Source, issue.Line, issue.Column, length));
+    row.Set("severity", issue.Severity == DiagnosticSeverity.Warning ? 2 : 1);
+    row.Set("code", Diag.Code(issue));
+    row.Set("source", "kinal");
+    string message = Diag.TranslatedField(issue, "title");
+    string detail = Diag.TranslatedField(issue, "detail");
+    If (!IO.Text.IsEmpty(detail)) message += ": " + detail;
+    row.Set("message", message);
+    Return row;
+}
+
+// The import list determines the selected graph. Any manifest, file-watch,
+// open or close event also invalidates it, even when the text did not change.
+Function string Imports(Document doc)
+{
+    doc.Tokenize();
+    IO.Text.Builder shape = New IO.Text.Builder();
+    shape.Append(doc.Tree.UnitName);
+    ImportDecl item = doc.Tree.FirstImport;
+    While (item != null)
+    {
+        shape.Append([f]"|{item.Kind}:{item.Name}:{item.Target}");
+        item = item.Next;
+    }
+    Return shape.Build();
+}
+
+// Semantic passes rewrite declarations and instantiate generic units.
+// Persist only the immutable inputs needed to analyze the next edit.
+Class UnitSnapshot
+{
+    Public SourceFile Source;
+    Public List<Token> Tokens;
+    Public string Name;
+
+    Public Constructor(CompilationUnit unit)
+    {
+        This.Source = unit.Source;
+        This.Tokens = unit.Tokens;
+        This.Name = unit.Syntax.UnitName;
+    }
+}
+
+Class Analysis
+{
+    Public SourceFile Input;
+    Public SourceManager Catalog;
+    Private string Shape;
+    Private bool Complete;
+    Private CompileSession Session;
+    Private ProjectConfig Project;
+    Private ProjectProfileConfig Profile;
+    Private TargetInfo Target;
+    Private string EntryUnitName;
+    Public list SourcePaths;
+    Public list OfficialSources;
+    Public list PackageSources;
+    Public list Diagnostics;
+    Public List<UnitSnapshot> Units;
+    Public Document Focus;
+    Public string Manifest;
+    Public bool Outside;
+    Public string StandardLibrary;
+    Public string CacheDirectory;
+
+    Public Constructor(Document current, dict opened)
+    {
+        This.Focus = current;
+        This.Input = current.Source;
+        This.Session = New CompileSession();
+        This.Session.FrontendMode = "build-check";
+        This.Session.RecoveryDiagnostics = list.Create();
+        This.StandardLibrary = StandardRoot(current.Path);
+        This.CacheDirectory = IO.Path.Combine(IO.Path.Directory(IO.Kinal.Runtime.ExecutablePath()), "package-cache");
+        list keys = opened.Keys();
+        For (int i = 0; i < keys.Count(); i++)
+        {
+            Document doc = [Document](opened.Fetch([string](keys.Fetch(i))));
+            If (!doc.Library()) This.Session.Overlay(doc.Source);
+        }
+        This.Manifest = current.Library() ? "" : FindProject(current.Path, This.Session.OverlayPaths);
+    }
+
+    Private Function bool Configure()
+    {
+        SourceFile source = This.Session.Sources.Load(This.Manifest);
+        ProjectReader reader = New ProjectReader(This.Manifest, This.Session.Diagnostics, source);
+        ProjectConfig config = reader.Read();
+        If (This.Session.HasErrors()) Return false;
+        ProjectProfileConfig profile = config.FindProfile(config.LspProfile);
+        If (profile == null) profile = config.FindProfile("");
+        If (profile == null) profile = config.FirstProfile;
+        If (profile == null)
+        {
+            This.Session.Project = config;
+            This.Session.ReportProject("Unknown profile", config.LspProfile);
+            Return false;
+        }
+        // An empty Sets selection already includes every declared set.
+        // Appending only the extra names would drop the entry's own set.
+        If (profile.Sets.Count() > 0)
+        {
+            For (int i = 0; i < config.LspExtraSets.Count(); i++)
+            {
+                string name = [string](config.LspExtraSets.Fetch(i));
+                If (!profile.Sets.Contains(name)) profile.Sets.Add(name);
+            }
+        }
+        If (!This.Session.ConfigureProject(config, profile.Name)) Return false;
+        // Apply the compiler's target, runtime and environment defaults
+        // before pruning branches or checking any document.
+        This.Session.RequestedBackend = IO.Text.ToLower(profile.Backend) == "vm" ? "VM" : "Native";
+        If (!This.Session.ValidateProfile()) Return false;
+        string entry = config.ResolvePath(profile.Entry);
+        If (This.Focus.Path != This.Manifest && !This.Session.SourcePaths.Contains(This.Focus.Path))
+        {
+            If (config.StrictProjectScope)
+            {
+                This.Outside = true;
+                // An excluded document may still be a complete standalone
+                // program. Never open the project's private units to it.
+                This.Session = New CompileSession();
+                This.Session.FrontendMode = "build-check";
+                This.Session.RecoveryDiagnostics = list.Create();
+                This.Session.Overlay(This.Focus.Source);
+                This.Standalone();
+                Return false;
+            }
+            This.Session.SourcePaths.Add(This.Focus.Path);
+        }
+        // Keep the entry authoritative for duplicate-declaration diagnostics.
+        list ordered = list.Create();
+        ordered.Add(entry);
+        For (int i = 0; i < This.Session.SourcePaths.Count(); i++)
+        {
+            string path = [string](This.Session.SourcePaths.Fetch(i));
+            If (path != entry) ordered.Add(path);
+        }
+        This.Session.SourcePaths = ordered;
+        Return true;
+    }
+
+    Private Function void Standalone()
+    {
+        string entry = This.Focus.Path;
+        ProjectConfig project = New ProjectConfig(entry);
+        ProjectProfileConfig profile = New ProjectProfileConfig("editor");
+        profile.Entry = entry;
+        profile.AutoDiscovery = !This.Outside;
+        project.AddProfile(profile);
+        This.Session.Project = project;
+        This.Session.Profile = profile;
+        This.Session.SourcePaths.Add(entry);
+        CompilationUnit unit = This.Session.ParseSource(This.Focus.Source);
+        If (unit == null) Return;
+        This.Session.EntryUnitName = unit.Syntax.UnitName;
+        If (This.Outside || !IO.File.Exists(entry)) Return;
+        // A standalone source can share a Unit with its siblings. An excluded
+        // document under StrictProjectScope never enters this fallback.
+        list neighbors = IO.Directory.Files(IO.Path.Directory(entry), false);
+        For (int i = 0; i < neighbors.Count(); i++)
+        {
+            string path = [string](neighbors.Fetch(i));
+            If (path == entry || IO.Path.Extension(path) != "kn") Continue;
+            This.Session.SourcePaths.Add(path);
+            If (unit.Syntax.UnitName != "")
+            {
+                SourceFile source = This.Session.Sources.Load(path);
+                If (Lexer.ProbeUnitName(source) == unit.Syntax.UnitName) This.Session.ParseSource(source);
+            }
+        }
+    }
+
+    Public Function bool CanReuse(Document doc)
+    {
+        Return This.Complete && This.Focus == doc && This.Shape == Imports(doc);
+    }
+
+    // The source index already reparses the active document for completion.
+    // Skip binding only for an unchanged token stream without diagnostics.
+    // A diagnostic from an earlier version would need new UTF-16 ranges.
+    Public Function bool AcceptTrivia(Document doc)
+    {
+        If (!This.Complete || This.Focus != doc || This.Diagnostics.Count() != 0) Return false;
+        For (int i = 0; i < This.Units.Count(); i++)
+        {
+            UnitSnapshot unit = This.Units[i];
+            If (unit.Source.Path != doc.Path) Continue;
+            If (!doc.SameTokens(unit.Tokens)) Return false;
+            This.Input = doc.Source;
+            Return true;
+        }
+        Return false;
+    }
+
+    // Token streams and file contents are immutable. Semantic analysis
+    // annotates declarations and specializes templates, so rebuild trees
+    // and bindings in a fresh session even when the unit graph is unchanged.
+    Private Function void Reparse(Analysis previous)
+    {
+        This.Catalog = previous.Catalog;
+        This.Session.Project = previous.Project;
+        This.Session.Profile = previous.Profile;
+        This.Session.Target = previous.Target;
+        This.Session.RequestedBackend = previous.Profile.Backend;
+        This.Session.SourcePaths = previous.SourcePaths;
+        This.Session.EntryUnitName = previous.EntryUnitName;
+        This.Session.OfficialSources = previous.OfficialSources;
+        This.Session.PackageSources = previous.PackageSources;
+        This.Outside = previous.Outside;
+        For (int i = 0; i < previous.Units.Count(); i++)
+        {
+            UnitSnapshot unit = previous.Units[i];
+            If (unit.Source.Path == This.Focus.Path) This.Session.ParseSource(This.Input);
+            Else
+            {
+                This.Session.Sources.Remember(unit.Source);
+                SyntaxTree tree = Parser.Build(unit.Source, unit.Tokens, This.Session.Diagnostics, false, true);
+                If (tree != null) This.Session.AddUnit(New CompilationUnit(unit.Source, unit.Tokens, tree));
+            }
+            If (This.Session.HasErrors()) Return;
+        }
+    }
+
+    Public Function void Analyze(bool projectWide = false, Analysis previous = null)
+    {
+        If (previous != null) This.Reparse(previous);
+        Else
+        {
+            If (!This.Focus.Library()) This.Discover(projectWide);
+            This.Catalog = This.Session.Sources;
+        }
+        This.Project = This.Session.Project;
+        This.Profile = This.Session.Profile;
+        This.Target = This.Session.Target;
+        This.SourcePaths = This.Session.SourcePaths;
+        This.EntryUnitName = This.Session.EntryUnitName;
+        This.OfficialSources = This.Session.OfficialSources;
+        This.PackageSources = This.Session.PackageSources;
+        This.Diagnostics = This.Session.Diagnostics;
+        This.Units = New List<UnitSnapshot>();
+        CompilationUnit unit = This.Session.FirstUnit;
+        While (unit != null)
+        {
+            This.Units.Add(New UnitSnapshot(unit));
+            unit = unit.Next;
+        }
+        // Keep the import graph available for completion after a dot or
+        // an unfinished expression. Never pass a recovery tree to Sema.
+        list syntax = This.Session.RecoveryDiagnostics;
+        This.Session.RecoveryDiagnostics = null;
+        For (int i = 0; i < syntax.Count(); i++) This.Session.Diagnostics.Add(syntax.Fetch(i));
+        If (!This.Session.HasErrors() && This.Session.FirstUnit != null)
+        {
+            This.Complete = !projectWide && This.Focus.Path != This.Manifest &&
+                This.Session.ContainsParsedPath(This.Focus.Path);
+            If (This.Complete) This.Shape = Imports(This.Focus);
+            SemanticCompilation semantics = New SemanticCompilation(This.Session);
+            If (projectWide) semantics.Analyze();
+            Else semantics.AnalyzeDocument(This.Focus.Path);
+        }
+        This.Session = null;
+    }
+
+    Private Function void Discover(bool projectWide)
+    {
+        If (This.Manifest == "") This.Standalone();
+        Else
+        {
+            If (This.Configure())
+            {
+                If (This.Focus.Path == This.Manifest && !projectWide) Return;
+                This.Session.ParseProject();
+                If (This.Focus.Path != This.Manifest && !This.Session.ContainsParsedPath(This.Focus.Path))
+                    This.Session.ParseSource(This.Focus.Source);
+            }
+            ElseIf (!This.Outside) Return;
+        }
+        If (This.Session.HasErrors()) Return;
+        Dependencies.PrepareProjectDependencies(This.Session, This.StandardLibrary, This.CacheDirectory);
+    }
+
+    // A broken package can stop binding before any user code is checked.
+    // Keep its first error visible on the active document (or the manifest
+    // for a project scan), with a link to the actual package location.
+    Private Function dict DependencyIssue(Diagnostic issue)
+    {
+        dict row = DiagnosticJson(issue);
+        string detail = Json.Text(row, "message");
+        string file = issue.Source.Path;
+        string label = IO.Path.FileName(file);
+        dict location = Json.Location(Docs.ToUri(file), Json.Child(row, "range"));
+        dict reference = dict.Create();
+        reference.Set("location", location);
+        reference.Set("message", detail);
+        list related = list.Create();
+        related.Add(reference);
+        row.Set("relatedInformation", related);
+        row.Set("range", Docs.Span(This.Input, 1, 1, 0));
+        row.Set("message", [f]"{label}({issue.Line},{issue.Column}): {detail}");
+        Return row;
+    }
+
+    Public Function list Issues(string path)
+    {
+        list result = list.Create();
+        dict reported = dict.Create();
+        bool dependency = path == This.Focus.Path;
+        For (int i = 0; i < This.Diagnostics.Count(); i++)
+        {
+            Diagnostic issue = [Diagnostic](This.Diagnostics.Fetch(i));
+            If (issue.Source == null) Continue;
+            If (issue.Source.Path != path)
+            {
+                If (dependency && issue.Severity == DiagnosticSeverity.Error &&
+                    !This.SourcePaths.Contains(issue.Source.Path) &&
+                    ((This.PackageSources != null && This.PackageSources.Contains(issue.Source.Path)) ||
+                     (This.OfficialSources != null && This.OfficialSources.Contains(issue.Source.Path))))
+                {
+                    result.Add(This.DependencyIssue(issue));
+                    dependency = false;
+                }
+                Continue;
+            }
+            // A failed binding can also produce an unknown-type conversion
+            // at exactly the same expression. Preserve independent errors.
+            string key = [f]"{issue.Line}:{issue.Column}";
+            If (reported.Contains(key) && (issue.Title == "Type Mismatch" || issue.Title == "Return Type") &&
+                IO.Text.EndsWith(issue.Detail, "got unknown")) Continue;
+            If (issue.Severity == DiagnosticSeverity.Error) reported.Set(key, true);
+            result.Add(DiagnosticJson(issue));
+        }
+        Return result;
+    }
+}

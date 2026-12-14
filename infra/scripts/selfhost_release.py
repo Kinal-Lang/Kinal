@@ -5,15 +5,17 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
-from .release_assets import prepare_assets
+from .release_assets import merge_checksums, prepare_assets
 from .x.context import LOCALES_DIR, ROOT, exe_name, host_tag, read_version
 from .x.release_ops import sha256_file
-from .x.util import extract_zip_safely, find_artifact
+from .x.util import extract_zip_safely
 
 
 def check_host_binary(path: Path, host: str) -> None:
@@ -89,8 +91,20 @@ def smoke(sdk: Path, work: Path) -> None:
             raise SystemExit(f"SDK execution failed for {output.name}")
 
 
+def source_revision(version: str) -> str:
+    """Development builds may predate the release tag."""
+    sha = os.getenv("GITHUB_SHA", "")
+    if not sha and (ROOT / ".git").exists() and shutil.which("git"):
+        result = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT,
+                                text=True, capture_output=True)
+        if result.returncode == 0:
+            sha = result.stdout.strip()
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else f"v{version}"
+
+
 def stage_documentation(sdk: Path, version: str) -> None:
-    """Keep guides readable offline and pin source-only links to this release."""
+    """Keep guides readable offline and pin source-only links to the build revision."""
+    revision = source_revision(version)
     shutil.copytree(ROOT / "docs", sdk / "docs")
     guides = list((sdk / "docs").rglob("*.md"))
     for pattern in ("README.md", "README.zh-CN.md", "dev/*.md", "dev/zh-CN/*.md"):
@@ -105,9 +119,21 @@ def stage_documentation(sdk: Path, version: str) -> None:
         text = original
         for directory in ("apps", "benchmarks"):
             text = text.replace(f"]({prefix}{directory}/",
-                                f"](https://github.com/Kinal-Lang/Kinal/blob/v{version}/{directory}/")
+                                f"](https://github.com/Kinal-Lang/Kinal/blob/{revision}/{directory}/")
         if text != original:
             page.write_text(text, encoding="utf-8")
+
+
+def build_lsp() -> None:
+    """Use the converged compiler and its own frontend, without the C bootstrap."""
+    stage = ROOT / "out/selfhost/stage3"
+    compiler = stage / exe_name("kinal")
+    server = stage / exe_name("kinal-lsp-server")
+    check_host_binary(compiler, host_tag())
+    shutil.copytree(LOCALES_DIR, stage / "locales", dirs_exist_ok=True)
+    subprocess.run([compiler, "build", "--project", ROOT / "apps/kinal-lsp",
+                    "--profile", "server", "-o", server], cwd=ROOT, check=True)
+    check_host_binary(server, host_tag())
 
 
 def package() -> None:
@@ -130,7 +156,9 @@ def package() -> None:
             shutil.copytree(stage / name, sdk / name, copy_function=link_or_copy)
         for source in (compiler, stage / exe_name("kinalvm"), stage / "VERSION", *stage.glob("*.dll")):
             link_or_copy(source, sdk / source.name)
-        shutil.copy2(find_artifact(ROOT / "out/lsp", exe_name("kinal-lsp-server")), sdk)
+        server = stage / exe_name("kinal-lsp-server")
+        check_host_binary(server, host)
+        link_or_copy(server, sdk / server.name)
         shutil.copy2(ROOT / "LICENSE.txt", sdk)
         stage_documentation(sdk, version)
         shutil.copytree(LOCALES_DIR, sdk / "locales")
@@ -143,6 +171,11 @@ def package() -> None:
             if sha256_file(installed / exe_name("kinal")) != digest:
                 raise SystemExit("Archived public compiler does not match stage3")
             smoke(installed, work)
+            # Exercise the relocated binary with only the SDK's packaged
+            # libraries and locales. Never fall back to a CMake server.
+            subprocess.run([sys.executable, ROOT / "tests/lsp/check_editor.py",
+                            "--server", installed / server.name, "--expected-version", version],
+                           cwd=work, check=True)
 
 
 HOSTS = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64")
@@ -182,7 +215,6 @@ def resolve_run() -> None:
 
 
 def verify_assets(directory: Path) -> None:
-    all_lines = []
     expected_files = set()
     for host in HOSTS:
         manifest = directory / f"SHA256SUMS-{host}.txt"
@@ -196,11 +228,9 @@ def verify_assets(directory: Path) -> None:
             if digest != sha256_file(directory / name):
                 raise SystemExit(f"Checksum mismatch for {name}")
         expected_files.update(names | {manifest.name})
-        all_lines.extend(lines)
     if {p.name for p in directory.iterdir()} != expected_files:
         raise SystemExit("Unexpected files in release artifacts")
-    (directory / "SHA256SUMS.txt").write_text("\n".join(sorted(all_lines, key=lambda line: line.split()[1])) + "\n",
-                                             encoding="utf-8")
+    merge_checksums(directory, directory / "SHA256SUMS.txt")
 
 
 def main() -> None:
@@ -211,12 +241,15 @@ def main() -> None:
     seed.add_argument("tag")
     seed.add_argument("host")
     seed.add_argument("destination", type=Path)
+    commands.add_parser("build-lsp")
     commands.add_parser("package")
     commands.add_parser("resolve-run")
     verify = commands.add_parser("verify-assets")
     verify.add_argument("directory", type=Path)
     args = parser.parse_args()
-    if args.command == "package":
+    if args.command == "build-lsp":
+        build_lsp()
+    elif args.command == "package":
         package()
     elif args.command == "resolve-run":
         resolve_run()

@@ -10,6 +10,10 @@ python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --s
 
 测试针对同一份源码比较第一代和第三代编译器的行为，覆盖语法分析、类型检查、Native 后端、KNC 执行和命令行。KNC 测试覆盖已登记的 VM 程序，另有一组语言用例检查泛型、复合类型和无效输入。通过编译的程序在 stage3 的 VM 上运行，若有 stage1 的 VM，也会交叉执行。测试还检查重复编译的一致性、超级循环优化开关和指令清单。结果写入 `out/selfhost/tests/results.json`。单独运行 Python 单元测试前，请把 `KINAL_VM_PATH` 指向 stage3 的 VM。
 
+Native GC 测试验证回收后仍能遍历十万个节点。`gc_block_lookup` 单独检查跨区间的块内指针、索引冲突、块头、分配间隙、尾后地址和回退查找。
+
+[语言服务器测试](language-server.md)覆盖 stage3 服务器的增量编辑、UTF-16 位置、工程范围、泛型跳转和 SDK 解压后运行。
+
 ## 原生优化回归测试
 
 用配套的 LLVM 工具和宿主性能采集库运行以下命令。第一条命令验证优化等级、LTO、CPU 属性、快速浮点、项目覆盖、符号裁剪、优化报告，以及 PGO 从采集到回用的流程。第二条命令在 Windows 上比较 22 个用例，结果目录必须尚不存在。

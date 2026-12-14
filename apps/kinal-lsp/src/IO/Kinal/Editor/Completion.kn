@@ -1,0 +1,221 @@
+Unit IO.Kinal.Editor.Completion;
+
+Get IO.Text;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Utf8;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Editor.Documents;
+Get IO.Kinal.Editor.Symbols;
+Get IO.Kinal.Editor.Lookup;
+Get Lookup By IO.Kinal.Editor.Lookup;
+Get Json By IO.Kinal.Editor.Values;
+
+Function int CompletionKind(Kind kind)
+{
+    If (kind == Kind.Method) Return 2;
+    If (kind == Kind.FunctionSymbol) Return 3;
+    If (kind == Kind.ConstructorSymbol) Return 4;
+    If (kind == Kind.Field) Return 5;
+    If (kind == Kind.ClassType) Return 7;
+    If (kind == Kind.InterfaceType) Return 8;
+    If (kind == Kind.Module) Return 9;
+    If (kind == Kind.Property) Return 10;
+    If (kind == Kind.EnumType) Return 13;
+    If (kind == Kind.EnumValue) Return 20;
+    If (kind == Kind.Constant) Return 21;
+    If (kind == Kind.StructType) Return 22;
+    Return 6;
+}
+
+Class Suggestions
+{
+    Private Workspace Index;
+    Private FileIndex Current;
+    Private int At;
+    Private list Rows;
+    Private dict Seen;
+    Private Symbol Enclosing;
+
+    Public Constructor(Workspace workspace)
+    {
+        This.Index = workspace;
+        This.Current = workspace.Current;
+        This.Rows = list.Create();
+        This.Seen = dict.Create();
+    }
+
+    Private Function void Add(string label, int kind, string detail)
+    {
+        If (label == "" || This.Seen.Contains(label) || IO.Text.StartsWith(label, "__")) Return;
+        This.Seen.Set(label, true);
+        dict row = dict.Create();
+        row.Set("label", label);
+        row.Set("kind", kind);
+        row.Set("detail", detail);
+        This.Rows.Add(row);
+    }
+
+    Private Function void Words(string names, int kind, string detail)
+    {
+        list words = IO.Text.Split(names, " ");
+        For (int i = 0; i < words.Count(); i++) This.Add([string](words.Fetch(i)), kind, detail);
+    }
+
+    Private Function void Members(Receiver receiver, bool implicit)
+    {
+        If (receiver.Builtin != "")
+        {
+            If (receiver.Builtin == "array") This.Add("Length", 2, "int Length()");
+            ElseIf (receiver.Builtin == "Object.Block" || receiver.Builtin == "IO.Type.Object.Block")
+                This.Words("Run Jump RunUntil JumpAndRunUntil", 2, "block method");
+            Else This.Module(receiver.Builtin, false, !receiver.StaticOnly);
+            Return;
+        }
+        Symbol type = receiver.Type;
+        For (int depth = 0; type != null && depth < 64; depth++)
+        {
+            FileIndex file = This.Index.File(type);
+            file.Ensure();
+            For (int i = 0; i < file.Items.Count(); i++)
+            {
+                Symbol entry = file.Items.Fetch(i);
+                If (entry.Owner != type.Name || entry.Limit >= 0 || entry.Category == Kind.ConstructorSymbol) Continue;
+                If (entry.IsPrivate && type != This.Enclosing) Continue;
+                If (!implicit && entry.IsStatic != receiver.StaticOnly) Continue;
+                string label = entry.Name;
+                If (implicit && !entry.Callable() && This.Index.Visible(This.Current, label) != null)
+                    label = "This." + label;
+                This.Add(label, CompletionKind(entry.Category), receiver.Format(entry.Detail));
+            }
+            type = This.Index.BaseType(type);
+        }
+    }
+
+    Private Function void Module(string name, bool implicit, bool receiver = false)
+    {
+        list files = This.Index.Sources(name);
+        If (files == null) Return;
+        For (int i = 0; i < files.Count(); i++)
+        {
+            FileIndex file = [FileIndex](files.Fetch(i));
+            file.Ensure();
+            For (int j = 0; j < file.Items.Count(); j++)
+            {
+                Symbol entry = file.Items.Fetch(j);
+                If (entry.Owner != "" || entry.Limit >= 0) Continue;
+                string label = entry.Name;
+                If (implicit && (This.Seen.Contains("This." + label) ||
+                    (entry.Callable() && file.Module != This.Current.Module))) label = file.Module + "." + label;
+                If (receiver && label == "Create") Continue;
+                string detail = entry.Detail;
+                If (receiver)
+                {
+                    int open = IO.Text.IndexOf(detail, "(");
+                    int comma = IO.Text.IndexOf(detail, ", ");
+                    If (open >= 0)
+                        detail = IO.Text.Slice(detail, 0, open + 1) + (comma < 0 ? ")" :
+                            IO.Text.Slice(detail, comma + 2, IO.Text.Length(detail) - comma - 2));
+                }
+                This.Add(label, receiver ? 2 : CompletionKind(entry.Category), detail);
+            }
+        }
+    }
+
+    Private Function void Children(string qualifier)
+    {
+        string prefix = qualifier == "" ? "" : qualifier + ".";
+        list names = This.Index.ModuleNames();
+        For (int i = 0; i < names.Count(); i++)
+        {
+            string name = [string](names.Fetch(i));
+            If (!IO.Text.StartsWith(name, prefix)) Continue;
+            int n = IO.Text.Length(prefix);
+            string segment = IO.Text.Slice(name, n, IO.Text.Length(name) - n);
+            int dot = IO.Text.IndexOf(segment, ".");
+            If (dot >= 0) segment = IO.Text.Slice(segment, 0, dot);
+            This.Add(segment, 9, "Unit " + prefix + segment);
+        }
+    }
+
+    Private Function void Types()
+    {
+        This.Words("void bool byte char int float f16 f32 f64 f128 i8 i16 i32 i64 u8 u16 u32 u64 isize usize string any list dict set", 14, "type");
+    }
+
+    Private Function void Unqualified()
+    {
+        For (int i = This.Current.Items.Count() - 1; i >= 0; i--)
+        {
+            Symbol entry = This.Current.Items.Fetch(i);
+            If (entry.Limit >= This.At && entry.Index <= This.At)
+                This.Add(entry.Name, CompletionKind(entry.Category), entry.Detail);
+        }
+        If (This.Enclosing != null) This.Members(New Receiver(This.Enclosing, "", false), true);
+        This.Module(This.Current.Module, true);
+        ImportDecl item = This.Current.Doc.Tree.FirstImport;
+        While (item != null)
+        {
+            If (item.Kind == 0) This.Module(item.Target, true);
+            Else This.Add(item.Name, item.Kind == 1 ? 9 : 18, item.Target);
+            item = item.Next;
+        }
+        This.Types();
+        This.Words("Unit Get Alias Class Struct Enum Interface Function Constructor Property Public Private Protected Internal Abstract Virtual Sealed Override Static Safe Trusted Unsafe Var Const If ElseIf Else Switch Case Return For Foreach In While Break Continue New This Base Try Catch Throw Expand Where Async Await Extern Delegate Block Is true false null", 14, "keyword");
+        This.Add("IO", 9, "namespace");
+    }
+
+    Public Function dict Complete(dict pos)
+    {
+        This.Current.Ensure();
+        Document doc = This.Current.Doc;
+        This.At = doc.TokenAt(pos, true);
+        If (This.At < 0)
+        {
+            int line = Json.Number(pos, "line") + 1;
+            int column = IO.Utf8.Utf8Column(doc.Source.GetLine(line), Json.Number(pos, "character"));
+            This.At = doc.Before(line, column + 1);
+        }
+        This.Enclosing = This.Current.EnclosingType(This.At);
+        int dot = This.At;
+        If (doc.SegmentAt(dot)) dot--;
+        int previous = dot;
+        If (doc.Word(This.At) == "Get" || doc.Word(This.At) == "By" || doc.Word(This.At) == "Unit")
+            previous = This.At;
+        If (Lookup.IsDot(doc.Word(dot)))
+        {
+            int end = dot - 1;
+            If (doc.Word(end) == "?") end--;
+            Receiver receiver = This.Index.ReceiverAt(This.Current, end);
+            If (receiver != null) This.Members(receiver, false);
+            Else
+            {
+                string name = Lookup.ExpandAlias(This.Current, Lookup.Chain(doc, end));
+                This.Children(name);
+                This.Module(name, false);
+                If (name == "IO.Type") This.Types();
+            }
+        }
+        ElseIf (doc.Word(previous) == "[")
+        {
+            int next = doc.Match(previous);
+            If (next >= 0) next++;
+            Else next = This.At + 1;
+            While (doc.Word(next) == "[" && doc.Match(next) > next) next = doc.Match(next) + 1;
+            If (next < doc.Count && (doc.Tokens[next].Kind == TokenKind.String || doc.Tokens[next].Kind == TokenKind.BadString))
+                This.Words("r raw f format c chars", 14, "string prefix");
+            ElseIf (doc.Enclosing[previous] < 0 || doc.Word(previous - 1) == "{" || doc.Word(previous - 1) == "}")
+            {
+                This.Words("Docs Deprecated Since Example Experimental", 7, "meta attribute");
+                This.Words("LinkName LinkLib LinkFile LinkLibTarget LinkFileTarget SymbolName Cast Overload Variadic", 7, "compiler attribute");
+                This.Types();
+            }
+            Else This.Unqualified();
+        }
+        ElseIf (doc.Word(previous) == "Get" || doc.Word(previous) == "By" || doc.Word(previous) == "Unit") This.Children("");
+        Else This.Unqualified();
+        dict result = dict.Create();
+        result.Set("isIncomplete", false);
+        result.Set("items", This.Rows);
+        Return result;
+    }
+}

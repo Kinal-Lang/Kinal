@@ -42,6 +42,10 @@ python x.py selfhost-bootstrap --stage0-bundle out/selfhost/stage0-host --max-st
 
 The first command verifies the archive checksum and host architecture. The second builds three generations and writes `out/selfhost/bootstrap-report.json`. Use the resulting [stage1 and stage3 executables for regression tests](testing.md).
 
+The compiler project sets `Optimization = O2` for all three stages. Windows x64 also uses full LTO for stages 2 and 3. These settings apply to the compiler executable. Projects you build keep their own optimization settings.
+
+After convergence, run `python -m infra.scripts.selfhost_release build-lsp` to add the Kinal language server and diagnostic catalogs to stage3. See the [language server guide](language-server.md) for configuration and tests.
+
 ## C maintenance commands
 
 ```bash
