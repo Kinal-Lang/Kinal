@@ -1,0 +1,6 @@
+Unit Tests.CollectionErrors;
+Static Function int Main()
+{
+    int[2] a = New int[2];
+    Return 0;
+}

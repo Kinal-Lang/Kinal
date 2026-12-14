@@ -1,3 +1,7 @@
+/* Keep Darwin flock visible alongside POSIX.1-2008 in cross builds. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #include "kn/platform.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -5,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <string.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 #include <process.h>
@@ -743,11 +748,11 @@ void __kn_sys_args(const char ***out_data, uint64_t *out_len)
 
 int __kn_sys_file_exists(const char *path)
 {
-    KN_HANDLE h = rt_open_file(path, KN_GENERIC_READ, KN_FILE_SHARE_READ, KN_OPEN_EXISTING);
-    if (h == KN_INVALID_HANDLE_VALUE)
-        return 0;
-    CloseHandle(h);
-    return 1;
+    uint16_t *wide = rt_utf8_to_wide(path);
+    if (!wide) return 0;
+    KN_DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    return attrs != KN_INVALID_FILE_ATTRIBUTES && !(attrs & KN_FILE_ATTRIBUTE_DIRECTORY);
 }
 
 int __kn_sys_exec(const char *command_line)
@@ -1205,7 +1210,8 @@ const char *__kn_sys_executable_path(void)
 
 int __kn_sys_file_exists(const char *path)
 {
-    return access(path, F_OK) == 0;
+    struct stat st;
+    return path && stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
 int __kn_sys_exec(const char *command_line)
@@ -2195,6 +2201,14 @@ int __kn_dict_contains(void *dict_ptr, const char *key)
     return found ? 1 : 0;
 }
 
+void __kn_dict_clear(void *dict_ptr)
+{
+    KnDict *d = (KnDict *)dict_ptr;
+    if (!d || !d->count) return;
+    rt_memset(d->entries, 0, sizeof(KnDictEntry) * (size_t)d->cap);
+    d->count = 0;
+}
+
 uint64_t __kn_dict_count(void *dict_ptr)
 {
     KnDict *d = (KnDict *)dict_ptr;
@@ -2260,6 +2274,14 @@ static void list_reserve(KnList *l, uint64_t want)
     l->tags = nt;
     l->payloads = np;
     l->cap = cap;
+}
+
+int __kn_list_ensure_capacity(void *list_ptr, int64_t minimum)
+{
+    KnList *l = (KnList *)list_ptr;
+    if (!l || minimum < 0 || minimum > 134217728) return 0;
+    list_reserve(l, (uint64_t)minimum);
+    return l->cap >= (uint64_t)minimum;
 }
 
 void __kn_list_add(void *list_ptr, uint64_t tag, uint64_t payload)
@@ -4261,9 +4283,16 @@ int __kn_file_delete(const char *path)
 int __kn_file_delete_if_exists(const char *path)
 {
     if (!path || !path[0]) return 0;
-    if (!__kn_sys_file_exists(path))
-        return 1;
-    return __kn_file_delete(path);
+#if defined(_WIN32) || defined(_WIN64)
+    uint16_t *wide = rt_utf8_to_wide(path);
+    if (!wide) return 0;
+    int ok = DeleteFileW(wide);
+    KN_DWORD error = ok ? 0 : GetLastError();
+    free(wide);
+    return ok || error == KN_ERROR_FILE_NOT_FOUND || error == KN_ERROR_PATH_NOT_FOUND;
+#else
+    return unlink(path) == 0 || errno == ENOENT;
+#endif
 }
 
 int64_t __kn_file_size(const char *path)
@@ -4336,9 +4365,22 @@ int __kn_file_copy(const char *src, const char *dst)
     int in = open(src, O_RDONLY);
     int out = 0;
     if (in < 0) return 0;
-    out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    struct stat source, destination;
+    if (fstat(in, &source) || !S_ISREG(source.st_mode)) {
+        close(in);
+        return 0;
+    }
+    /* Check the opened descriptors before truncation, including aliases. */
+    out = open(dst, O_WRONLY | O_CREAT, 0644);
     if (out < 0)
     {
+        close(in);
+        return 0;
+    }
+    if (fstat(out, &destination) || !S_ISREG(destination.st_mode) ||
+        (source.st_dev == destination.st_dev && source.st_ino == destination.st_ino) ||
+        ftruncate(out, 0)) {
+        close(out);
         close(in);
         return 0;
     }
@@ -4346,6 +4388,7 @@ int __kn_file_copy(const char *src, const char *dst)
     {
         char buf[8192];
         ssize_t rd = read(in, buf, sizeof(buf));
+        if (rd < 0 && errno == EINTR) continue;
         if (rd < 0)
         {
             close(out);
@@ -4359,6 +4402,7 @@ int __kn_file_copy(const char *src, const char *dst)
             while (off < rd)
             {
                 ssize_t wr = write(out, buf + off, (size_t)(rd - off));
+                if (wr < 0 && errno == EINTR) continue;
                 if (wr <= 0)
                 {
                     close(out);
@@ -4369,9 +4413,9 @@ int __kn_file_copy(const char *src, const char *dst)
             }
         }
     }
-    close(out);
+    int ok = close(out) == 0;
     close(in);
-    return 1;
+    return ok;
 #endif
 }
 
@@ -4403,12 +4447,17 @@ int __kn_file_replace_text(const char *path, const char *from, const char *to)
     const char *text = 0;
     const char *next = 0;
     if (!path || !path[0]) return 0;
-    if (!__kn_sys_file_exists(path))
-        return 0;
-    text = __kn_file_read_all_text(path);
+    uint64_t size;
+    char *raw = kn_native_file_read_all_bytes(path, &size);
+    if (!raw) return 0;
+    text = rt_strlen(raw) == size ? rt_strdup_gc(raw) : NULL;
+    free(raw);
+    if (!text) return 0;
     next = __kn_text_replace(text, from ? from : "", to ? to : "");
-    return __kn_file_write_all_text(path, next);
+    return next && __kn_file_write_all_text(path, next);
 }
+
+#include "kn_hosted_io.inc"
 
 int kn_native_file_exists(const char *path)
 {

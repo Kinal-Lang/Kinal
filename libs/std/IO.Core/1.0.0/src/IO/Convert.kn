@@ -1,0 +1,83 @@
+Unit IO.Convert;
+Get IO.Text;
+Get IO.Error;
+Get IO;
+
+Safe Function int __Digit(int c)
+{
+    If (c >= 48 && c <= 57) Return c - 48;
+    If (c >= 65 && c <= 90) Return c - 55;
+    If (c >= 97 && c <= 122) Return c - 87;
+    Return 36;
+}
+
+// Keep the accumulator negative, including when parsing INT64_MIN.
+Safe Function <bool, int> TryParseInt(string text, int radix = 10)
+{
+    int n = IO.Text.Length(text);
+    If (n == 0 || radix < 2 || radix > 36) Return <false, 0>;
+    bool negative = text[0] == '-';
+    int i = negative || text[0] == '+' ? 1 : 0;
+    If (i == n) Return <false, 0>;
+    int limit = -9223372036854775807;
+    If (negative) limit--;
+    int threshold = limit / radix;
+    int value = 0;
+    While (i < n)
+    {
+        int digit = __Digit([int](text[i]));
+        If (digit >= radix || value < threshold) Return <false, 0>;
+        value *= radix;
+        If (value < limit + digit) Return <false, 0>;
+        value -= digit;
+        i++;
+    }
+    If (!negative) value = -value;
+    Return <true, value>;
+}
+
+Safe Function string FormatInt(int value, int radix = 10)
+{
+    If (radix < 2 || radix > 36) Throw New IO.Error("IO.Convert", "Radix must be 2..36");
+    string alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    bool negative = value < 0;
+    If (value > 0) value = -value;
+    string result = "";
+    While (true)
+    {
+        int digit = -(value % radix);
+        result = IO.Text.Slice(alphabet, digit, 1) + result;
+        value /= radix;
+        If (value == 0) Break;
+    }
+    Return negative ? "-" + result : result;
+}
+
+Safe Function <bool, float> TryParseFloat(string text)
+{
+    int n = IO.Text.Length(text);
+    If (n == 0) Return <false, 0.0>;
+    int i = text[0] == '-' || text[0] == '+' ? 1 : 0;
+    int digits = 0;
+    bool dot = false;
+    While (i < n)
+    {
+        If (text[i] == '.' && !dot) dot = true;
+        Else If (text[i] >= '0' && text[i] <= '9') digits++;
+        Else Break;
+        i++;
+    }
+    If (digits == 0) Return <false, 0.0>;
+    If (i < n && (text[i] == 'e' || text[i] == 'E'))
+    {
+        i++;
+        If (i < n && (text[i] == '-' || text[i] == '+')) i++;
+        int begin = i;
+        While (i < n && text[i] >= '0' && text[i] <= '9') i++;
+        If (i == begin) Return <false, 0.0>;
+    }
+    If (i != n) Return <false, 0.0>;
+    float value = [float](text);
+    If (IO.Math.IsInf(value) || IO.Math.IsNaN(value)) Return <false, 0.0>;
+    Return <true, value>;
+}

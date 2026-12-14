@@ -68,11 +68,11 @@ def check_knc_model(compiler: Path, root: Path, out: Path, vm: Path | None = Non
     capture_cell = _enum(vm_source, "RegisterKind")["CaptureCell"]
     assert capture_cell == wire_kinds["Pointer"] + 1 and capture_cell not in wire_kinds.values()
     widths = re.findall(r"Case\(\[int\]\(OpCode\.([A-Za-z0-9]+)\)\)\s*\{ Return (\d+); \}", vm_source)
-    expected_sizes = bytearray(141)
     opcodes = _enum(vm_source, "OpCode")
+    expected_sizes = bytearray(len(opcodes))
     for name, size in widths:
         expected_sizes[opcodes[name]] = int(size)
-    assert len(widths) == 141 and all(expected_sizes)
+    assert len(widths) == len(opcodes) and all(expected_sizes)
     info = model.parent.parent / "Core/BuildInfo.kn"
     shutil.copyfile(info, out / "BuildInfo.kn")
     shutil.copyfile(model, out / "KncModel.kn")

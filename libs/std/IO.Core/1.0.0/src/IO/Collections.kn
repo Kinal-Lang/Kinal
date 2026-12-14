@@ -1,0 +1,517 @@
+Unit IO.Collections;
+Get IO.Error;
+Get IO.Text;
+
+Safe Function void AddRange(list target, list source)
+{
+    // Snapshot the count so a list may be appended to itself.
+    int count = source.Count();
+    target.EnsureCapacity(target.Count() + count);
+    For (int i = 0; i < count; i++) target.Add(source.Fetch(i));
+}
+
+Safe Function list Clone(list source)
+{
+    list result = list.Create();
+    AddRange(result, source);
+    Return result;
+}
+
+Safe Function void Reverse(list items)
+{
+    int end = items.Count() - 1;
+    For (int i = 0; i < end; i++)
+    {
+        any value = items.Fetch(i);
+        items.Set(i, items.Fetch(end));
+        items.Set(end, value);
+        end--;
+    }
+}
+
+Safe Function int __Compare(any a, any b)
+{
+    If (a.IsInt() && b.IsInt())
+    {
+        int x = [int](a);
+        int y = [int](b);
+        Return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    If (a.IsFloat() && b.IsFloat())
+    {
+        float x = [float](a);
+        float y = [float](b);
+        If (x != x) Return y != y ? 0 : 1;
+        If (y != y) Return -1;
+        Return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    If (a.IsString() && b.IsString())
+    {
+        string left = [string](a);
+        string right = [string](b);
+        int n = IO.Text.Length(left);
+        int m = IO.Text.Length(right);
+        For (int i = 0; i < n && i < m; i++)
+        {
+            int delta = [int](left[i]) - [int](right[i]);
+            If (delta != 0) Return delta;
+        }
+        Return n - m;
+    }
+    Throw New IO.Error("IO.Collections", "Sort requires homogeneous int, float or string values");
+}
+
+// Stable bottom-up merge sort. Only publish after all comparisons succeed.
+Safe Function void Sort(list items, bool descending = false)
+{
+    int count = items.Count();
+    If (count < 2) Return;
+    list input = Clone(items);
+    list output = list.Create();
+    output.EnsureCapacity(count);
+    For (int width = 1; width < count; width *= 2)
+    {
+        output.Clear();
+        For (int start = 0; start < count; start += width * 2)
+        {
+            int mid = start + width;
+            If (mid > count) mid = count;
+            int end = mid + width;
+            If (end > count) end = count;
+            int a = start;
+            int b = mid;
+            While (a < mid || b < end)
+            {
+                bool first = b == end;
+                If (a < mid && b < end)
+                {
+                    int order = __Compare(input.Fetch(a), input.Fetch(b));
+                    first = descending ? order >= 0 : order <= 0;
+                }
+                If (first) { output.Add(input.Fetch(a)); a++; }
+                Else { output.Add(input.Fetch(b)); b++; }
+            }
+        }
+        list swap = input;
+        input = output;
+        output = swap;
+    }
+    For (int i = 0; i < count; i++) items.Set(i, input.Fetch(i));
+}
+
+// Dense storage. The logical length excludes spare capacity.
+Function int __Growth(int capacity, int required)
+{
+    If (required < 0 || required > 2147483647)
+        Throw New IO.Error("Invalid Capacity", "Collection capacity out of range");
+    If (capacity >= required) Return capacity;
+    If (capacity < 8) capacity = 8;
+    While (capacity < required)
+    {
+        If (capacity > 1073741823) Return required;
+        capacity = capacity * 2;
+    }
+    Return capacity;
+}
+
+Class List<T>
+{
+    Private T[] Items;
+    Private int Size;
+
+    Public Constructor(int capacity = 0)
+    {
+        If (capacity < 0) Throw New IO.Error("Invalid Capacity", "Negative List capacity");
+        This.Items = New T[capacity];
+    }
+
+    Public Function int Count() { Return This.Size; }
+    Public Function int Length() { Return This.Size; }
+    Public Function int Capacity() { Return This.Items.Length(); }
+    Public Function bool IsEmpty() { Return This.Size == 0; }
+
+    Private Function T[] CopyItems(int capacity)
+    {
+        T[] items = New T[capacity];
+        For (int i = 0; i < This.Size; i++) items[i] = This.Items[i];
+        Return items;
+    }
+
+    Public Function T[] ToArray() { Return This.CopyItems(This.Size); }
+
+    Public Function void EnsureCapacity(int capacity)
+    {
+        int old = This.Items.Length();
+        int next = __Growth(old, capacity);
+        If (next != old) This.Items = This.CopyItems(next);
+    }
+
+    Public Function void Add(T value)
+    {
+        If (This.Size == This.Items.Length()) This.EnsureCapacity(This.Size + 1);
+        This.Items[This.Size] = value;
+        This.Size = This.Size + 1;
+    }
+
+    Private Function void CheckIndex(int index)
+    {
+        If (index < 0 || index >= This.Size)
+            Throw New IO.Error("Index Out Of Range", "List index out of range");
+    }
+
+    Public Function T Fetch(int index)
+    {
+        This.CheckIndex(index);
+        Return This.Items[index];
+    }
+
+    Public Function T ItemAt(int index) { Return This.Fetch(index); }
+
+    Public Function T TryFetch(int index, T fallback)
+    {
+        If (index < 0 || index >= This.Size) Return fallback;
+        Return This.Items[index];
+    }
+
+    Public Function void Store(int index, T value)
+    {
+        This.CheckIndex(index);
+        This.Items[index] = value;
+    }
+
+    Public Function T RemoveAt(int index)
+    {
+        This.CheckIndex(index);
+        T value = This.Items[index];
+        This.Size = This.Size - 1;
+        For (int i = index; i < This.Size; i++) This.Items[i] = This.Items[i + 1];
+        This.Items[This.Size] = default;
+        Return value;
+    }
+
+    Public Function T Pop() { Return This.RemoveAt(This.Size - 1); }
+
+    Public Function List<U> Map<U>(Function<U(T)> transform)
+    {
+        int count = This.Size;
+        List<U> result = New List<U>(count);
+        For (int i = 0; i < count; i++) result.Add(transform(This.Items[i]));
+        Return result;
+    }
+
+    Public Function List<T> Filter(Function<bool(T)> predicate)
+    {
+        List<T> result = New List<T>();
+        int count = This.Size;
+        For (int i = 0; i < count; i++)
+        {
+            T item = This.Items[i];
+            If (predicate(item)) result.Add(item);
+        }
+        Return result;
+    }
+
+    Private Function T FoldFrom(int start, T seed, Function<T(T,T)> combine)
+    {
+        int count = This.Size;
+        T result = seed;
+        For (int i = start; i < count; i++) result = combine(result, This.Items[i]);
+        Return result;
+    }
+
+    [Overload] [SymbolName("ReduceWithSeed")]
+    Public Function T Reduce(T seed, Function<T(T,T)> combine)
+    {
+        Return This.FoldFrom(0, seed, combine);
+    }
+
+    [Overload] [SymbolName("ReduceFirst")]
+    Public Function T Reduce(Function<T(T,T)> combine)
+    {
+        If (This.Size == 0) Throw New IO.Error("Empty List", "Reduce requires an element or a seed");
+        Return This.FoldFrom(1, This.Items[0], combine);
+    }
+
+    Public Function void Clear()
+    {
+        For (int i = 0; i < This.Size; i++) This.Items[i] = default;
+        This.Size = 0;
+    }
+}
+
+Function int __MixKey(u64 bits)
+{
+    bits = (bits ^ (bits >> 33)) * [u64](0xff51afd7ed558ccd);
+    Return [int](bits ^ (bits >> 33)) & 2147483647;
+}
+
+[Overload] [SymbolName("Hash_int")]
+Static Function int __KeyHash(int key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_i8")]
+Static Function int __KeyHash(i8 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_i16")]
+Static Function int __KeyHash(i16 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_i32")]
+Static Function int __KeyHash(i32 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_i64")]
+Static Function int __KeyHash(i64 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_u8")]
+Static Function int __KeyHash(u8 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_u16")]
+Static Function int __KeyHash(u16 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_u32")]
+Static Function int __KeyHash(u32 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_u64")]
+Static Function int __KeyHash(u64 key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_byte")]
+Static Function int __KeyHash(byte key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_char")]
+Static Function int __KeyHash(char key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_isize")]
+Static Function int __KeyHash(isize key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_usize")]
+Static Function int __KeyHash(usize key) { Return __MixKey([u64](key)); }
+[Overload] [SymbolName("Hash_string")]
+Static Function int __KeyHash(string key)
+{
+    int hash = 0;
+    int length = key.Length();
+    For (int i = 0; i < length; i++) hash = (hash * 131 + [int](key[i])) & 2147483647;
+    Return hash;
+}
+
+// Equality alone cannot supply a stable hash. Preserve correctness for
+// other comparable keys without relying on their display representation.
+[Overload] [SymbolName("Hash_other")]
+Static Function int __KeyHash<T>(T key) { Return 0; }
+
+Class Dict<K,V>
+{
+    // Bucket heads and links are one-based. Zero always ends a chain.
+    Private int[] Buckets;
+    Private int[] Links;
+    Private int[] Hashes;
+    Private K[] Keys;
+    Private V[] Values;
+    Private int Size;
+
+    Public Constructor(int capacity = 0)
+    {
+        int n = __Growth(0, capacity);
+        This.Buckets = New int[n];
+        This.Links = New int[n];
+        This.Hashes = New int[n];
+        This.Keys = New K[n];
+        This.Values = New V[n];
+    }
+
+    Public Function int Count() { Return This.Size; }
+    Public Function int Length() { Return This.Size; }
+    Public Function int Capacity() { Return This.Buckets.Length(); }
+    Public Function bool IsEmpty() { Return This.Size == 0; }
+
+    Public Function void EnsureCapacity(int capacity)
+    {
+        int old = This.Buckets.Length();
+        int n = __Growth(old, capacity);
+        If (n == old) Return;
+        int[] heads = New int[n];
+        int[] links = New int[n];
+        int[] hashes = New int[n];
+        K[] keys = New K[n];
+        V[] values = New V[n];
+        For (int i = 0; i < This.Size; i++)
+        {
+            int hash = This.Hashes[i];
+            int bucket = hash % n;
+            hashes[i] = hash;
+            links[i] = heads[bucket];
+            heads[bucket] = i + 1;
+            keys[i] = This.Keys[i];
+            values[i] = This.Values[i];
+        }
+        This.Buckets = heads;
+        This.Links = links;
+        This.Hashes = hashes;
+        This.Keys = keys;
+        This.Values = values;
+    }
+
+    Private Function int Find(K key, int hash)
+    {
+        If (This.Size == 0) Return -1;
+        int i = This.Buckets[hash % This.Buckets.Length()] - 1;
+        While (i >= 0)
+        {
+            If (This.Hashes[i] == hash && This.Keys[i] == key) Return i;
+            i = This.Links[i] - 1;
+        }
+        Return -1;
+    }
+
+    Public Function bool Contains(K key) { Return This.Find(key, IO.Collections.__KeyHash(key)) >= 0; }
+
+    Private Function bool Insert(K key, V value, bool replace)
+    {
+        int hash = IO.Collections.__KeyHash(key);
+        int existing = This.Find(key, hash);
+        If (existing >= 0)
+        {
+            If (replace) This.Values[existing] = value;
+            Return false;
+        }
+        int i = This.Size;
+        If (i == This.Buckets.Length()) This.EnsureCapacity(i + 1);
+        int bucket = hash % This.Buckets.Length();
+        This.Keys[i] = key;
+        This.Values[i] = value;
+        This.Hashes[i] = hash;
+        This.Links[i] = This.Buckets[bucket];
+        This.Buckets[bucket] = i + 1;
+        This.Size = This.Size + 1;
+        Return true;
+    }
+
+    Public Function void Store(K key, V value) { This.Insert(key, value, true); }
+    Public Function bool TryAdd(K key, V value) { Return This.Insert(key, value, false); }
+
+    Public Function V Fetch(K key)
+    {
+        int i = This.Find(key, IO.Collections.__KeyHash(key));
+        If (i < 0) Throw New IO.Error("Key Not Found", "Key not present in Dict");
+        Return This.Values[i];
+    }
+
+    Public Function V TryFetch(K key, V fallback)
+    {
+        int i = This.Find(key, IO.Collections.__KeyHash(key));
+        If (i < 0) Return fallback;
+        Return This.Values[i];
+    }
+
+    Public Function K ItemAt(int index)
+    {
+        If (index < 0 || index >= This.Size)
+            Throw New IO.Error("Index Out Of Range", "Dict index out of range");
+        Return This.Keys[index];
+    }
+
+    Private Function void Relink(int index, int replacement)
+    {
+        int bucket = This.Hashes[index] % This.Buckets.Length();
+        int head = This.Buckets[bucket] - 1;
+        If (head == index) This.Buckets[bucket] = replacement;
+        Else
+        {
+            While (This.Links[head] != index + 1) head = This.Links[head] - 1;
+            This.Links[head] = replacement;
+        }
+    }
+
+    Public Function bool Remove(K key)
+    {
+        int i = This.Find(key, IO.Collections.__KeyHash(key));
+        If (i < 0) Return false;
+        This.Relink(i, This.Links[i]);
+        int last = This.Size - 1;
+        If (i != last)
+        {
+            This.Relink(last, i + 1);
+            This.Keys[i] = This.Keys[last];
+            This.Values[i] = This.Values[last];
+            This.Hashes[i] = This.Hashes[last];
+            This.Links[i] = This.Links[last];
+        }
+        This.Keys[last] = default;
+        This.Values[last] = default;
+        This.Size = last;
+        Return true;
+    }
+
+    Public Function void Clear()
+    {
+        For (int i = 0; i < This.Size; i++)
+        {
+            This.Buckets[This.Hashes[i] % This.Buckets.Length()] = 0;
+            This.Keys[i] = default;
+            This.Values[i] = default;
+        }
+        This.Size = 0;
+    }
+}
+
+Class Set<T>
+{
+    Private Dict<T,bool> Entries;
+
+    Public Constructor(int capacity = 0) { This.Entries = New Dict<T,bool>(capacity); }
+    Public Function bool Add(T item) { Return This.Entries.TryAdd(item, true); }
+    Public Function int Count() { Return This.Entries.Count(); }
+    Public Function int Length() { Return This.Entries.Count(); }
+    Public Function int Capacity() { Return This.Entries.Capacity(); }
+    Public Function void EnsureCapacity(int capacity) { This.Entries.EnsureCapacity(capacity); }
+    Public Function T ItemAt(int index) { Return This.Entries.ItemAt(index); }
+    Public Function bool IsEmpty() { Return This.Entries.IsEmpty(); }
+    Public Function bool Contains(T item) { Return This.Entries.Contains(item); }
+    Public Function bool Remove(T item) { Return This.Entries.Remove(item); }
+    Public Function void Clear() { This.Entries.Clear(); }
+}
+
+Class Optional<T>
+{
+    Private bool Present;
+    Private T Item;
+
+    Public Static Function Optional<T> Some(T value)
+    {
+        Optional<T> result = New Optional<T>();
+        result.Present = true;
+        result.Item = value;
+        Return result;
+    }
+
+    Public Static Function Optional<T> None() { Return New Optional<T>(); }
+    Public Function bool HasValue() { Return This.Present; }
+    Public Function T OrElse(T fallback) { Return This.Present ? This.Item : fallback; }
+    Public Function T Unwrap()
+    {
+        If (!This.Present) Throw New IO.Error("Empty Optional", "No value is present");
+        Return This.Item;
+    }
+}
+
+Class Result<T,E>
+{
+    Private bool Success;
+    Private T Item;
+    Private E Failure;
+
+    Public Static Function Result<T,E> Ok(T value)
+    {
+        Result<T,E> result = New Result<T,E>();
+        result.Success = true;
+        result.Item = value;
+        Return result;
+    }
+
+    Public Static Function Result<T,E> Err(E error)
+    {
+        Result<T,E> result = New Result<T,E>();
+        result.Failure = error;
+        Return result;
+    }
+
+    Public Function bool IsOk() { Return This.Success; }
+    Public Function bool IsErr() { Return !This.Success; }
+    Public Function T OrElse(T fallback) { Return This.Success ? This.Item : fallback; }
+    Public Function T Unwrap()
+    {
+        If (!This.Success) Throw New IO.Error("Failed Result", "Result contains an error");
+        Return This.Item;
+    }
+    Public Function E UnwrapErr()
+    {
+        If (This.Success) Throw New IO.Error("Successful Result", "Result contains a value");
+        Return This.Failure;
+    }
+}

@@ -37,7 +37,7 @@ u64 big = 18446744073709551615;
 byte b = 0xFF;
 ```
 
-> **注意**：`byte` 值溢出（> 255）会在编译期产生警告或错误。
+整数常量必须落在目标类型的范围内。缩小位宽或改变符号后可能丢值时，需要显式转换。例如，`int n = 300; byte b = [byte](n);` 会保留低八位，得到 44。浮点数转整数时先检查范围，再向零截断。非有限值和超出 `[最小值, 最大值 + 1)` 的值会在托管环境中抛出 `IO.Error`。
 
 ### 浮点类型
 
@@ -89,7 +89,8 @@ string greeting = "Hello, " + name + "!";
 ```kinal
 string raw = [r]"无转义\n原始字符串";
 string fmt = [f]"值是 {name}";     // 格式化字符串
-char[] chars = [c]"abc";           // 转为字符数组
+Var chars = [c]"abc";              // char[3]，可写的 UTF-8 字节
+Var copy = "abc".ToChars();        // char[]，独立存储
 ```
 
 ### any 类型
@@ -118,6 +119,8 @@ If (x.IsInt())
 
 ## 数组
 
+`int[2]` 和 `int[]` 都可以在[可变参数调用](functions.md)中用 `Expand` 展开。直接传入的数组算一个实参。`Expand` 复制一层元素，放入被调函数收到的新数组。声明接收这些元素的可变形参时必须省略数组长度。
+
 ### 定长数组
 
 ```kinal
@@ -133,6 +136,20 @@ int[5] b = { 1, 2 };    // 其余元素默认为零
 int[] nums = { 1, 2, 3 };
 int[] empty = {};
 ```
+
+在 Hosted 程序中，`New T[count]` 返回 `T[]`。整数表达式 `count` 只求值一次，允许为零。即使传入常量，结果类型也不带静态长度。泛型函数可以直接用类型参数作为 `T`。
+
+```kinal
+int count = 4;
+int[] buffer = New int[count * 2];
+string?[] names = New string?[count];
+int[3][] rows = New int[3][count];
+rows[0][1] = 42;
+```
+
+最后一对方括号给出运行时长度。上例分配四行，每行独立存储三个整数。此前各维遵循数组类型的常量长度规则。要立即读取新数组的元素，可写 `(New int[count])[0]`，此时长度必须大于零。
+
+元素按类型默认初始化。引用槽初始为 `null`，开启 `--strict-null` 后须写可空元素类型，例如 `New string?[count]`。负长度或超过[后端存储上限](../advanced/backend-support.md)会抛出标题为 `Invalid Array Length` 的 `IO.Error`。数组长度在分配后保持不变。频繁追加时可用 [`List<T>`](../stdlib/collections.md)。
 
 ### 数组操作
 
@@ -257,10 +274,10 @@ Point p = New Point(3, 4);
 p.X = 10;
 ```
 
-类变量可赋值为 `null`：
+可空类引用允许赋值为 `null`，详见[可空引用](variables.md)。
 
 ```kinal
-Point q = null;
+Point? q = null;
 If (q != null)
 {
     ...
@@ -380,7 +397,7 @@ int parsed = [int]("42");
 bool b = [bool]("1");       // true
 ```
 
-使用 `[类型](值)` 进行转换。两种 KNC 编译器都可以解包标量，例如 `[int](items.Fetch(0))`。若调用者只接受特定类型的值，可先用 `Is` 检查。
+`int n = items.Fetch(0);` 会自动解包 `any`。运行时检查标量类型标签和小整数的取值范围。类型不符、缺失键或整数越界会抛出 `IO.Error`。可先用 `Is` 判断类型。`[int](value)` 仍表示显式转换。验证外部文本请用 `IO.Convert.TryParseInt`。
 
 ## 内置类型对象
 
@@ -429,6 +446,6 @@ n.IsNull();     // false
 
 ## 表示、别名与后端边界
 
-int 为 64 位语言整数，但 By C 边界映射到 32 位 C int。f16／f128 的 Native 目标支持与 VM 精度不是同一保证。数组赋值会复制描述符并共享底层元素；Add 创建新的外层存储。固定长度初始化器可以补零，但后续赋值、参数及返回值的长度检查不等于“总会补零”。这些边界的完整示例见[内存与生命周期](../advanced/memory-management.md)。
+int 为 64 位语言整数，但 By C 边界映射到 32 位 C int。f16／f128 的 Native 目标支持与 VM 精度不是同一保证。数组赋值共享底层元素。固定长度目标会补齐较短的字面量。已有数组必须满足目标长度，不能靠赋值扩容。见[内存与生命周期](../advanced/memory-management.md)。
 
 any 采用动态表示，其类型检查不是完整源码反射；TypeOf() 和 TypeName() 的意义不同。全部转换和值辅助接口见 [IO.Type](../stdlib/types.md)。list／dict／set 的创建、键和值约束见[集合](../stdlib/collections.md)。两种 KNC 编译器都支持这些集合。

@@ -1,0 +1,8 @@
+Unit Tests.TypeConstraint;
+Interface IValue { Function int Read(); }
+Class Holder<T> Where T : IValue { Public T Item; }
+Static Function int Main()
+{
+    Holder<int> box = New Holder<int>();
+    Return 0;
+}

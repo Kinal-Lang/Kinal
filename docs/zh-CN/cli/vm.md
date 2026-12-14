@@ -6,7 +6,22 @@
 
 编译器生成 KNC2 格式版本 4。四字节 magic、两个小端 u16（格式版本、标志）之后是编译器版本字符串（u32 字节长度加 UTF-8 内容）。后续内容沿用版本 3 的布局。新版 KinalVM 也能读取版本 2、3。版本 2 的整数常量为有符号 32 位，版本 3、4 为有符号 64 位。
 
+常量字符数组可以生成 `LoadChars`（操作码 141）。自举编译器还可以为多段字符串拼接和插值生成 `ConcatRange`（142）。使用这些指令的程序需要配套的新版 VM，字节码格式版本仍为 4。新版 VM 可运行旧字节码。独立应用需要重新打包才能更新内置解释器。
+
 生成 KNC 的编译器版本与当前运行器预期的编译器版本不同时，程序仍可运行。成功时保持静默。读出生成方版本后，加载或执行期间的错误会附带双方的版本号。客体正常返回非零整数也属于成功执行。版本 2、3 没有生成方版本记录。只支持旧格式的运行器需要升级才能读取版本 4。
+
+## 把通用版解释器作为 KNC 运行
+
+在 Kinal 仓库根目录，用配套的自举编译器构建两层解释器。内层解释器读取 KNC 文件，把后续参数交给程序，并返回程序的退出码。
+
+```sh
+kinal build --project apps/kinalvm/kinal.knproj --profile release -o out/kinalvm/host
+kinal vm build --project apps/kinalvm/kinal.knproj --profile vm -o out/kinalvm/kinalvm.knc
+kinal vm build tests/common/hello.kn --no-module-discovery -o out/kinalvm/hello.knc
+./out/kinalvm/host out/kinalvm/kinalvm.knc out/kinalvm/hello.knc
+```
+
+Windows 下将原生输出名和运行命令写成 `host.exe`。这个配置包含通用内置函数表，使用宿主的 294–297 号内置函数分配基本类型数组、读取二进制文件，以及按位转换浮点数。在内层程序路径前传入 `--disasm` 可以查看其反汇编。
 
 ## 在 Native 宿主中编译并执行源码
 
@@ -35,7 +50,7 @@ Static Function int Main()
 
 ## 数组存储
 
-KinalVM 为整数、字符、浮点和布尔数组分配连续的清零缓冲区，布尔值每项占一个字节。字符串和对象数组在首次写入时按页分配，每页 64 个元素。未写入的字符串元素读作 `""`，对象元素读作 `null`。
+KinalVM 为整数、字符、浮点和布尔数组分配连续的清零缓冲区，布尔值每项占一个字节。字符串和对象数组在首次写入时按页分配，每页 64 个元素。未写入的字符串和对象元素均读作 `null`。需要空字符串时显式写入 `""`。
 
 把数组赋给另一个变量后，两者共享元素存储。`array.Add(value)` 返回独立数组，之后可以分别替换元素。两个数组中指向同一对象的引用仍然指向该对象。已有 `.knc` 换用新版运行器即可生效，独立 VM 可执行文件需要重新打包。
 

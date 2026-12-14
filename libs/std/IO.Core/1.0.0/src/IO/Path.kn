@@ -36,7 +36,7 @@ Trusted Function string __PathSlice(string value, int start, int length)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(211)]
-Trusted Function string Combine(string left, string right)
+Trusted Function string Combine(string? left, string? right)
 {
     If (left == null || IO.Text.IsEmpty(left))
     {
@@ -56,7 +56,7 @@ Trusted Function string Combine(string left, string right)
     Return left + [string](__PathTargetSeparator()) + right;
 }
 
-Trusted Function string Join(string left, string right)
+Trusted Function string Join(string? left, string? right)
 {
     Return Combine(left, right);
 }
@@ -72,7 +72,7 @@ Trusted Function string Join4(string first, string second, string third, string 
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(212)]
-Trusted Function string FileName(string path)
+Trusted Function string FileName(string? path)
 {
     If (path == null)
     {
@@ -94,7 +94,7 @@ Trusted Function string FileName(string path)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(213)]
-Trusted Function string Extension(string path)
+Trusted Function string Extension(string? path)
 {
     If (path == null)
     {
@@ -110,7 +110,7 @@ Trusted Function string Extension(string path)
         {
             dot = -1;
         }
-        ElseIf (characters[index] == '.')
+        ElseIf (characters[index] == '.' && index > 0 && !__PathIsSeparator(characters[index - 1]))
         {
             dot = index;
         }
@@ -124,7 +124,7 @@ Trusted Function string Extension(string path)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(214)]
-Trusted Function string Directory(string path)
+Trusted Function string Directory(string? path)
 {
     If (path == null)
     {
@@ -142,16 +142,20 @@ Trusted Function string Directory(string path)
         }
         index = index + 1;
     }
+    If (cut == 0) Return __PathSlice(path, 0, 1);
+    If (IO.Target.OS == IO.Target.OS.Windows && cut == 2 &&
+        __PathIsAsciiLetter(characters[0]) && characters[1] == ':')
+        Return __PathSlice(path, 0, 3);
     Return cut < 0 ? "" : __PathSlice(path, 0, cut);
 }
 
-Trusted Function string Parent(string path)
+Trusted Function string Parent(string? path)
 {
     Return Directory(path);
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(171)]
-Trusted Function string Normalize(string path)
+Trusted Function string Normalize(string? path)
 {
     int length = IO.Text.Length(path);
     If (length == 0) Return "";
@@ -250,7 +254,7 @@ Trusted Function string ChangeExtension(string path, string extension)
         {
             dot = -1;
         }
-        ElseIf (characters[index] == '.')
+        ElseIf (characters[index] == '.' && index > 0 && !__PathIsSeparator(characters[index - 1]))
         {
             dot = index;
         }

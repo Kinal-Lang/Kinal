@@ -939,6 +939,8 @@ int kn_codegen(const char *out_path, MetaList *metas, FuncList *funcs, ImportLis
     prune_unused_runtime_symbols(g.mod);
 
     char *verify_err = 0;
+    if (opts && (opts->fast_math || (opts->cpu && opts->cpu[0])))
+        kn_apply_ir_options(g.mod, opts->cpu, opts->fast_math);
     if (LLVMVerifyModule(g.mod, LLVMReturnStatusAction, &verify_err))
     {
         kn_write_str("LLVMVerifyModule failed\n");

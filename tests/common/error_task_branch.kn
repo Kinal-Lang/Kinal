@@ -1,0 +1,12 @@
+Unit Tests.TaskBranch;
+Get IO.Async;
+
+Async Function int Number() { Return 42; }
+Async Function string Text() { Return "x"; }
+
+Static Async Function int Main()
+{
+    bool useNumber = true;
+    int value = Await (useNumber ? Number() : Text());
+    Return value;
+}

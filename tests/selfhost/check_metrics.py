@@ -63,6 +63,7 @@ def check_metrics(compiler: Path, root: Path, out: Path) -> dict:
     block = next(f for f in functions if f['kind'] == 'block')
     assert block['cyclomatic'] == 2 and block['counts']['jumps'] == 1 and block['counts']['records'] == 1
     assert function('JumpFlow')['counts']['unsafe_blocks'] == 1
+    assert function('JumpFlow')['bound_source_calls'] == function('JumpFlow')['counts']['calls'] == 1
     assert function('Loops')['counts']['locals'] == 4
     assert {function('A')['id'], function('B')['id']} in [set(c) for c in report['recursive_components']]
     assert function('Main')['dynamic_calls'] == 1

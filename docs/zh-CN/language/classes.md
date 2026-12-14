@@ -97,6 +97,18 @@ Class Account
 
 ## 构造函数
 
+构造函数和方法沿用函数的[可变参数规则](functions.md)。给定下面的类和 `int[] ids = {2, 3};`，`New ItemCount(1, Expand ids)` 会把 `N` 设为三，`New ItemCount()` 则设为零。
+
+```kinal
+Class ItemCount
+{
+    Public int N;
+
+    [Variadic]
+    Public Constructor(int[] values) { N = values.Length(); }
+}
+```
+
 ### 旧式命名构造语法
 
 旧式 Function ClassName(...) 写法仍可用，但会产生 W-SYN-00002。新代码优先使用下一节的 Constructor 关键字：
@@ -186,7 +198,7 @@ Class Vector
 
 ## 隐式 This
 
-当字段/方法名不与局部变量冲突时，可以省略 `This.`：
+局部变量和形参优先于隐式成员。字段或方法没有歧义时可省略 `This.`。可见的全局名称与可访问的成员（含继承成员）重名时，用 `This.Count` 或 `UnitName.Count` 明确选择。
 
 ```kinal
 Class Node
@@ -360,10 +372,10 @@ Class Container
 
 ## null 与引用安全
 
-类实例变量可以为 `null`，访问前应检查：
+允许为空的引用写作 `MyClass?`。启用[严格空值检查](variables.md)后，构造函数正常退出时所有非空字段都必须已初始化。
 
 ```kinal
-MyClass obj = null;
+MyClass? obj = null;
 
 If (obj != null)
 {

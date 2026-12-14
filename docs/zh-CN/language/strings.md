@@ -22,7 +22,7 @@ string path = "C:\\Users\\test";  // 使用转义序列
 | `\\` | 反斜杠 |
 | `\"` | 双引号 |
 | `\'` | 单引号 |
-| `\0` | 空字符 |
+| `\0` | 仅可用于字符字面量。二进制数据请使用 `byte[]` |
 
 ## 字符串前缀
 
@@ -67,33 +67,41 @@ Console.PrintLine([f]"{{{value}}}");  // {42}
 
 ### `[c]`/`[chars]` — 字符数组
 
-将字符串字面量转换为 `char[]` 数组：
+内容在编译期已知时，字面量的类型是可写的 `char[N]`。N 按转义和插值处理后的 UTF‑8 字节数计算，不计结尾的 NUL。空字面量的类型是 `char[0]`。声明的长度更大时，剩余元素补零。长度不足时编译器报错。
 
 ```kinal
-char[] chars = [c]"abc";
-Console.PrintLine(chars.Length());  // 3
-Console.PrintLine(chars[0]);        // a
-Console.PrintLine(chars[2]);        // c
+Var bytes = [c]"abc";                // char[3]
+char[3] snow = [chars]"雪";          // E9 9B AA
+char[5] padded = [c]"abc";           // a b c 0 0
+char[] view = bytes;                 // 与 bytes 共享存储
+view[0] = 'X';
+Var fresh = [c]"abc";                // fresh[0] 仍为 'a'
 ```
 
-等价别名：`[chars]`
+字符串不可变。需要改写字节时，请先取得字符数组。`text.ToChars()` 和 `IO.Type.string.ToChars(text)` 的返回类型始终是 `char[]`，即使输入是字面量。`Const` 限制数组变量重新赋值，数组元素仍然可写。
 
 ### 前缀组合
 
-前缀可以组合使用；它们启用格式化、raw 和字符数组标志，不是按书写顺序调用一串转换函数：
+前缀可以交换顺序。raw 控制反斜杠转义，format 负责插值，字符数组前缀使用处理后的字节。
 
 ```kinal
-int val = 7;
-// 先格式化，再转为字符数组
-Var chars = [f][c]"z={val}";
-// 等价于先 [f]"z={val}" → "z=7"，再 [c]"z=7" → ['z','=','7']
-Console.PrintLine(chars.Length());  // 3
-
-// 先应用 raw，再转为字符数组
-Var rawChars = [chars][raw]"\n";
-// [raw]"\n" → "\n"（两个字符：\和n），再 [chars] → ['\','n']
-Console.PrintLine(rawChars.Length()); // 2
+Var raw = [chars][raw]"\n";          // char[2]，反斜杠和 n
+Var line = [c]"\n";                  // char[1]，换行符
+Const int n = 7;
+Var known = [f][c]"z={n}";           // char[3]
+Function char[] Label(int value)
+{
+    Return [chars][format]"z={value}";  // 运行时文本，char[]
+}
 ```
+
+### 编译期求值
+
+生成 Native 或 VM 代码前，编译器会折叠常量字符串拼接、已知长度、范围内的常量字节读取和字符数组转换。无需开启优化选项。例如 `[c]"a雪".Length()` 得到 `4`，`[c]"abc".Index(1)` 得到 `'b'`。越界的数组读取仍在执行时抛出可捕获的错误。
+
+插值可折叠字符串、字符、布尔值、整数字面量、简单整数运算和已知的 `Const` 值。用运行时函数初始化的 `Const` 仍需执行该调用。动态表达式按源码顺序各执行一次。浮点数格式化保留在运行时。
+
+Native 可以直接读取常量存储中的局部只读数组。发生写入、别名引用、取址或逃逸时，每次求值保留独立的可写存储。KinalVM 为每次求值分配独立数组句柄，首次写入才复制字节。分发 KNC 文件时请查看[字节码兼容性](../cli/vm.md)。
 
 ## 字符串拼接
 
@@ -115,6 +123,10 @@ string msg = "数字是: " + [string](n);
 ```kinal
 string msg = [f]"数字是: {n}";
 ```
+
+自举编译器从左到右求值，每项只执行一次。对于字符串变量，`[f]"{a}{b}"` 与 `a + b` 都只拼接一次。单独使用 `[f]"{a}"` 时，如果 `a` 为 null，结果为空字符串。
+
+对于 `[f]"{name}.{index}"` 或 `name + "." + [string](index)` 这样的多段表达式，Native 和标准 VM 可以将字符串、`int`、`i64` 和 `char` 直接写入同一个结果缓冲区。其他类型转换仍可能分配临时字符串。VM 会根据可用寄存器将过长的表达式分批拼接。这些优化无需开启编译优化选项。跨多轮循环追加文本时，也可以使用 [IO.Text.Builder](../stdlib/text.md)。
 
 ## 字符串方法
 
@@ -195,4 +207,4 @@ bool b2 = [bool]("true");  // true
 - [IO.Text 标准库](../stdlib/text.md)
 - [类型系统](types.md)
 
-当前 Native／运行时接口中的字符串是 NUL 结尾字节序列。长度、切片、索引按字节处理，不是 Unicode 码点或字素簇；内嵌 NUL 可能使文本 API 提前结束。ASCII 大小写转换不代表 Unicode case folding。原始字符串关闭转义解码，不会消除平台编码约束。借用 C 字符串指针和分配生命周期参见[FFI](ffi.md)、[内存与生命周期](../advanced/memory-management.md)。
+当前 Native／运行时接口中的字符串是 NUL 结尾字节序列。长度、切片、索引按字节处理，不是 Unicode 码点或字素簇；普通字符串字面量中禁止使用 `\0`，写成 `"\\0"` 或 `[r]"\0"` 可保留反斜杠和数字零。ASCII 大小写转换不代表 Unicode case folding。原始字符串关闭转义解码，不会消除平台编码约束。借用 C 字符串指针和分配生命周期参见[FFI](ffi.md)、[内存与生命周期](../advanced/memory-management.md)。

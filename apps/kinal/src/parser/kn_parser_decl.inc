@@ -999,6 +999,8 @@ static Field parse_field(Parser *p, Access access, int is_static)
     f.src = p->src;
     f.line = t->line;
     f.col = t->col;
+    f.name_line = name_tok->line;
+    f.name_col = name_tok->col;
     return f;
 }
 
@@ -1366,6 +1368,29 @@ static Func parse_func(Parser *p)
         parse_type_param_list(p, &type_params, &type_param_count, &type_param_cap);
     expect(p, TOK_LPAREN, "Expected '('", "Missing '(' after function name");
     ParamList params = parse_param_list(p, 1, "Missing ')' after parameters");
+    Type *constraints = 0;
+    if (cur(p)->type == TOK_ID && cur(p)->length == 5 && !kn_strncmp(cur(p)->start,"Where",5))
+    {
+        ++p->pos;
+        if (type_param_count)
+        {
+            constraints = (Type *)kn_malloc(sizeof(Type) * (size_t)type_param_count);
+            for (int j=0; j<type_param_count; ++j) constraints[j] = type_make(TY_UNKNOWN);
+        }
+        do
+        {
+            Token *id = cur(p);
+            expect(p,TOK_ID,"Expected Identifier","Expected a type parameter");
+            expect(p,TOK_COLON,"Expected ':'","Missing type constraint");
+            Type bound = parse_type(p);
+            int j=0;
+            while (j<type_param_count && kn_strcmp(type_params[j],tok_text(id))) ++j;
+            if (j==type_param_count || constraints[j].kind != TY_UNKNOWN)
+                kn_diag_report(p->src,KN_STAGE_PARSER,id->line,id->col,1,"Generic constraint",
+                               "Unknown or repeated type parameter",0);
+            else constraints[j]=bound;
+        } while (match(p,TOK_COMMA));
+    }
     Stmt *body = 0;
     if (is_extern)
     {
@@ -1419,6 +1444,7 @@ static Func parse_func(Parser *p)
     f.ret_type = ret;
     f.params = params;
     f.type_params = type_params;
+    f.type_constraints = constraints;
     f.type_param_count = type_param_count;
     f.type_param_cap = type_param_cap;
     f.body = body;

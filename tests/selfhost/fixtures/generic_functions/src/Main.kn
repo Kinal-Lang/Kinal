@@ -9,6 +9,7 @@ Trusted Static Function int Main()
     int number = Tests.Selfhost.GenericLibrary.Forward< int>(42);
     string text = Tests.Selfhost.GenericLibrary.Forward< string>("nest");
     int first = Tests.Selfhost.GenericLibrary.First< int, string>(3, "ignored");
+    If (Tests.Selfhost.GenericLibrary.Forward(number) != 42) Return 2;
     IO.Console.PrintLine(number);
     IO.Console.PrintLine(text);
     IO.Console.PrintLine(first);

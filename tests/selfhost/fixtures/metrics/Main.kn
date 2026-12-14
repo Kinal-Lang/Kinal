@@ -63,7 +63,7 @@ Static Function int Loops()
 Static Function int JumpFlow()
 {
     int result = 0;
-    Unsafe Block Flow </ Jump End; Record End result = 1; />
+    Unsafe Block Flow </ Jump End; Record End result = Straight(); />
     Return result;
 }
 

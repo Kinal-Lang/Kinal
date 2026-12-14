@@ -67,9 +67,18 @@ static void print_help(void)
         "  --show-link-search  Print expanded library search directories\n"
         "\n"
         "Frontend:\n"
+        "  --strict-null          Check nullable references and initialization\n"
         "  --no-module-discovery  Disable source/module auto-discovery\n"
         "  --keep-temps     Keep intermediate outputs generated for linking\n"
         "  --lto[=off|full|thin]  Enable link-time optimization (default: off)\n"
+        "  -O0 -O1 -O2 -O3 -Os -Oz  Set native speed or size optimization\n"
+        "  --cpu=<name>           Select generic, native or a target CPU\n"
+        "  --pgo-generate         Instrument a hosted program for profiling\n"
+        "  --pgo-use=<file>       Use merged LLVM profile data\n"
+        "  --fast-math            Relax floating-point semantics\n"
+        "  --strip                Strip symbols from the linked binary\n"
+        "  --opt-report           Write LLVM remarks to <output>.opt.yaml\n"
+        "  --no-pgo --no-fast-math --no-strip --no-opt-report  Override profile flags\n"
         "\n"
         "Diagnostics:\n"
         "  -h, --help       Show this help\n"
@@ -86,6 +95,7 @@ static void print_help(void)
         "\n"
         "Run quick reference:\n"
         "  kinal run [options] <file.kn> [-- program-args...]\n"
+        "  --strict-null          Check nullable references and initialization\n"
         "  --no-module-discovery  Disable source/module auto-discovery\n"
         "  --project <file|dir>  Run from kinal.knproj or a legacy project manifest\n"
         "  --profile <name>  Select a profile from kinal.knproj\n"
@@ -162,9 +172,18 @@ static void print_build_help(void)
         "  --show-link-search  Print expanded library search directories\n"
         "\n"
         "Frontend:\n"
+        "  --strict-null          Check nullable references and initialization\n"
         "  --no-module-discovery  Disable source/module auto-discovery\n"
         "  --keep-temps     Keep intermediate outputs generated for linking\n"
         "  --lto[=off|full|thin]  Enable link-time optimization (default: off)\n"
+        "  -O0 -O1 -O2 -O3 -Os -Oz  Set native speed or size optimization\n"
+        "  --cpu=<name>           Select generic, native or a target CPU\n"
+        "  --pgo-generate         Instrument a hosted program for profiling\n"
+        "  --pgo-use=<file>       Use merged LLVM profile data\n"
+        "  --fast-math            Relax floating-point semantics\n"
+        "  --strip                Strip symbols from the linked binary\n"
+        "  --opt-report           Write LLVM remarks to <output>.opt.yaml\n"
+        "  --no-pgo --no-fast-math --no-strip --no-opt-report  Override profile flags\n"
         "\n"
         "Diagnostics:\n"
         "  --color <auto|always|never>  Diagnostic color mode\n"
@@ -189,6 +208,16 @@ static void print_run_help(void)
         "The temporary executable is removed after the program exits.\n"
         "\n"
         "Options:\n"
+        "  --lto[=off|full|thin]  Enable link-time optimization (default: off)\n"
+        "  -O0 -O1 -O2 -O3 -Os -Oz  Set native speed or size optimization\n"
+        "  --cpu=<name>           Select generic, native or a target CPU\n"
+        "  --pgo-generate         Instrument a hosted program for profiling\n"
+        "  --pgo-use=<file>       Use merged LLVM profile data\n"
+        "  --fast-math            Relax floating-point semantics\n"
+        "  --strip                Strip symbols from the linked binary\n"
+        "  --opt-report           Write LLVM remarks to <output>.opt.yaml\n"
+        "  --no-pgo --no-fast-math --no-strip --no-opt-report  Override profile flags\n"
+        "  --strict-null          Check nullable references and initialization\n"
         "  --no-module-discovery  Disable source/module auto-discovery\n"
         "  --project <file|dir>  Run from kinal.knproj or a legacy project manifest\n"
         "  --profile <name>  Select a profile from kinal.knproj\n"
@@ -310,27 +339,6 @@ static int parse_emit_mode(const char *text, int *out)
         str_eq_ci(text, "knc-exe") || str_eq_ci(text, "knc-bundle"))
     {
         *out = KN_EMIT_KNC_EXE;
-        return 1;
-    }
-    return 0;
-}
-
-static int parse_lto_mode(const char *text, int *out)
-{
-    if (!out) return 0;
-    if (!text || !text[0] || str_eq_ci(text, "full") || str_eq_ci(text, "on"))
-    {
-        *out = KN_LTO_FULL;
-        return 1;
-    }
-    if (str_eq_ci(text, "off") || str_eq_ci(text, "none"))
-    {
-        *out = KN_LTO_OFF;
-        return 1;
-    }
-    if (str_eq_ci(text, "thin"))
-    {
-        *out = KN_LTO_THIN;
         return 1;
     }
     return 0;
@@ -671,7 +679,6 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
     int linker_kind = KN_LINKER_LLD;
     const char *linker_path = 0;
     int linker_explicit = 0;
-    int lto_mode = KN_LTO_OFF;
     int color_mode = KN_COLOR_AUTO;
     int warn_as_error = 0;
     int warn_level = 1;
@@ -704,6 +711,8 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
     package_pins.count = 0;
     StrList local_project_sources = {0};
     int project_source_mode = KN_PROJ_SOURCE_MODE_UNSET;
+    KnOptimization optimization = {0};
+    int strict_null = 0;
     int auto_link_explicit = 0;
     int entry_explicit = 0;
     int linker_path_explicit = 0;
@@ -715,6 +724,10 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
     {
         const char *arg = argv[i];
         if (kn_strcmp(arg, "-h") == 0 || kn_strcmp(arg, "--help") == 0) { print_build_help(); return 0; }
+        int parsed_opt = parse_native_option(&optimization, argc, argv, &i);
+        if (parsed_opt < 0) { kn_write_str("invalid optimization option: "); kn_write_str(arg); kn_write_str("\n"); return 1; }
+        if (parsed_opt) continue;
+        if (kn_strcmp(arg, "--strict-null") == 0) { strict_null = 1; continue; }
         if (kn_strcmp(arg, "--no-module-discovery") == 0) { auto_link = 0; auto_link_explicit = 1; continue; }
         if (kn_strcmp(arg, "--trace") == 0) { trace = 1; continue; }
         if (kn_strcmp(arg, "--time") == 0) { profile = 1; continue; }
@@ -757,13 +770,6 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
         if (kn_strcmp(arg, "--profile") == 0 && i + 1 < argc) { project_profile = argv[++i]; continue; }
         if (kn_strcmp(arg, "--pkg-root") == 0 && i + 1 < argc) { append_root_list(&pkg_roots, argv[++i]); continue; }
         if (kn_strcmp(arg, "--stdpkg-root") == 0 && i + 1 < argc) { append_root_list(&stdpkg_roots, argv[++i]); continue; }
-        if (kn_strcmp(arg, "--lto") == 0) { lto_mode = KN_LTO_FULL; continue; }
-        if (kn_strncmp(arg, "--lto=", 6) == 0) {
-            if (!parse_lto_mode(arg + 6, &lto_mode)) {
-                kn_write_str("unknown lto mode: "); kn_write_str(arg + 6); kn_write_str("\n"); return 1;
-            }
-            continue;
-        }
         if ((kn_strcmp(arg, "-o") == 0 || kn_strcmp(arg, "--output") == 0) && i + 1 < argc) { out = argv[++i]; continue; }
         if ((kn_strcmp(arg, "-L") == 0 || kn_strcmp(arg, "--lib-dir") == 0) && i + 1 < argc) {
             if (!link_item_add(raw_link_items, &raw_link_item_count, KN_BUILD_RAW_LINK_CAP, KN_CLI_LINK_LIB_DIR, argv[++i])) { kn_write_str("too many link items\n"); return 1; }
@@ -866,6 +872,7 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (!merge_native_options(&optimization, project_cfg, project)) { knproj_free_config(project_cfg); return 1; }
             hide_console = project->hide_console;
             append_project_package_roots(&pkg_roots, project_cfg, project, 0);
             append_project_package_roots(&stdpkg_roots, project_cfg, project, 1);
@@ -883,6 +890,7 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
             if (!env_explicit && project->has_env) { env_kind = project->env_kind; env_explicit = 1; }
             if (!runtime_explicit && project->has_runtime) { runtime_mode = project->runtime_mode; runtime_explicit = 1; }
             if (!panic_explicit && project->has_panic) { panic_mode = project->panic_mode; panic_explicit = 1; }
+            if (project->strict_null) strict_null = 1;
             if (!entry_explicit && project->entry_symbol[0]) entry_symbol = dup_str(project->entry_symbol);
             if (!linker_explicit && project->has_linker_kind) { linker_kind = project->linker_kind; linker_explicit = 1; }
             if (!linker_path_explicit && project->linker_path[0]) linker_path = dup_str(project->linker_path);
@@ -1007,6 +1015,9 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
     KnCompileConfig cfg;
     kn_memset(&cfg, 0, sizeof(cfg));
     cfg.out_path = out;
+    cfg.lto_mode = optimization.lto;
+    cfg.optimization = optimization;
+    cfg.strict_null = strict_null;
     cfg.auto_link = auto_link;
     cfg.project_source_mode = project_source_mode;
     cfg.trace = trace;
@@ -1026,7 +1037,6 @@ static int kn_build_main_with_storage(int argc, char **argv, KnBuildCliStorage *
     cfg.linker_path = linker_path;
     cfg.artifact_kind = artifact_kind;
     cfg.emit_mode = emit_mode;
-    cfg.lto_mode = lto_mode;
     cfg.keep_temps = keep_temps;
     cfg.env_kind = env_kind;
     cfg.runtime_mode = runtime_mode;
@@ -1089,6 +1099,8 @@ static int kn_run_main_with_storage(int argc, char **argv, KnRunCliStorage *stor
     package_pins.count = 0;
     StrList local_project_sources = {0};
     int project_source_mode = KN_PROJ_SOURCE_MODE_UNSET;
+    KnOptimization optimization = {0};
+    int strict_null = 0;
     int auto_link_explicit = 0;
     KnLinkItem *raw_link_items = storage->raw_link_items;
     int raw_link_item_count = 0;
@@ -1100,6 +1112,10 @@ static int kn_run_main_with_storage(int argc, char **argv, KnRunCliStorage *stor
     {
         const char *arg = argv[i];
         if (kn_strcmp(arg, "-h") == 0 || kn_strcmp(arg, "--help") == 0) { print_run_help(); return 0; }
+        int parsed_opt = parse_native_option(&optimization, argc, argv, &i);
+        if (parsed_opt < 0) { kn_write_str("invalid optimization option: "); kn_write_str(arg); kn_write_str("\n"); return 1; }
+        if (parsed_opt) continue;
+        if (kn_strcmp(arg, "--strict-null") == 0) { strict_null = 1; continue; }
         if (kn_strcmp(arg, "--no-module-discovery") == 0) { auto_link = 0; auto_link_explicit = 1; continue; }
         if (kn_strcmp(arg, "--keep-temps") == 0) { keep_temps = 1; continue; }
         if (kn_strcmp(arg, "--project") == 0 && i + 1 < argc) { project_manifest = argv[++i]; continue; }
@@ -1195,7 +1211,9 @@ static int kn_run_main_with_storage(int argc, char **argv, KnRunCliStorage *stor
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (!merge_native_options(&optimization, project_cfg, project)) { knproj_free_config(project_cfg); return 1; }
             hide_console = project->hide_console;
+            if (project->strict_null) strict_null = 1;
             if (project->entry_symbol[0]) entry_symbol = dup_str(project->entry_symbol);
             append_project_package_roots(&pkg_roots, project_cfg, project, 0);
             append_project_package_roots(&stdpkg_roots, project_cfg, project, 1);
@@ -1311,6 +1329,9 @@ static int kn_run_main_with_storage(int argc, char **argv, KnRunCliStorage *stor
     kn_memset(&cfg, 0, sizeof(cfg));
     cfg.hide_console = hide_console;
     cfg.out_path = temp_exe;
+    cfg.lto_mode = optimization.lto;
+    cfg.optimization = optimization;
+    cfg.strict_null = strict_null;
     cfg.auto_link = auto_link;
     cfg.project_source_mode = project_source_mode;
     cfg.emit_mode = KN_EMIT_LINK;
@@ -1395,6 +1416,7 @@ static int kn_vm_build_main(int argc, char **argv)
     int color_mode = KN_COLOR_AUTO;
     const char *lang = "en";
     const char *locale_file = 0;
+    int strict_null = 0;
     int auto_link_explicit = 0;
     int superloop_explicit = 0;
     StrList pkg_roots = {0};
@@ -1415,7 +1437,8 @@ static int kn_vm_build_main(int argc, char **argv)
                 "  --superloop          Enable superloop fusion\n"
                 "  --no-superloop       Disable superloop fusion\n"
                 "  --listing <file>     Write a readable .knasm bytecode listing\n"
-                "  --no-module-discovery  Disable auto-discovery\n"
+                "  --strict-null          Check nullable references and initialization\n"
+        "  --no-module-discovery  Disable auto-discovery\n"
                 "  --pkg-root <dir>  Add a local package root\n"
                 "  --stdpkg-root <dir>  Add an official stdpkg root override\n");
             return 0;
@@ -1426,6 +1449,7 @@ static int kn_vm_build_main(int argc, char **argv)
         if (kn_strcmp(arg, "--profile") == 0 && i + 1 < argc) { project_profile = argv[++i]; continue; }
         if (kn_strcmp(arg, "--no-superloop") == 0) { knc_superloop = 0; superloop_explicit = 1; continue; }
         if (kn_strcmp(arg, "--superloop") == 0) { knc_superloop = 1; superloop_explicit = 1; continue; }
+        if (kn_strcmp(arg, "--strict-null") == 0) { strict_null = 1; continue; }
         if (kn_strcmp(arg, "--no-module-discovery") == 0) { auto_link = 0; auto_link_explicit = 1; continue; }
         if (kn_strcmp(arg, "--pkg-root") == 0 && i + 1 < argc) { append_root_list(&pkg_roots, argv[++i]); continue; }
         if (kn_strcmp(arg, "--stdpkg-root") == 0 && i + 1 < argc) { append_root_list(&stdpkg_roots, argv[++i]); continue; }
@@ -1464,12 +1488,20 @@ static int kn_vm_build_main(int argc, char **argv)
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (native_optimization_active(&project->optimization) || project->optimization.strip ||
+                project->optimization.lto != KN_LTO_OFF)
+            {
+                kn_write_str("Native optimization options require Backend = Native\n");
+                knproj_free_config(project_cfg);
+                return 1;
+            }
             if (project->has_backend && project->backend == KN_PROJ_BACKEND_NATIVE)
             {
                 kn_write_str("'kinal vm build --project' requires a VM profile\n");
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (project->strict_null) strict_null = 1;
             if (project->entry_symbol[0]) entry_symbol = dup_str(project->entry_symbol);
             append_project_package_roots(&pkg_roots, project_cfg, project, 0);
             append_project_package_roots(&stdpkg_roots, project_cfg, project, 1);
@@ -1561,6 +1593,7 @@ static int kn_vm_build_main(int argc, char **argv)
     KnCompileConfig cfg;
     kn_memset(&cfg, 0, sizeof(cfg));
     cfg.out_path = out;
+    cfg.strict_null = strict_null;
     cfg.auto_link = auto_link;
     cfg.project_source_mode = project_source_mode;
     cfg.emit_mode = KN_EMIT_KNC;
@@ -1611,6 +1644,7 @@ static int kn_vm_run_main(int argc, char **argv)
     package_pins.count = 0;
     StrList local_project_sources = {0};
     int project_source_mode = KN_PROJ_SOURCE_MODE_UNSET;
+    int strict_null = 0;
     int auto_link_explicit = 0;
     int superloop_explicit = 0;
 
@@ -1624,7 +1658,8 @@ static int kn_vm_run_main(int argc, char **argv)
                 "  --vm-path <file>  Explicit kinalvm path\n"
                 "  --superloop       Enable superloop when compiling source to .knc\n"
                 "  --no-superloop    Disable superloop when compiling source to .knc\n"
-                "  --no-module-discovery  Disable auto-discovery when compiling source\n"
+                "  --strict-null          Check nullable references and initialization\n"
+        "  --no-module-discovery  Disable auto-discovery when compiling source\n"
                 "  --keep-temps      Keep the temporary .knc file\n"
                 "  --pkg-root <dir>  Add a local package root\n"
                 "  --stdpkg-root <dir>  Add an official stdpkg root override\n");
@@ -1635,6 +1670,7 @@ static int kn_vm_run_main(int argc, char **argv)
         if (kn_strcmp(arg, "--vm-path") == 0 && i + 1 < argc) { vm_path = argv[++i]; continue; }
         if (kn_strcmp(arg, "--no-superloop") == 0) { knc_superloop = 0; superloop_explicit = 1; continue; }
         if (kn_strcmp(arg, "--superloop") == 0) { knc_superloop = 1; superloop_explicit = 1; continue; }
+        if (kn_strcmp(arg, "--strict-null") == 0) { strict_null = 1; continue; }
         if (kn_strcmp(arg, "--no-module-discovery") == 0) { auto_link = 0; auto_link_explicit = 1; continue; }
         if (kn_strcmp(arg, "--keep-temps") == 0) { keep_temps = 1; continue; }
         if (kn_strcmp(arg, "--pkg-root") == 0 && i + 1 < argc) { append_root_list(&pkg_roots, argv[++i]); continue; }
@@ -1681,12 +1717,20 @@ static int kn_vm_run_main(int argc, char **argv)
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (native_optimization_active(&project->optimization) || project->optimization.strip ||
+                project->optimization.lto != KN_LTO_OFF)
+            {
+                kn_write_str("Native optimization options require Backend = Native\n");
+                knproj_free_config(project_cfg);
+                return 1;
+            }
             if (project->has_backend && project->backend == KN_PROJ_BACKEND_NATIVE)
             {
                 kn_write_str("'kinal vm run --project' requires a VM profile\n");
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (project->strict_null) strict_null = 1;
             if (project->entry_symbol[0]) entry_symbol = dup_str(project->entry_symbol);
             append_project_package_roots(&pkg_roots, project_cfg, project, 0);
             append_project_package_roots(&stdpkg_roots, project_cfg, project, 1);
@@ -1774,6 +1818,7 @@ static int kn_vm_run_main(int argc, char **argv)
         KnCompileConfig cfg;
         kn_memset(&cfg, 0, sizeof(cfg));
         cfg.out_path = temp_knc;
+        cfg.strict_null = strict_null;
         cfg.auto_link = auto_link;
         cfg.project_source_mode = project_source_mode;
         cfg.emit_mode = KN_EMIT_KNC;
@@ -1904,6 +1949,7 @@ static int kn_vm_pack_main(int argc, char **argv)
     int knc_superloop = 1;
     int hide_console = 0;
     int keep_temps = 0;
+    int strict_null = 0;
     int auto_link_explicit = 0;
     int superloop_explicit = 0;
     int target_explicit = 0;
@@ -1926,7 +1972,8 @@ static int kn_vm_pack_main(int argc, char **argv)
                 "  --target <triple>    Target platform\n"
                 "  --superloop          Enable superloop fusion\n"
                 "  --no-superloop       Disable superloop fusion\n"
-                "  --no-module-discovery  Disable auto-discovery\n"
+                "  --strict-null          Check nullable references and initialization\n"
+        "  --no-module-discovery  Disable auto-discovery\n"
                 "  --pkg-root <dir>  Add a local package root\n"
                 "  --stdpkg-root <dir>  Add an official stdpkg root override\n");
             return 0;
@@ -1936,6 +1983,7 @@ static int kn_vm_pack_main(int argc, char **argv)
         if (kn_strcmp(arg, "--profile") == 0 && i + 1 < argc) { project_profile = argv[++i]; continue; }
         if (kn_strcmp(arg, "--vm-path") == 0 && i + 1 < argc) { vm_path = argv[++i]; continue; }
         if (kn_strcmp(arg, "--target") == 0 && i + 1 < argc) { target_raw = argv[++i]; target_explicit = 1; continue; }
+        if (kn_strcmp(arg, "--strict-null") == 0) { strict_null = 1; continue; }
         if (kn_strcmp(arg, "--no-module-discovery") == 0) { auto_link = 0; auto_link_explicit = 1; continue; }
         if (kn_strcmp(arg, "--no-superloop") == 0) { knc_superloop = 0; superloop_explicit = 1; continue; }
         if (kn_strcmp(arg, "--superloop") == 0) { knc_superloop = 1; superloop_explicit = 1; continue; }
@@ -1977,6 +2025,13 @@ static int kn_vm_pack_main(int argc, char **argv)
                 knproj_free_config(project_cfg);
                 return 1;
             }
+            if (native_optimization_active(&project->optimization) || project->optimization.strip ||
+                project->optimization.lto != KN_LTO_OFF)
+            {
+                kn_write_str("Native optimization options require Backend = Native\n");
+                knproj_free_config(project_cfg);
+                return 1;
+            }
             if (project->has_backend && project->backend == KN_PROJ_BACKEND_NATIVE)
             {
                 kn_write_str("'kinal vm pack --project' requires a VM profile\n");
@@ -1984,6 +2039,7 @@ static int kn_vm_pack_main(int argc, char **argv)
                 return 1;
             }
             hide_console = project->hide_console;
+            if (project->strict_null) strict_null = 1;
             if (project->entry_symbol[0]) entry_symbol = dup_str(project->entry_symbol);
             append_project_package_roots(&pkg_roots, project_cfg, project, 0);
             append_project_package_roots(&stdpkg_roots, project_cfg, project, 1);
@@ -2082,6 +2138,7 @@ static int kn_vm_pack_main(int argc, char **argv)
         KnCompileConfig knc_cfg;
         kn_memset(&knc_cfg, 0, sizeof(knc_cfg));
         knc_cfg.out_path = bundle_knc_path;
+        knc_cfg.strict_null = strict_null;
         knc_cfg.auto_link = auto_link;
         knc_cfg.project_source_mode = project_source_mode;
         knc_cfg.emit_mode = KN_EMIT_KNC;

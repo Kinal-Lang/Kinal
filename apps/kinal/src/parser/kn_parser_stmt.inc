@@ -222,6 +222,8 @@ static Expr *new_foreach_member_call_expr(Expr *recv, const char *name, int line
     Expr *e = new_expr(EXPR_MEMBER_CALL, line, col);
     e->v.member_call.recv = recv;
     e->v.member_call.name = name;
+    e->v.member_call.builtin_id = KN_BUILTIN_NONE;
+    e->v.member_call.method_index = -1;
     return e;
 }
 
@@ -230,6 +232,7 @@ static Expr *new_foreach_index_expr(Expr *recv, Expr *index, int line, int col)
     Expr *e = new_expr(EXPR_INDEX, line, col);
     e->v.index.recv = recv;
     e->v.index.index = index;
+    e->v.index.foreach_item = 1;
     return e;
 }
 
@@ -311,6 +314,7 @@ static Stmt *parse_foreach(Parser *p)
         new_foreach_var_expr(source_name, t->line, t->col),
         "Length",
         t->line, t->col);
+    length_call->foreach_length = 1;
     cond = new_foreach_binary_expr(
         TOK_LT,
         new_foreach_var_expr(index_name, t->line, t->col),
@@ -377,7 +381,10 @@ static bool looks_like_type_decl(Parser *p)
     if (!p) return false;
     if (cur(p)->type == TOK_VAR || cur(p)->type == TOK_CONST)
         return true;
-    if (cur(p)->type == TOK_LT)
+    if (cur(p)->type == TOK_LT ||
+        (cur(p)->type == TOK_ID && peek(p,1)->type == TOK_LT && token_text_eq(cur(p),"Function")) ||
+        (cur(p)->type == TOK_ID && peek(p, 1)->type == TOK_DOT &&
+         peek(p, 3)->type == TOK_DOT && peek(p, 5)->type == TOK_LT))
     {
         int off = 0;
         if (!scan_type_at(p, &off))
@@ -412,6 +419,7 @@ static bool looks_like_type_decl(Parser *p)
     }
     while (peek(p, off)->type == TOK_STAR)
         off++;
+    if (peek(p, off)->type == TOK_QUESTION) ++off;
     if (!scan_array_suffixes(p, &off))
         return false;
     if (peek(p, off)->type == TOK_LPAREN)
@@ -558,6 +566,10 @@ static void parse_string_lit_range(Parser *p, const Token *t, int start, int len
             continue;
         }
 
+        if (esc == 0)
+            kn_diag_report(p->src, KN_STAGE_PARSER, t->line, t->col + 1 + start + i, 2,
+                           "Invalid String Escape", "Embedded NUL is not allowed in text. Use a byte array.",
+                           "<invalid-string-escape>");
         buf[out++] = (char)esc;
         i++;
     }

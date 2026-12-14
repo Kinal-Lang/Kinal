@@ -36,7 +36,13 @@ def check_project_probes(compiler: Path, stage0: Path, root: Path, out: Path,
 Get IO.Kinal.Compiler.Core.CompileSession;
 Get IO.Kinal.Compiler.Lex.Lexer;
 Get IO.Kinal.Compiler.Source.SourceFile;
+Get IO.Kinal.Compiler.Project.Glob;
 Static Function int Main() {
+    If (!IO.Kinal.Compiler.Project.Glob.Match("src/**/?.kn", "src/x.kn")) Return 13;
+    If (!IO.Kinal.Compiler.Project.Glob.Match("src/**/?.kn", "src\\\\nested/x.kn")) Return 14;
+    If (IO.Kinal.Compiler.Project.Glob.Match("src/*/x.kn", "src/a/b/x.kn")) Return 15;
+    If (IO.Kinal.Compiler.Project.Glob.Match("**/File.kn", "NotFile.kn")) Return 16;
+    If (!IO.Kinal.Compiler.Project.Glob.Match("src**end", "src/a/b/end")) Return 17;
     SourceFile header = New SourceFile("header.kn",
         " /* prefix */ Unit Tests /* comment */ . Header ; Broken( {");
     If (IO.Kinal.Compiler.Lex.Lexer.ProbeUnitName(header) != "Tests.Header") Return 9;

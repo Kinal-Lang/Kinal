@@ -62,6 +62,26 @@ class Stage0BundleTests(unittest.TestCase):
                 self.assertEqual(frozen.read_bytes(), compiler.read_bytes())
                 sync.assert_called_once_with(frozen)
 
+    def test_refresh_bridge_in_frozen_sdk_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frozen = root / "stage0-host"
+            seed = self.make_bundle(frozen)
+            installed = self.make_bundle(root / "installed")
+            objects = (root / "kn_selfhost_llvm.o", root / "kn_selfhost_runtime.o")
+            (frozen / "bridge").mkdir()
+            for obj in objects:
+                obj.write_bytes(b"current-" + obj.name.encode())
+                (frozen / "bridge" / obj.name).write_bytes(b"old")
+            with patch.object(selfhost_ops, "selfhost_stage0_dir", return_value=frozen):
+                selfhost_ops.sync_stage0_bridges(seed, *objects)
+                with self.assertRaisesRegex(SystemExit, "frozen"):
+                    selfhost_ops.sync_stage0_bridges(installed, *objects)
+            self.assertFalse((installed.parent / "bridge").exists())
+            self.assertEqual(seed.read_bytes(), b"compiler-test-input")
+            for obj in objects:
+                self.assertEqual((frozen / "bridge" / obj.name).read_bytes(), obj.read_bytes())
+
     def test_incomplete_same_bundle_is_not_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory) / "frozen"

@@ -131,6 +131,8 @@ Safe Function string CanonicalDetail(string title, string detail)
 {
     If (title == "Argument Count") Return "Wrong number of arguments";
     If (title == "Type Mismatch") Return "Type mismatch";
+    If (title == "Uninitialized Reference") Return "A reference must be initialized before use";
+    If (title == "Invalid Null Access") Return "Null-safe access requires a reference";
     If (title == "Unknown Parameter") Return "Unknown named argument";
     If (title == "Duplicate Named Argument") Return "Duplicate named argument";
     If (title == "Unused Variable") Return "Variable is never used";
@@ -139,6 +141,8 @@ Safe Function string CanonicalDetail(string title, string detail)
         Return "Cannot cast value to target type";
     If (title == "Invalid Named Argument")
     {
+        If (detail == "Only fixed parameters can be named in a variadic call" ||
+            detail == "Place named parameters before Expand") Return detail;
         If (IO.Text.StartsWith(detail, "Named arguments are not supported for constructors"))
             Return "Named arguments are not supported for constructors";
         If (IO.Text.StartsWith(detail, "Positional argument cannot follow named argument"))

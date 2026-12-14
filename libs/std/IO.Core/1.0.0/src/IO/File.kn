@@ -82,7 +82,7 @@ Trusted Function string ReadFirstLine(string path)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(99)]
-Trusted Function string ReadIfExists(string path)
+Trusted Function string? ReadIfExists(string path)
 {
     Return __FileExists(path) ? __FileReadAllText(path) : null;
 }
@@ -112,7 +112,7 @@ Trusted Function bool AppendAllText(string path, string text)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(91)]
-Trusted Function bool AppendLine(string path, string text)
+Trusted Function bool AppendLine(string path, string? text)
 {
     Return AppendAllText(path, (text == null ? "" : text) + "\n");
 }
@@ -126,7 +126,7 @@ Trusted Function bool Delete(string path)
 [IO.Kinal.Runtime.KncIntrinsic(93)]
 Trusted Function bool DeleteIfExists(string path)
 {
-    Return !__FileExists(path) || __FileDelete(path);
+    Return IO.Kinal.Runtime.Native.FileDeleteIfExists(path) != 0;
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(94)]
@@ -154,10 +154,14 @@ Trusted Function bool Move(string source, string destination)
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(103)]
-Trusted Function bool ReplaceText(string path, string from, string to)
+Trusted Function bool ReplaceText(string path, string? from, string? to)
 {
-    If (!__FileExists(path)) Return false;
-    string text = __FileReadAllText(path);
+    u64 size = 0;
+    byte* data = IO.Kinal.Runtime.Native.FileReadAllBytes(path, &size);
+    If (data == null) Return false;
+    string text = IO.Kinal.Runtime.AdoptNativeText([char*](data));
+    // Reject partial conversions, including embedded NUL, before opening for write.
+    If ([u64](IO.Text.Length(text)) != size) Return false;
     Return __FileWriteAllText(path, IO.Text.Replace(text,
         from == null ? "" : from, to == null ? "" : to));
 }

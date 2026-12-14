@@ -1,0 +1,58 @@
+Unit Tests.VariadicMembers;
+Get IO.Console;
+Get IO.Collections;
+
+[Overload] [SymbolName("Fixed")]
+Function int Choose(int value) { Return 1; }
+[Overload] [SymbolName("Many")] [Variadic]
+Function int Choose(int[] values) { Return 2; }
+
+[Overload] [SymbolName("Dynamic")]
+Function int Pick(any value) { Return 1; }
+[Overload] [SymbolName("Exact")] [Variadic]
+Function int Pick(int[] values) { Return 2; }
+
+[Variadic]
+Function T First<T>(T[] values)
+{
+    List<T> items = New List<T>();
+    items.Add(values[0]);
+    Return items.Fetch(0);
+}
+
+Class Counter
+{
+    Public int N;
+    [Variadic]
+    Public Constructor(int[] values) { N = values.Length(); }
+
+    [Variadic]
+    Public Function int Add(int[] values) { Return N + values.Length(); }
+
+    [Variadic]
+    Public Static Function int Size(int[] values) { Return values.Length(); }
+
+    [Variadic]
+    Public Function int Count<T>(T[] values) { Return values.Length(); }
+
+    Public Function int Test(int[] values)
+    {
+        Return Add(Expand values) + This.Add(Expand values);
+    }
+}
+
+Static Function int Main()
+{
+    int[] values = {5, 6};
+    If (Choose(1) != 1 || Choose() != 2 || Choose(Expand values) != 2) Return 1;
+    If (Pick(1) != 2 || Pick("text") != 1) Return 2;
+    Counter counter = New Counter(1, Expand values);
+    If (counter.N != 3 || counter.Test(values) != 10) Return 3;
+    If (Counter.Size(Expand values) != 2 || counter.Add(1, Expand values) != 6) Return 4;
+    If (counter.Count(Expand values) != 2 || counter.Count(1, 2, 3) != 3) Return 5;
+    If (First(Expand values) != 5 || First(9, 8, 7) != 9) Return 6;
+    If (Choose(Expand {}) != 2 || counter.Add(Expand {}) != 3) Return 7;
+    If (counter.Count(Expand {}, 1) != 1 || Counter.Size(Expand {}) != 0) Return 8;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

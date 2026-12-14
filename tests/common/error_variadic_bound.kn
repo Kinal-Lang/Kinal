@@ -1,0 +1,9 @@
+Unit Tests.VariadicErrors;
+
+[Variadic]
+Function int Count(int[2] values) { Return values.Length(); }
+
+Static Function int Main()
+{
+    Return 0;
+}

@@ -1,0 +1,9 @@
+Unit Tests.TypedFunctions;
+Get IO.Console;
+Unsafe Function int Dangerous(int x) { Return x; }
+Function int Apply(Function<int(int)> op) { Return op(1); }
+Static Function int Main()
+{
+    Apply(Dangerous);
+    Return 0;
+}

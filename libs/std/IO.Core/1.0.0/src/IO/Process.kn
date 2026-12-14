@@ -1,0 +1,136 @@
+Unit IO.Process;
+Get IO.Error;
+Get IO.Runtime;
+Get IO.Kinal.Runtime;
+Get Native By IO.Kinal.Runtime.Native;
+Get IO.Target;
+Get IO.Text;
+
+[IO.Kinal.Runtime.KncIntrinsic(312)]
+Trusted Function int __Start(string exe, string[] args, string directory) { Throw "Missing process host"; }
+[IO.Kinal.Runtime.KncIntrinsic(313)]
+Trusted Function bool __Wait(int id, int timeout) { Throw "Missing process host"; }
+[IO.Kinal.Runtime.KncIntrinsic(314)]
+Trusted Function int __Code(int id) { Throw "Missing process host"; }
+[IO.Kinal.Runtime.KncIntrinsic(315)]
+Trusted Function string __Output(int id, int channel) { Throw "Missing process host"; }
+[IO.Kinal.Runtime.KncIntrinsic(316)]
+Trusted Function bool __Terminate(int id) { Throw "Missing process host"; }
+[IO.Kinal.Runtime.KncIntrinsic(317)]
+Trusted Function void __Close(int id) { Throw "Missing process host"; }
+
+Public Class Child
+{
+    Private byte* Handle;
+    Private int Id;
+    Private bool Closed;
+
+    Public Trusted Constructor(string executable, string[] arguments, string directory)
+    {
+        If (IO.Text.IsEmpty(executable)) Throw New IO.Error("IO.Process", "Empty executable");
+        For (int i = 0; i < arguments.Length(); i++)
+            If (arguments[i] == null) Throw New IO.Error("IO.Process", "Null argument");
+        If (IO.Runtime.IsVM) Id = __Start(executable, arguments, directory);
+        Else
+        {
+            string command = "";
+            If (IO.Target.OS == IO.Target.OS.Windows)
+            {
+                IO.Text.Builder line = New IO.Text.Builder();
+                line.Append(IO.Kinal.Runtime.QuoteWindowsArgument(executable));
+                For (int i = 0; i < arguments.Length(); i++)
+                {
+                    line.AppendChar(' ');
+                    line.Append(IO.Kinal.Runtime.QuoteWindowsArgument(arguments[i]));
+                }
+                command = line.Build();
+            }
+            Handle = Native.ChildStart(executable, arguments, [i32](arguments.Length()), command, directory);
+            If (Handle == null) Throw New IO.Error("IO.Process", "Cannot start: " + executable);
+        }
+    }
+
+    Public Trusted Function bool Wait(int timeoutMs = -1)
+    {
+        If (Closed || timeoutMs < -1 || timeoutMs > 2147483647)
+            Throw New IO.Error("IO.Process", "Invalid wait");
+        If (IO.Runtime.IsVM) Return __Wait(Id, timeoutMs);
+        Else
+        {
+            int state = [int](Native.ChildWait(Handle, [i32](timeoutMs)));
+            If (state < 0) Throw New IO.Error("IO.Process", "Wait failed");
+            Return state == 1;
+        }
+    }
+
+    Public Trusted Function bool Terminate()
+    {
+        If (Closed) Return false;
+        If (IO.Runtime.IsVM) Return __Terminate(Id);
+        Else Return Native.ChildTerminate(Handle) != 0;
+    }
+
+    Public Trusted Property int ExitCode
+    {
+        Get
+        {
+            If (Closed) Return -1;
+            If (IO.Runtime.IsVM) Return __Code(Id);
+            Else Return [int](Native.ChildCode(Handle));
+        }
+    }
+
+    Private Trusted Function string Output(int channel)
+    {
+        If (Closed) Throw New IO.Error("IO.Process", "Closed process");
+        If (IO.Runtime.IsVM) Return __Output(Id, channel);
+        Else
+        {
+            char* text = Native.ChildOutput(Handle, [i32](channel));
+            If (text == null) Throw New IO.Error("IO.Process", "Output unavailable until completion");
+            Return IO.Kinal.Runtime.AdoptNativeText(text);
+        }
+    }
+
+    Public Trusted Property string Stdout { Get { Return Output(0); } }
+    Public Trusted Property string Stderr { Get { Return Output(1); } }
+
+    Public Trusted Function void Close()
+    {
+        If (Closed) Return;
+        Closed = true;
+        If (IO.Runtime.IsVM) __Close(Id);
+        Else Native.ChildClose(Handle);
+    }
+}
+
+Public Class Result
+{
+    Public int ExitCode;
+    Public string Stdout;
+    Public string Stderr;
+    Public bool TimedOut;
+}
+
+Trusted Function Child Start(string executable, string[] arguments = {}, string directory = "")
+{
+    Return New Child(executable, arguments, directory);
+}
+
+Trusted Function Result Run(string executable, string[] arguments = {}, int timeoutMs = -1, string directory = "")
+{
+    If (timeoutMs < -1 || timeoutMs > 2147483647) Throw New IO.Error("IO.Process", "Invalid wait");
+    Child child = Start(executable, arguments, directory);
+    Result result = New Result();
+    Try
+    {
+        result.TimedOut = !child.Wait(timeoutMs);
+        If (result.TimedOut && !child.Terminate()) Throw New IO.Error("IO.Process", "Termination failed");
+        result.ExitCode = child.ExitCode;
+        result.Stdout = child.Stdout;
+        result.Stderr = child.Stderr;
+    }
+    Catch (IO.Error e) { child.Close(); Throw e; }
+    child.Close();
+    Return result;
+}

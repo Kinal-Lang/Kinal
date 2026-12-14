@@ -1,0 +1,37 @@
+Unit Tests.ImplicitAny;
+Get IO.Error;
+Get IO.Console;
+
+Function int NeedInt(int value) { Return value; }
+Function int FromAny(any value) { Return value; }
+
+Static Function int Main()
+{
+    dict data = {"value":42,"name":"ok","bad":"12kg","ok":true,"weight":1.25};
+    int n = data.Fetch("value");
+    string name = data.Fetch("name");
+    bool ok = data.Fetch("ok");
+    float weight = data.Fetch("weight");
+    If (n != 42 || name != "ok" || !ok || weight != 1.25) Return 1;
+    If (NeedInt(data.Fetch("value")) != 42 || FromAny(data.Fetch("value")) != 42) Return 2;
+    Try { int missing = data.Fetch("missing"); Return 3; } Catch (IO.Error e) {}
+    Try { n = data.Fetch("bad"); Return 4; } Catch (IO.Error e) {}
+    Try { NeedInt(data.Fetch("bad")); Return 5; } Catch (IO.Error e) {}
+    Try { FromAny(data.Fetch("bad")); Return 6; } Catch (IO.Error e) {}
+    Try { int invalid = !ok ? 1 : data.Fetch("bad"); Return 12; } Catch (IO.Error e) {}
+    int selected = ok ? 9 : data.Fetch("bad");
+    If (selected != 9) Return 13;
+    any large = 300;
+    any negative = -1;
+    any edge = 255;
+    u8 maximum = edge;
+    i8 signed = negative;
+    If ([int](maximum) != 255 || [int](signed) != -1) Return 8;
+    Try { byte wrapped = large; Return 9; } Catch (IO.Error e) {}
+    Try { u8 wrapped = negative; Return 10; } Catch (IO.Error e) {}
+    Try { i8 wrapped = edge; Return 11; } Catch (IO.Error e) {}
+    any text = "123";
+    If ([int](text) != 123) Return 7;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

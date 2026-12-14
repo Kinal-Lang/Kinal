@@ -1,0 +1,9 @@
+Unit Tests.TypedFunctions;
+Get IO.Console;
+Function int Sum(int a, int b) { Return a+b; }
+Function int Apply(Function<int(int)> op) { Return op(1); }
+Static Function int Main()
+{
+    Apply(Sum);
+    Return 0;
+}

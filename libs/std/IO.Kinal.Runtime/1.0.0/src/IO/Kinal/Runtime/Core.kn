@@ -335,35 +335,38 @@ Trusted Function void ErrorSetTrace(byte* value, string trace)
         ([RuntimeErrorStorage*](value))[0].Trace = trace == null ? "" : trace;
 }
 
-Trusted Function string Int64ToString(i64 value)
+// Split sizing and writing so a string join can reserve its final buffer once.
+Trusted Function int Int64TextLength(i64 value)
 {
-    bool negative = value < 0;
-    u64 magnitude = negative ? [u64](-(value + 1)) + [u64](1) : [u64](value);
-    int digits = 1;
-    u64 remaining = magnitude;
+    u64 remaining = value < 0 ? [u64](-(value + 1)) + [u64](1) : [u64](value);
+    int length = value < 0 ? 2 : 1;
     While (remaining >= [u64](10))
     {
         remaining = remaining / [u64](10);
-        digits = digits + 1;
+        length++;
     }
+    Return length;
+}
 
+Trusted Function void WriteInt64Text(char* result, i64 value, int length)
+{
+    bool negative = value < 0;
+    u64 magnitude = negative ? [u64](-(value + 1)) + [u64](1) : [u64](value);
+    If (negative) result[0] = '-';
     int prefix = negative ? 1 : 0;
-    char* result = AllocateText(prefix + digits);
-    If (result == null)
-    {
-        Return "";
-    }
-    If (negative)
-    {
-        result[0] = '-';
-    }
-    int index = prefix + digits - 1;
-    While (index >= prefix)
+    For (int index = length - 1; index >= prefix; index--)
     {
         result[index] = [char]([int]('0') + [int](magnitude % [u64](10)));
         magnitude = magnitude / [u64](10);
-        index = index - 1;
     }
+}
+
+Trusted Function string Int64ToString(i64 value)
+{
+    int length = Int64TextLength(value);
+    char* result = AllocateText(length);
+    If (result == null) Return "";
+    WriteInt64Text(result, value, length);
     Return [string](result);
 }
 

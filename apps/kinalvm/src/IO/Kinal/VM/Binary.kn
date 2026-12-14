@@ -1,8 +1,10 @@
 Unit IO.Kinal.VM.Binary;
 
-Get Memory By IO.Memory;
+Get Bytecode By IO.Kinal.VM.Bytecode;
 Get IO.Kinal.Runtime;
 Get IO.Target;
+Get IO.Runtime;
+Get IO.Text;
 
 Unsafe Extern Function byte* fopen(string path, string mode) By C;
 Unsafe Extern Function byte* _wfopen(u16* path, u16* mode) By C;
@@ -17,6 +19,22 @@ Unsafe Extern Function byte* calloc(usize count, usize size) By C;
 Unsafe Extern Function void free(byte* buffer) By C;
 Unsafe Extern Function string __kn_sys_executable_path() By C;
 
+// The outer VM owns the storage and returns a normal traced guest array.
+[IO.Kinal.Runtime.KncIntrinsic(294)]
+Unsafe Function any PrimitiveArray(int length, int kind)
+{
+    Throw "PrimitiveArray requires a VM execution context";
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(296)]
+Unsafe Function byte[] ReadFileBytes(string path) { Return BinaryFile.ReadAllBytes(path); }
+
+[IO.Kinal.Runtime.KncIntrinsic(295)]
+Unsafe Function float FloatFromBits(i64 bits) { Return ([float*](&bits))[0]; }
+
+[IO.Kinal.Runtime.KncIntrinsic(297)]
+Unsafe Function u64 FloatBits(float value) { Return ([u64*](&value))[0]; }
+
 Struct ByteSpan { byte* Data; i64 Length; }
 Struct ByteArray { byte[] Data; }
 
@@ -24,11 +42,20 @@ Struct ByteArray { byte[] Data; }
 Unsafe Function byte[] CopyBytes(byte* source, int count)
 {
     If (count == 0) Return {};
-    ByteArray prefix;
-    ByteSpan* span = [ByteSpan*](&prefix);
-    span[0].Data = source;
-    span[0].Length = [i64](count - 1);
-    Return prefix.Data.Add(source[count - 1]);
+    If (IO.Runtime.IsVM)
+    {
+        byte[] bytes = [byte[]](PrimitiveArray(count, [int](Bytecode.ValueKind.Int)));
+        For (int i = 0; i < count; i++) bytes[i] = source[i];
+        Return bytes;
+    }
+    Else
+    {
+        ByteArray prefix;
+        ByteSpan* span = [ByteSpan*](&prefix);
+        span[0].Data = source;
+        span[0].Length = [i64](count - 1);
+        Return prefix.Data.Add(source[count - 1]);
+    }
 }
 
 Public Class BinaryFile
@@ -49,32 +76,36 @@ Public Class BinaryFile
 
     Public Unsafe Static Function byte[] ReadAllBytes(string path)
     {
-        byte* file = OpenRead(path);
-        If (file == null)
+        If (IO.Runtime.IsVM) Return ReadFileBytes(path);
+        Else
         {
-            Throw "Cannot open file: " + path;
-        }
+            byte* file = OpenRead(path);
+            If (file == null)
+            {
+                Throw "Cannot open file: " + path;
+            }
 
-        If (fseek(file, 0, 2) != 0)
-        {
-            fclose(file);
-            Throw "Cannot seek file: " + path;
-        }
+            If (fseek(file, 0, 2) != 0)
+            {
+                fclose(file);
+                Throw "Cannot seek file: " + path;
+            }
 
-        int size = ftell(file);
-        If (size < 0)
-        {
-            fclose(file);
-            Throw "Cannot read file size: " + path;
-        }
+            int size = ftell(file);
+            If (size < 0)
+            {
+                fclose(file);
+                Throw "Cannot read file size: " + path;
+            }
 
-        If (fseek(file, 0, 0) != 0)
-        {
-            fclose(file);
-            Throw "Cannot rewind file: " + path;
-        }
+            If (fseek(file, 0, 0) != 0)
+            {
+                fclose(file);
+                Throw "Cannot rewind file: " + path;
+            }
 
-        Return ReadAndClose(file, size, path);
+            Return ReadAndClose(file, size, path);
+        }
     }
 
     Private Unsafe Static Function byte[] ReadAndClose(byte* file, int count, string path)
@@ -146,6 +177,7 @@ Public Class BlobReader
 {
     Public byte[] Data;
     Public int Offset;
+    Public int LastStringLength;
 
     Public Constructor(byte[] data)
     {
@@ -213,11 +245,7 @@ Public Class BlobReader
 
     Public Unsafe Function float ReadF64()
     {
-        float value = 0.0;
-        This.Require(8);
-        Memory.Copy([byte*](&value), &This.Data[This.Offset], [usize](8));
-        This.Offset = This.Offset + 8;
-        Return value;
+        Return FloatFromBits(ReadI64());
     }
 
     Public Trusted Function byte[] ReadBytes(int count)
@@ -233,18 +261,36 @@ Public Class BlobReader
     {
         int count = This.ReadU32();
         This.Require(count);
+        LastStringLength = 0;
         If (count == 0) Return "";
-        char* value = IO.Kinal.Runtime.AllocateText(count);
-        If (value == null) Throw "Out of memory while reading KNC text";
-        // Kinal strings are NUL-terminated. Preserve the previous reader's omission of NUL bytes.
-        int written = 0;
-        For (int i = 0; i < count; i++)
+        If (IO.Runtime.IsVM)
         {
-            byte part = This.Data[This.Offset + i];
-            If (part != 0) { value[written] = [char](part); written++; }
+            IO.Text.Builder text = New IO.Text.Builder();
+            text.EnsureCapacity(count);
+            For (int i = 0; i < count; i++)
+                If (This.Data[This.Offset + i] != 0)
+                {
+                    text.AppendChar([char](This.Data[This.Offset + i]));
+                    LastStringLength++;
+                }
+            This.Offset += count;
+            Return text.Build();
         }
-        value[written] = '\0';
-        This.Offset = This.Offset + count;
-        Return [string](value);
+        Else
+        {
+            char* value = IO.Kinal.Runtime.AllocateText(count);
+            If (value == null) Throw "Out of memory while reading KNC text";
+            // Kinal strings are NUL-terminated. Preserve the previous reader's omission of NUL bytes.
+            int written = 0;
+            For (int i = 0; i < count; i++)
+            {
+                byte part = This.Data[This.Offset + i];
+                If (part != 0) { value[written] = [char](part); written++; }
+            }
+            LastStringLength = written;
+            value[written] = '\0';
+            This.Offset = This.Offset + count;
+            Return [string](value);
+        }
     }
 }

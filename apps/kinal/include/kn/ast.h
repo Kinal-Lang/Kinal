@@ -48,7 +48,11 @@ struct Type
     int ptr_depth; // pointer depth for TY_PTR (0 for non-pointers)
     const char *name; // for class/struct/enum types
     struct Expr *array_len_expr; // unresolved constant-length expression from parser
-    Type *sub; // full immediate element type for recursive array types
+    Type *sub; // array element, task result or callable result
+    // Callable parameters use the same recursive type vector as Package.
+    // 1 = declared signature, 2/3 = safe/unsafe function reference.
+    int callable;
+    int nullable;
     Type *package_elems; // element types for TY_PACKAGE
     int package_count;
     int package_cap;
@@ -69,6 +73,8 @@ static inline Type type_make(TypeKind k)
     t.ptr_depth = 0;
     t.name = 0;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
@@ -85,6 +91,8 @@ static inline Type type_ptr(TypeKind elem)
     t.ptr_depth = 1;
     t.name = 0;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
@@ -101,6 +109,8 @@ static inline Type type_array(TypeKind elem, int64_t len)
     t.ptr_depth = 0;
     t.name = 0;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
@@ -211,10 +221,21 @@ static inline Type type_class(const char *name)
     t.ptr_depth = 0;
     t.name = name;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
     return t;
+}
+
+static inline Type type_task_of(Type result)
+{
+    Type task = type_class("IO.Async.Task");
+    task.sub = (Type *)kn_malloc(sizeof(Type));
+    if (!task.sub) kn_die("out of memory");
+    *task.sub = result;
+    return task;
 }
 
 static inline Type type_struct(const char *name)
@@ -227,6 +248,8 @@ static inline Type type_struct(const char *name)
     t.ptr_depth = 0;
     t.name = name;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
@@ -243,6 +266,8 @@ static inline Type type_enum(const char *name)
     t.ptr_depth = 0;
     t.name = name;
     t.sub = 0;
+    t.callable = 0;
+    t.nullable = 0;
     t.package_elems = 0;
     t.package_count = 0;
     t.package_cap = 0;
@@ -295,7 +320,8 @@ typedef enum
     EXPR_INVOKE,
     EXPR_ANON_FUNC,
     EXPR_BLOCK_LITERAL,
-    EXPR_AWAIT
+    EXPR_AWAIT,
+    EXPR_CHARACTERS
 } ExprKind;
 
 typedef struct Expr Expr;
@@ -309,7 +335,15 @@ typedef struct
     Expr **items;
     int count;
     int cap;
+    // Present only on reordered calls. Maps each evaluation step to its ABI slot.
+    int *evaluation_order;
+    const char *inferred_template;
 } ExprList;
+
+static inline int kn_argument_slot(const ExprList *args, int step)
+{
+    return args->evaluation_order ? args->evaluation_order[step] : step;
+}
 
 struct ExprSwitchCase
 {
@@ -434,6 +468,18 @@ struct Expr
     int line;
     int col;
     Type type; // resolved by sema
+    int requires_non_null;
+    int null_safe;
+    int coalesce;
+    int is_expansion; // contextual Expand on a call argument
+    int foreach_length;
+    unsigned character_prefix : 1;
+    unsigned addressed : 1;
+    unsigned late_global : 1;
+    unsigned borrow_bytes : 1;
+    int typed_default; // default(Type) is a value, never an omitted argument
+    int unit_global; // resolved explicitly in the Unit scope, even if a local or field shadows it
+    TypeKind implicit_unbox; // TY_VOID unless a contextual scalar conversion checks an any tag
     Type async_result_type; // hidden awaited result type for Task-like expressions
     KnResolvedCall resolved_call; // meaningful for EXPR_CALL and EXPR_MEMBER_CALL after sema
     KnResolvedBinary resolved_binary; // meaningful for EXPR_BINARY after sema
@@ -442,13 +488,13 @@ struct Expr
         int64_t int_val;
         double float_val;
         struct { const char *ptr; int len; } str_val;
-        struct { const char *name; } var;
+        struct { const char *name; Expr *constant; } var;
         struct { const char *name; ExprList args; NameList arg_names; int builtin_id; TypeList type_args; } call;
-        struct { Expr *recv; const char *name; ExprList args; NameList arg_names; int builtin_id; TypeList type_args; int is_static; const char *static_type; int method_index; const char *method_owner; int is_qual_call; const char *qual_name; int is_property_compound; } member_call;
+        struct { Expr *recv; const char *name; ExprList args; NameList arg_names; int builtin_id; TypeList type_args; int is_static; const char *static_type; int method_index; const char *method_owner; int is_qual_call; const char *qual_name; int is_property_compound; int bound_index_receiver; } member_call;
         struct { Expr *callee; ExprList args; NameList arg_names; } invoke;
         struct { int op; Expr *left; Expr *right; } binary;
         struct { int op; Expr *expr; int is_postfix; Expr *property_setter; } unary;
-        struct { ExprList items; } array;
+        struct { ExprList items; int variadic_pack; int has_expansion; } array;
         struct { ExprList items; } package;
         struct { ExprList keys; ExprList values; } dict;
         struct { Expr *target; Expr *value; int is_compound; } assign;
@@ -456,8 +502,8 @@ struct Expr
         struct { Expr *value; ExprSwitchCaseList cases; } switch_expr;
         struct { Expr *expr; Type target; } is_expr;
         struct { Expr *recv; const char *name; int is_static; const char *static_type; int field_index; const char *field_owner; int is_enum_const; int64_t enum_value; const char *enum_type; } member;
-        struct { Expr *recv; Expr *index; int package_index; } index;
-        struct { const char *class_name; ExprList args; NameList arg_names; int ctor_index; } new_expr;
+        struct { Expr *recv; Expr *index; int package_index; int foreach_item; } index;
+        struct { const char *class_name; ExprList args; NameList arg_names; int ctor_index; Type *array_element; } new_expr;
         struct { Type type; Expr *expr; int custom_method_index; const char *custom_method_owner; } cast;
         struct { Expr *expr; } await_expr;
         struct { const char *qname; int builtin_id; TypeList type_args; } func_ref;
@@ -556,6 +602,7 @@ typedef struct
     Type ret_type;
     ParamList params;
     const char **type_params;
+    Type *type_constraints;
     int type_param_count;
     int type_param_cap;
     Stmt *body;
@@ -641,6 +688,8 @@ typedef struct
     const KnSource *src;
     int line;
     int col;
+    int name_line;
+    int name_col;
 } Field;
 
 typedef struct
@@ -666,6 +715,7 @@ typedef struct
     int is_constructor;
     int is_async;
     const char *symbol_name;
+    int is_variadic;
     int is_overload;
     Type async_result_type;
     AttrList attrs;
@@ -835,11 +885,23 @@ typedef struct
     const char *unit;
 } MetaDecl;
 
+// Compile-time obligations for instantiated nominal types and methods.
+typedef struct KnTemplateBound {
+    const KnSource *definition, *caller;
+    const char *declaration_unit, *caller_unit;
+    Type argument, required;
+    int line, col;
+    struct KnTemplateBound *next;
+} KnTemplateBound;
+
 typedef struct
 {
     MetaDecl *items;
     int count;
     int cap;
+    KnTemplateBound *bounds;
+    struct KnTemplateBatch *templates;
+    NameList addressed_names;
 } MetaList;
 
 Expr *new_expr(ExprKind kind, int line, int col);

@@ -40,11 +40,13 @@ Class FunctionSymbol
     Public bool IsVariadic;
     Public FunctionSymbol GenericDefinition;
     Public string GenericKey;
+    Public dict Instances;
     Public TypeSubstitution FirstSubstitution;
     Public CaptureSymbol FirstCapture;
+    Private int CapturedValueCount;
     Public bool IsLiteral;
     Public bool IsBlockLiteral;
-    Public string BlockRecords;
+    Public dict BlockRecordOrdinals;
     // Assigned exactly once by SemanticCompilation; stable across late binding.
     Public int RegistrationIndex;
     Public FunctionSymbol NextNamed;
@@ -67,13 +69,20 @@ Class FunctionSymbol
         This.GenericKey = "";
         This.FirstSubstitution = null;
         This.FirstCapture = null;
+        This.CapturedValueCount = 0;
         This.IsLiteral = false;
         This.IsBlockLiteral = false;
         This.RegistrationIndex = -1;
         This.NextNamed = null;
         This.NextQualified = null;
-        This.BlockRecords = "";
+        This.BlockRecordOrdinals = null;
         This.Next = null;
+    }
+
+    Public Safe Function int BlockRecordOrdinal(string name)
+    {
+        If (This.BlockRecordOrdinals == null) Return 0;
+        Return [int](This.BlockRecordOrdinals.TryFetch(name, 0));
     }
 
     Public Safe Function void AddParameter(ParameterSymbol parameter)
@@ -100,7 +109,7 @@ Class FunctionSymbol
     {
         If (This.IsVariadic)
         {
-            Return count >= This.TotalParameters - 1;
+            Return count >= This.RequiredParameters - 1;
         }
         Return count >= This.RequiredParameters && count <= This.TotalParameters;
     }
@@ -153,31 +162,18 @@ Class FunctionSymbol
         Return null;
     }
 
-    Public Safe Function void AddCapture(ValueSymbol source)
+    Public Safe Function ValueSymbol CaptureValue(ValueSymbol source)
     {
-        CaptureSymbol current = This.FirstCapture;
-        While (current != null)
-        {
-            If (current.Source == source || current.Name == source.Name) Return;
-            current = current.Next;
-        }
         source.IsCaptured = true;
-        CaptureSymbol capture = New CaptureSymbol(source, This.CaptureCount());
+        CaptureSymbol capture = New CaptureSymbol(source, This.CapturedValueCount);
         capture.Next = This.FirstCapture;
         This.FirstCapture = capture;
+        This.CapturedValueCount++;
+        Return capture.Value;
     }
 
-    Public Safe Function int CaptureCount()
-    {
-        int count = 0;
-        CaptureSymbol current = This.FirstCapture;
-        While (current != null)
-        {
-            count = count + 1;
-            current = current.Next;
-        }
-        Return count;
-    }
+    Public Safe Function int CaptureCount() { Return This.CapturedValueCount; }
+
 }
 
 Class CaptureSymbol
@@ -196,6 +192,12 @@ Class CaptureSymbol
         This.Source = source;
         This.Value = New ValueSymbol(source.Name, source.Type, false);
         This.Value.AsyncResultType = source.AsyncResultType;
+        This.Value.CallableFunction = source.CallableFunction;
+        This.Value.PackageLabels = source.PackageLabels;
+        This.Value.BuiltinReferenceTarget = source.BuiltinReferenceTarget;
+        This.Value.IsConst = source.IsConst;
+        This.Value.ConstantOrigin = source.ConstantOrigin;
+        This.Value.ConstantText = source.ConstantText;
         This.Index = index;
         This.Next = null;
     }
@@ -227,13 +229,14 @@ Class ValueSymbol
     Public bool IsCaptured;
     Public bool AddressTaken;
     Public bool UnmodifiedStringLiteral;
+    Public bool PrivateCharacters;
+    Public string ConstantText;
     Public bool HasLoopStringAppend;
     Public int GlobalIndex;
     Public i32 NativeLocalRootHint;
     Public bool NativeArrayExposed;
     Public ExpressionNode ConstantOrigin;
     Public string PackageLabels;
-    Public string BlockRecords;
     Public FunctionSymbol CallableFunction;
     // Known local builtin origin is separate from ordinary callable metadata.
     Public string BuiltinReferenceTarget;
@@ -253,7 +256,6 @@ Class ValueSymbol
         This.IsCaptured = false;
         This.ConstantOrigin = null;
         This.PackageLabels = "";
-        This.BlockRecords = "";
         This.CallableFunction = null;
         This.BuiltinReferenceTarget = "";
         This.FirstCallableElement = null;
@@ -309,6 +311,12 @@ Class FieldSymbol
     }
 }
 
+Class GlobalBucket
+{
+    Public GlobalSymbol First;
+    Public GlobalSymbol Last;
+}
+
 Class GlobalSymbol
 {
     Public string UnitName;
@@ -316,6 +324,7 @@ Class GlobalSymbol
     Public FieldDecl Declaration;
     Public ValueSymbol Value;
     Public GlobalSymbol Next;
+    Public GlobalSymbol NextNamed;
 
     Public Safe Constructor(string unitName, FieldDecl declaration, TypeSymbol type)
     {
@@ -326,6 +335,7 @@ Class GlobalSymbol
         This.Value.IsConst = declaration.IsConst;
         This.Value.ConstantOrigin = declaration.Initializer;
         This.Next = null;
+        This.NextNamed = null;
     }
 
     Public Safe Function string QualifiedName()
@@ -341,9 +351,11 @@ Class BindingScope
     Private int Count;
     Private dict Names;
 
+    Public FunctionSymbol CaptureOwner;
     Public Safe Constructor(BindingScope parent)
     {
         This.Parent = parent;
+        This.CaptureOwner = null;
         This.FirstValue = null;
     }
 
@@ -387,6 +399,15 @@ Class BindingScope
                     If (current.Name == name) Return current;
                     current = current.Next;
                 }
+            }
+            If (scope.CaptureOwner != null)
+            {
+                // A nested lookup creates one forwarding cell at every intervening callable.
+                ValueSymbol source = scope.Parent.Find(name);
+                If (source == null) Return null;
+                ValueSymbol captured = scope.CaptureOwner.CaptureValue(source);
+                scope.Add(captured);
+                Return captured;
             }
             scope = scope.Parent;
         }

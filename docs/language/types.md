@@ -37,7 +37,7 @@ u64 big = 18446744073709551615;
 byte b = 0xFF;
 ```
 
-> **Note**: A `byte` value that overflows (> 255) will produce a warning or error at compile time.
+Integer constants must fit the target type. A conversion that can lose integer values through narrowing or a change of signedness requires a cast. For example, `int n = 300; byte b = [byte](n);` keeps the low eight bits and gives 44. Float-to-integer casts check the input before truncating toward zero. Nonfinite values and inputs outside `[minimum, maximum + 1)` raise `IO.Error` in hosted code.
 
 ### Floating-Point Types
 
@@ -87,7 +87,8 @@ String prefixes (see [String Features](strings.md)):
 ```kinal
 string raw = [r]"no escapes\n raw string";
 string fmt = [f]"value is {name}";     // format string
-char[] chars = [c]"abc";               // convert to char array
+Var chars = [c]"abc";                  // char[3], writable UTF-8 bytes
+Var copy = "abc".ToChars();            // char[], independent storage
 ```
 
 ### The `any` Type
@@ -116,6 +117,8 @@ If (x.IsInt())
 
 ## Arrays
 
+Both `int[2]` and `int[]` can be used with `Expand` in a [variadic call](functions.md). Passing an array normally keeps it as one argument. `Expand` copies one level of elements into the callee's new array. Only the receiving parameter must omit its length.
+
 ### Fixed-Length Arrays
 
 ```kinal
@@ -131,6 +134,20 @@ A local numeric array starts with zeroed elements each time its declaration exec
 int[] nums = { 1, 2, 3 };
 int[] empty = {};
 ```
+
+In a hosted program, `New T[count]` evaluates the integer count once and returns a `T[]`. Zero is valid. The result type has no static bound even when the count is a literal. A generic function can use its type parameter as `T`.
+
+```kinal
+int count = 4;
+int[] buffer = New int[count * 2];
+string?[] names = New string?[count];
+int[3][] rows = New int[3][count];
+rows[0][1] = 42;
+```
+
+The last pair of brackets gives the runtime length. The example allocates four independent rows of three integers. Earlier dimensions follow the usual array type rules for constant bounds. To read an element immediately, use `(New int[count])[0]` with a positive count.
+
+Each slot starts at its type's default value. Reference slots start as `null`, so `--strict-null` requires nullable elements such as `New string?[count]`. Negative lengths and lengths above the [backend storage limit](../advanced/backend-support.md) throw an `IO.Error` titled `Invalid Array Length`. The allocated length stays fixed. Use [`List<T>`](../stdlib/collections.md) for repeated appends.
 
 ### Array Operations
 
@@ -260,9 +277,9 @@ Point p = New Point(3, 4);
 p.X = 10;
 ```
 
-Class variables can be assigned `null`:
+A nullable class reference accepts `null`. See [nullable references](variables.md).
 ```kinal
-Point q = null;
+Point? q = null;
 If (q != null)
 {
     ...
@@ -336,13 +353,13 @@ See [Structs and Enums](structs-enums.md) for details.
 
 ## Representation, Aliasing and Backend Boundaries
 
-Language int is 64-bit, while the By C boundary maps it to 32-bit C int. Native target support for f16/f128 is separate from VM precision. Array assignment copies a descriptor and shares elements; Add allocates new outer storage. Fixed-length declaration initializers may zero-pad, while later assignment, argument and return-length checks do not mean every conversion pads. See [Memory and Lifetimes](../advanced/memory-management.md) for complete examples.
+Language int is 64-bit, while the By C boundary maps it to 32-bit C int. Native target support for f16/f128 is separate from VM precision. Array assignment shares the backing elements. Short literals are padded to the target bound. Existing arrays must already match a fixed bound. See [Memory and Lifetimes](../advanced/memory-management.md).
 
 any uses a dynamic representation rather than full source-level reflection; TypeOf() and TypeName() differ. See [IO.Type](../stdlib/types.md) for all conversion/value helpers, and [Collections](../stdlib/collections.md) for list/dict/set creation and key/value constraints. Both KNC emitters support these collections.
 
 ## Explicit Conversion and Builtin Object Types
 
-Use `[type](value)` for conversions. Both KNC compilers can unbox scalar values, for example `[int](items.Fetch(0))`. Use `Is` to check a dynamic type when the caller requires a particular kind of value.
+`int n = items.Fetch(0);` automatically unboxes an `any`. The runtime checks the scalar tag and the range of narrow integers. A mismatched tag, a missing key or an out-of-range integer raises `IO.Error`. Use `Is` to branch on a dynamic type. `[int](value)` still requests explicit conversion. Use `IO.Convert.TryParseInt` to validate input text.
 
 | Type | Purpose |
 |------|---------|

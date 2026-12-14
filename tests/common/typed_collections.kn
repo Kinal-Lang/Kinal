@@ -1,0 +1,21 @@
+Unit Tests.TypedCollections;
+Get IO.Console;
+Get IO.Collections;
+
+Function int Sum(int x, int y) { Return x + y; }
+Function string Label(int x) { Return "n" + [string](x); }
+Function R Apply<T,R>(T value, Function<R(T)> transform) { Return transform(value); }
+Static Function int Main()
+{
+    List<int> values = New List<int>();
+    If (values.Reduce(7, Sum) != 7) Return 1;
+    For (int i = 0; i < 130; i++) values.Add(i);
+    int divisor = 2;
+    List<int> even = values.Filter(Function bool(int n) { Return n % divisor == 0; });
+    If (even.Count() != 65 || even.Reduce(Sum) != 4160) Return 2;
+    List<string> labels = even.Map(Function string(int n) { Return Label(n); });
+    If (labels.Fetch(64) != "n128" || even.Map<string>(Label).Fetch(2) != "n4") Return 3;
+    If (Apply(6, Label) != "n6" || values.Reduce(1, Sum) != 8386) Return 4;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

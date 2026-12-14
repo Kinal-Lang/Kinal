@@ -1,0 +1,40 @@
+Unit Tests.ValueContracts;
+Get IO.Console;
+Get IO.Error;
+
+Function int Size(int[3] numbers) { Return numbers.Length(); }
+Function int[3] Make() { Return {5}; }
+Function void Fail() { Throw "bad"; }
+
+Static Function int Main()
+{
+    int[3] a = {1};
+    a = {2};
+    If (a.Length() != 3 || a[1] != 0 || Size({4}) != 3 || Make().Length() != 3) Return 1;
+    string[2] text;
+    If (text[0] != null) Return 2;
+    text[0] = "";
+    If (text[0] != "" || text[1] != null) Return 3;
+    If ("a\\0b" != [r]"a\0b" || '\0' != [char](0)) Return 4;
+    For (int i = 0; i < 4; i++)
+    {
+        Try { Throw New IO.Error("test","message"); }
+        Catch (IO.Error e) { If (e.Inner != null) Return 5; }
+    }
+    Try { Fail(); Return 6; }
+    Catch (IO.Error e) { If (e.Message != "bad") Return 7; }
+    IO.Error cause = New IO.Error("first", "reason");
+    Try { Throw New IO.Error("outer", "wrapper", cause); }
+    Catch (IO.Error e) { If (e.Inner != cause || e.Inner.Message != "reason") Return 14; }
+    float wide = 9223372036854777856.0;
+    If ([u64](wide) != [u64](0x8000000000000800)) Return 8;
+    float negative = -1.0;
+    float overflow = 18446744073709551616.0;
+    Try { u64 x = [u64](negative); Return 9; } Catch (IO.Error e) {}
+    Try { u64 x = [u64](overflow); Return 10; } Catch (IO.Error e) {}
+    Try { int x = [int](wide); Return 11; } Catch (IO.Error e) {}
+    Try { byte x = [byte](256.0); Return 12; } Catch (IO.Error e) {}
+    If ([int]([byte](255.5)) != 255 || [int](-2.75) != -2) Return 13;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

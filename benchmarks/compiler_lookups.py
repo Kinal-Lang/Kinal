@@ -1,4 +1,4 @@
-"""Measure Native and VM compilation of record types, reachable functions and global initializers."""
+"""Measure Native and VM compilation of record types, reachable functions, global initializers and constant tables."""
 import argparse
 import csv
 from pathlib import Path
@@ -20,6 +20,23 @@ def source_text(kind, size):
         last = size - 1
         lines.append(f"Static Function int Main() {{ R{last} x = New R{last}(); "
                      f"x.X=7; Return Read{last}(x) == 7 ? 0 : 1; }}")
+        return "\n".join(lines) + "\n"
+
+    if kind == "constants":
+        expected = 0
+        groups = []
+        for start in range(0, size, 32):
+            name = f"Constants{start}"
+            groups.append(name)
+            lines.append(f"Function int {name}() {{ int sum=0;")
+            for i in range(start, min(start + 32, size)):
+                text = f"value-{i:06d}"
+                lines.append(f'    sum += {100000 + i} + [int]({i}.25) + "{text}".Length();')
+                expected += 100000 + 2 * i + len(text)
+            lines.append("Return sum; }")
+        lines.append("Static Function int Main() { int total=0;")
+        lines.extend(f"total += {name}();" for name in groups)
+        lines.append(f"Return total == {expected} ? 0 : 1; }}")
         return "\n".join(lines) + "\n"
 
     globals_case = kind == "globals"
@@ -64,7 +81,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     rows = []
     cases = [("types", 2500, "obj"), ("calls", 512, "vm"), ("calls", 4000, "vm"),
-             ("globals", 512, "obj"), ("globals", 4000, "obj"), ("globals", 4000, "vm")]
+             ("globals", 512, "obj"), ("globals", 4000, "obj"), ("globals", 4000, "vm"),
+             ("constants", 4000, "vm")]
     for kind, size, mode in cases:
         name = f"{kind}-{size}"
         source = out / (name + ".kn")

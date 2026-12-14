@@ -88,7 +88,7 @@ Trusted Function void OpenSurface(Context.ExecutionContext ctx, int dst, int fir
 [IO.Kinal.VM.Stdlib.VmBuiltin(181, "IO.UI.RunMessages")]
 Trusted Function void Host_RunMessages(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    int result = Native.RunMessages();
+    int result = StudioReload == null ? Native.RunMessages() : RunReloadMessages(ctx);
     If (dst != 255) ctx.SetInt(dst, result);
 }
 

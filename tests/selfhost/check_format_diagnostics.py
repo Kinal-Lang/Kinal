@@ -30,6 +30,7 @@ def check_formatter(compiler: Path, stage0: Path, root: Path, out: Path) -> dict
         b"Unit A;\n// comment\nFunction int Main(){int x=2+3;If(x>2){Return x;}Else{Return 0;}}\n",
         'Unit Café;\r\n// café 雪\r\nFunction string Text(){Return "雪\\n café";}\r\n'.encode(),
         b"\xef\xbb\xbfUnit A;\nFunction void Main(){}\n",
+        b"// trailing spaces  \t\r\nUnit A; /* inline */ Function int Main(){Return 0;} // end\t ",
         b"/*hi*/Unit A;\nFunction int Main(){int[] a={1,2,3};For(int i=0;i<3;i++){a[i]+=i;}Return a[0];}\n",
         b"", b"//comment", b"\n\n\n", b"/*comment*/", b"\xef\xbb\xbf",
         b"Function void Main(){/*multi\nline*/Return;}\n",

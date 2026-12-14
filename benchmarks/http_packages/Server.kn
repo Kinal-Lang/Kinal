@@ -1,0 +1,25 @@
+Unit Benchmark.HttpServer;
+Get IO.Web;
+Get IO.Console;
+
+[IO.Web.Route("/small")]
+Trusted Static Function void Small(IO.Web.Context ctx)
+{
+    ctx.Response.Text("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+}
+
+[IO.Web.Route("/echo", IO.Web.HttpMethod.POST)]
+Trusted Static Function void Echo(IO.Web.Context ctx)
+{
+    ctx.Response.Text(ctx.Request.BodyText());
+}
+
+Trusted Static Function int Main(string[] args)
+{
+    If (args.Length() != 2) Return 2;
+    IO.Web.Server server = New IO.Web.Server([int](args[0]), "127.0.0.1");
+    server.UseStatic("/static", args[1]).RefreshRoutes().Start();
+    IO.Console.ReadLine();
+    server.Stop();
+    Return 0;
+}

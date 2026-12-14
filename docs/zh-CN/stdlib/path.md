@@ -2,6 +2,10 @@
 
 `IO.Path` 提供跨平台的文件路径拼接、分解和检查工具。大部分辅助函数处理路径文本，CurrentDirectory／Cwd 会查询主机工作目录。文本规范化不会验证路径是否存在。
 
+## 根目录与点文件
+
+Parent 和 Directory 保留直接子项的根目录。例如 /a 的父目录为 /，Windows 上 C:\a 的父目录为 C:\。文件名开头的单个点不构成扩展名。ChangeExtension(".env","bak") 返回 ".env.bak"。
+
 ## 导入
 
 ```kinal

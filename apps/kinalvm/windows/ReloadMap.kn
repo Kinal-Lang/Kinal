@@ -1,0 +1,159 @@
+Unit IO.Kinal.VM.Desktop;
+
+Get IO.Text;
+Get BC By IO.Kinal.VM.Bytecode;
+
+Function void RestartReload(string reason)
+{
+    Throw New IO.Error("restart", reason);
+}
+
+Class ReloadSignatures
+{
+    Public string Globals;
+    Public list ProtectedSlots;
+    Public dict Functions;
+    Public dict Types;
+
+    Public Constructor(string text)
+    {
+        Globals = "";
+        Functions = dict.Create();
+        Types = dict.Create();
+        list lines = IO.Text.Lines(text);
+        If (lines.Count() < 3 || [string](lines.Fetch(0)) != "kinal-reload-v1")
+            RestartReload("缺少兼容的热重载元数据。");
+        ProtectedSlots = IO.Text.Split([string](lines.Fetch(1)), ",");
+        Functions.Set("0", "__knc_entry");
+        string slot = "";
+        string key = "";
+        dict section = null;
+        For (int i = 2; i < lines.Count(); i++)
+        {
+            string line = [string](lines.Fetch(i));
+            If (IO.Text.StartsWith(line,"p ") || IO.Text.StartsWith(line,"c ") || IO.Text.StartsWith(line,"d "))
+            {
+                key += "\n" + line;
+                section.Set(slot,key);
+            }
+            ElseIf (IO.Text.StartsWith(line,"f ") || IO.Text.StartsWith(line,"t "))
+            {
+                int end = IO.Text.IndexOf(IO.Text.Slice(line,2,IO.Text.Length(line)-2)," ") + 2;
+                slot = IO.Text.Slice(line,2,end-2);
+                key = IO.Text.Slice(line,end+1,IO.Text.Length(line)-end-1);
+                section = IO.Text.StartsWith(line,"f ") ? Functions : Types;
+                section.Set(slot,key);
+            }
+            ElseIf (IO.Text.StartsWith(line,"g ")) Globals += line + "\n";
+        }
+    }
+}
+
+// Retain indices already embedded in live objects, closures, function pointers,
+// native bindings and parked stack frames. New signatures only append slots.
+Class ReloadSlots
+{
+    Public int[] Map;
+    Public string[] Keys;
+
+    Public Constructor(string[] previous,dict incoming,int count)
+    {
+        Keys = previous;
+        Map = {};
+        dict byKey = dict.Create();
+        For (int i = 0; i < Keys.Length(); i++)
+            If (!byKey.Contains(Keys[i])) byKey.Set(Keys[i],i);
+        dict used = dict.Create();
+        For (int i = 0; i < count; i++)
+        {
+            string key = [string](incoming.TryFetch([string](i),""));
+            If (key == "" || used.Contains(key))
+                RestartReload("函数或类型签名无法唯一匹配，请重新运行。");
+            used.Set(key,true);
+            int slot = [int](byKey.TryFetch(key,-1));
+            If (slot < 0)
+            {
+                slot = Keys.Length();
+                If (slot > 65535) RestartReload("热重载槽位已满，请重新运行。");
+                Keys = Keys.Add(key);
+            }
+            Map = Map.Add(slot);
+        }
+    }
+}
+
+Function string[] ReloadInitialKeys(dict signatures,int count)
+{
+    string[] keys = {};
+    For (int i = 0; i < count; i++) keys = keys.Add([string](signatures.Fetch([string](i))));
+    Return keys;
+}
+
+Function void RelocateOperand(byte[] code,int at,int[] slots)
+{
+    int original = BC.Program.ReadU16(code,at);
+    If (original < 0 || original >= slots.Length()) RestartReload("字节码引用了无效的热重载槽位。");
+    int slot = slots[original];
+    code[at] = [byte](slot & 255);
+    code[at+1] = [byte](slot >> 8);
+}
+
+Function void RelocateFunction(BC.FunctionInfo fn,ReloadSlots functions,ReloadSlots types)
+{
+    byte[] code = fn.Code;
+    int pc = 0;
+    While (pc < code.Length())
+    {
+        int op = [int](code[pc]);
+        int size = BC.Program.InstructionSize(op);
+        If (size <= 0 || pc + size > code.Length()) RestartReload("字节码指令无法重定位。");
+        If (op == [int](BC.OpCode.CallFunc) || op == [int](BC.OpCode.MakePtrFunc))
+            RelocateOperand(code,pc+2,functions.Map);
+        ElseIf (op == [int](BC.OpCode.CallRange) && code[pc+2] == 0)
+            RelocateOperand(code,pc+3,functions.Map);
+        ElseIf (op == [int](BC.OpCode.MakeFunc))
+        {
+            RelocateOperand(code,pc+2,types.Map);
+            If (code[pc+4] == 0) RelocateOperand(code,pc+5,functions.Map);
+        }
+        ElseIf (op == [int](BC.OpCode.NewObject)) RelocateOperand(code,pc+2,types.Map);
+        ElseIf (op == [int](BC.OpCode.IsType) && [int](code[pc+3]) == [int](BC.IsTargetKind.Type))
+            RelocateOperand(code,pc+4,types.Map);
+        ElseIf (op == [int](BC.OpCode.PushTry) && [int](code[pc+2]) == [int](BC.IsTargetKind.Type))
+            RelocateOperand(code,pc+3,types.Map);
+        pc += size;
+    }
+}
+
+Function BC.TypeInfo[] RelocateTypes(BC.TypeInfo[] live, BC.TypeInfo[] replacement,
+                                     ReloadSlots types, ReloadSlots functions)
+{
+    dict liveNames = dict.Create();
+    BC.TypeInfo[] result = {};
+    For (int i = 0; i < live.Length(); i++)
+    {
+        result = result.Add(live[i]);
+        liveNames.Set(live[i].Name,true);
+    }
+    While (result.Length() < types.Keys.Length()) result = result.Add(null);
+    For (int i = 0; i < replacement.Length(); i++)
+    {
+        BC.TypeInfo info = replacement[i];
+        int slot = types.Map[i];
+        If (info.BaseType >= 0) info.BaseType = types.Map[info.BaseType];
+        For (int n = 0; n < info.InterfaceTypes.Length(); n++) info.InterfaceTypes[n] = types.Map[info.InterfaceTypes[n]];
+        For (int n = 0; n < info.VTable.Length(); n++)
+            If (info.VTable[n] >= 0) info.VTable[n] = functions.Map[info.VTable[n]];
+        If (slot < live.Length())
+        {
+            BC.TypeInfo old = live[slot];
+            If (old.Name != info.Name || old.Kind != info.Kind || old.FieldCount != info.FieldCount ||
+                old.BaseType != info.BaseType || !EqualSlots(old.VTable,info.VTable) ||
+                !EqualSlots(old.InterfaceTypes,info.InterfaceTypes))
+                RestartReload("类型或虚方法表已变化，请重新运行。");
+        }
+        ElseIf (liveNames.Contains(info.Name)) RestartReload("对象字段已变化，请重新运行。");
+        result[slot] = info;
+    }
+    Return result;
+}

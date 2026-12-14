@@ -72,6 +72,45 @@ def check_function_names(compiler: Path, stage0: Path, out: Path, *, stage0_refe
         for mode, profile in [(["run"], "native"), (["vm", "run"], "vm")]:
             run([tool, *mode, "--project", manifest, "--profile", profile], 2)
 
+        first.write_text("""Unit Names;
+Class BaseMethods {
+    Public Function int Pick(int value) { Return value + 1; }
+    Public Static Function int Kind() { Return 3; }
+}
+Class ChildMethods By BaseMethods {
+    Public Function int Pick(string text) { Return 9; }
+    Public Function int Kind() { Return 7; }
+}
+Class Both {
+    Public Static Function int Score(int n) { Return n + 1; }
+    Public Function int Score(string text) { Return 22; }
+}
+[Overload] [SymbolName("ReadNumber")] Function int Read(int x) { Return x + 1; }
+[Overload] [SymbolName("ReadFunction")] Function int Read(Object.Function f) { Return [int](f(5)); }
+Function int Digits(int a=1, int b=2, int c=3) { Return a*100+b*10+c; }
+[Variadic] Function int Size(int head, int[] rest) { Return head+rest.Length()+rest[rest.Length()-1]; }
+Static Function int Main() {
+    If (Digits(7, c=9) != 729 || Digits(c=8, b=7) != 178) Return 5;
+    If (Size(WIDE_ARGUMENTS) != 392) Return 6;
+    ChildMethods child = New ChildMethods();
+    If (child.Pick(4) != 5 || child.Pick("x") != 9) Return 1;
+    If (ChildMethods.Kind() != 3 || child.Kind() != 7) Return 2;
+    Both item = New Both();
+    If (Both.Score(5) != 6 || item.Score("x") != 22) Return 3;
+    int offset = 6;
+    Return Read(Function int(int n) { Return n + offset; }) == 11 ? 0 : 4;
+}
+""".replace("WIDE_ARGUMENTS", ", ".join(str(i % 11) for i in range(384))), encoding="utf-8")
+        second.write_text("Unit Names;\n", encoding="utf-8")
+        for mode, profile in [(["run"], "native"), (["vm", "run"], "vm")]:
+            run([tool, *mode, "--project", manifest, "--profile", profile])
+        if label == "selfhost":
+            ir = work / "overloads.ll"
+            run([tool, "build", "--project", manifest, "--profile", "native", "--emit", "ir", "-o", ir])
+            literals = [line for line in ir.read_text(encoding="utf-8").splitlines()
+                        if line.startswith("define i64 @__kn_sh_Names___local_function_")]
+            assert len(literals) == 1, literals
+
         # Both files can contribute a Main and a same-named helper to distinct Units.
         # Only executable emission needs a unique entry.
         helper = "Function int Value() { Return 23; }\n"

@@ -1,0 +1,14 @@
+Unit Tests.Negative;
+Get IO.Console;
+
+Function void Edit(int[][] rows) { rows[0] = {1, 2, 3, 4}; }
+
+Static Function int Main()
+{
+    int[2][1] a = {{7, 8}};
+    int[][] rows = a;
+    Edit(rows);
+    IO.Console.PrintLine(a[0].TypeOf());
+    IO.Console.PrintLine(a[0].Length());
+    Return 0;
+}

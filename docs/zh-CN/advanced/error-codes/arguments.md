@@ -1,10 +1,13 @@
 # 参数相关诊断
 
-函数、方法、构造函数和命名参数相关诊断。
+参数绑定规则见[函数](../../language/functions.md)。下列示例使用 `int[] ids = {1, 2};` 和以下声明。
 
-本页记录预注册模板。正确示例展示支持的写法；触发形态用于说明规则或解析状态，可能依赖外围声明，或在当前 C 编译器中先报告其他诊断。
+```kinal
+Function int Add(int left, int right = 0) { Return left + right; }
 
----
+[Variadic]
+Function int Count(int start = 0, int[] values) { Return start + values.Length(); }
+```
 
 ## 错误码目录
 
@@ -15,159 +18,63 @@
 | `E-ARG-00003` | Invalid Named Argument | Named arguments are not supported for this callable |
 | `E-ARG-00004` | Invalid Named Argument | Named arguments are not supported for constructors |
 | `E-ARG-00005` | Duplicate Named Argument | Duplicate named argument |
-
----
+| `E-ARG-00006` | Invalid Expand | Expand is only valid in the variadic tail of a call |
+| `E-ARG-00007` | Invalid Expand | Expected an array after Expand |
+| `E-ARG-00008` | Invalid Expand | Array element type does not match the variadic parameter |
+| `E-ARG-00009` | Invalid Variadic | Use an unsized array for the final variadic parameter |
+| `E-ARG-00010` | Invalid Variadic | The variadic parameter cannot have a default value |
+| `E-ARG-00011` | Invalid Named Argument | Only fixed parameters can be named in a variadic call |
+| `E-ARG-00012` | Invalid Expand | Expand needs hosted array storage |
+| `E-ARG-00013` | Invalid Named Argument | Place named parameters before Expand |
 
 ## E-ARG-00001 — Argument Count
 
-- 级别：错误
-- 默认详情：Wrong number of arguments
-- 说明：调用点传入的参数个数和签名不一致。
-
-错误示例：
-
-```kinal
-string text = "a";
-int length = text.Length(1);
-```
-
-正确示例：
-
-```kinal
-string text = "a";
-int length = text.Length();
-```
-
-原因：编译器在重载解析后找到了目标函数，但调用点提供的实参数量仍然不匹配。
-
-修复方式：核对函数、方法或构造函数签名，补齐缺失参数、删除多余参数，或为遗漏参数提供默认值。
-
----
+`Add()` 缺少必填的 `left`，可改为 `Add(1)`。同时检查实参是否过多。可变部分可以为空，必填的固定参数仍需传值。
 
 ## E-ARG-00002 — Invalid Named Argument
 
-- 级别：错误
-- 默认详情：Positional argument cannot follow named argument
-- 说明：一旦开始使用命名参数，后续实参也必须继续使用命名形式。
-
-错误示例：
-
-```kinal
-Function string Format(string text, int indent = 0, bool uppercase = false)
-{
-    Return text;
-}
-
-Format(text = "hello", true);
-```
-
-正确示例：
-
-```kinal
-Function string Format(string text, int indent = 0, bool uppercase = false)
-{
-    Return text;
-}
-
-Format(text = "hello", uppercase = true);
-```
-
-原因：命名参数会改变参数匹配规则；如果后面再回到位置参数，编译器无法可靠判断每个值要绑定到哪个形参。
-
-修复方式：要么全部使用位置参数，要么在第一个命名参数之后全部改为命名参数。
-
----
+将 `Add(left = 1, 2)` 改为 `Add(left = 1, right = 2)` 或 `Add(1, 2)`。命名实参之后不能传普通位置实参，可变参数调用仍能使用 `Expand`。
 
 ## E-ARG-00003 — Invalid Named Argument
 
-- 级别：错误
-- 默认详情：Named arguments are not supported for this callable
-- 说明：当前可调用目标不支持命名参数调用。
-
-错误示例：
-
-```kinal
-Get IO.Type.any;
-
-bool result = IO.Type.any.IsNull(value = null);
-```
-
-正确示例：
-
-```kinal
-Get IO.Type.any;
-
-bool result = IO.Type.any.IsNull(null);
-```
-
-原因：并非所有调用目标都暴露了可按名称绑定的参数信息；某些内置调用、函数对象或特定调用路径只接受位置参数。
-
-修复方式：改用位置参数；如果确实需要命名调用，改成支持命名参数的普通函数签名。
-
----
+通过函数值调用时按位置传参。若 `fn` 保存 `Add`，应写 `fn(1, 2)`。需要按名称传参时可直接调用 `Add(left = 1, right = 2)`。
 
 ## E-ARG-00004 — Invalid Named Argument
 
-- 级别：错误
-- 默认详情：Named arguments are not supported for constructors
-- 说明：构造函数调用当前不接受命名参数。
-
-错误示例：
-
-```kinal
-Class Pair
-{
-    Public Constructor(int left, int right)
-    {
-    }
-}
-
-Pair p = New Pair(left = 1, right = 2);
-```
-
-正确示例：
-
-```kinal
-Class Pair
-{
-    Public Constructor(int left, int right)
-    {
-    }
-}
-
-Pair p = New Pair(1, 2);
-```
-
-原因：构造阶段的参数绑定规则与普通函数不同，当前前端没有把命名参数分发扩展到 `New` 调用路径。
-
-修复方式：按构造函数形参顺序传入位置参数；如果需要更可读的构造方式，可以提供静态工厂函数。
-
----
+此模板保留用于旧版编译器。当前构造函数支持按声明中的形参名调用。若声明为 `Public Constructor(int left, int right)`，可以写 `New Pair(right = 2, left = 1)`。旧工具链可改用 `New Pair(1, 2)`。
 
 ## E-ARG-00005 — Duplicate Named Argument
 
-- 级别：错误
-- 默认详情：Duplicate named argument
-- 说明：同一个命名参数在一次调用中只能出现一次。
+`Add(left = 1, left = 2)` 重复绑定了 `left`。改为 `Add(left = 1, right = 2)`，同时检查之前的位置实参是否已占用同一形参。
 
-错误示例：
+## E-ARG-00006 — Invalid Expand
 
-```kinal
-Function int Add(int left, int right = 0) { Return left + right; }
+`Add(Expand ids)` 不能展开填充固定形参。改用 `Add(ids[0], ids[1])`，或选择支持可变参数的目标，如 `Count(Expand ids)`。
 
-IO.Type.Object.Function fn = Add;
-int result = fn(left = 1, left = 2);
-```
+## E-ARG-00007 — Invalid Expand
 
-正确示例：
+`Expand` 后需要数组表达式。若 `n` 是 `int`，将 `Count(0, Expand n)` 改为 `Count(0, n)`。
 
-```kinal
-Function int Add(int left, int right = 0) { Return left + right; }
+## E-ARG-00008 — Invalid Expand
 
-IO.Type.Object.Function fn = Add;
-int result = fn(left = 1, right = 2);
-```
+`Count` 的末尾形参收集整数。可以展开 `int[]` 或 `int[2]`。其他类型的元素需要先显式转换。
 
-原因：同一个形参被重复赋值会让调用语义不明确，编译器无法判断最后应采用哪个值。
+## E-ARG-00009 — Invalid Variadic
 
-修复方式：确保每个命名形参最多出现一次；如果只是要覆盖默认值，只保留一个绑定。
+末尾形参应写成 `int[] values`。`int[2]` 这样的固定长度无法表示任意数量的实参。调用处仍可以展开定长数组。
+
+## E-ARG-00010 — Invalid Variadic
+
+去掉可变形参的默认值。调用 `Count()` 时，`values` 已经是空数组。固定形参 `start` 可以保留默认值。
+
+## E-ARG-00011 — Invalid Named Argument
+
+可以写 `Count(start = 1, Expand ids)`。可变形参不能写成 `values = ids`。若要按名称传入整个数组，使用普通数组形参。
+
+## E-ARG-00012 — Invalid Expand
+
+`Expand` 依赖 Hosted 环境为合并的数组提供存储。[裸机代码](../freestanding.md)可以用普通数组形参直接接收 `ids`。
+
+## E-ARG-00013 — Invalid Named Argument
+
+`Count(Expand ids, start = 1)` 在可变部分使用了命名实参。将它移到第一次展开之前，写成 `Count(start = 1, Expand ids)`。

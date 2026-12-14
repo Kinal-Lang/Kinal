@@ -31,6 +31,12 @@ Project KinalVM
         }
     }
 
+    Profile "vm"
+    {
+        Source { Entry = "src/Main.kn"; Sets = ["vm"]; Mode = ReachableUnits; }
+        Build { Backend = VM; Environment = Hosted; Output = "../../out/kinalvm/kinalvm.knc"; }
+    }
+
     Lsp
     {
         Profile = "release";

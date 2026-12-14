@@ -37,7 +37,7 @@ Class VmPacker
         byte[94] pe; // signature, COFF header, optional header through Subsystem
         If (size < 158 || IO.Kinal.Compiler.Core.NativeIO.ReadBytes(dos, 1, 64, input) != 64 ||
             dos[0] != 77 || dos[1] != 90) Return false;
-        u32 offset = [u32](dos[60]) | ([u32](dos[61]) << 8) | ([u32](dos[62]) << 16) | ([u32](dos[63]) << 24);
+        u32 offset = [u32]([u32](dos[60]) | ([u32](dos[61]) << 8) | ([u32](dos[62]) << 16) | ([u32](dos[63]) << 24));
         If (offset < 64 || offset > [u32](size - 94)) Return false;
         If (IO.Kinal.Compiler.Core.NativeIO.WriteBytes(dos, 1, 64, output) != 64 ||
             !This.CopyBytes(input, output, [int](offset) - 64) ||

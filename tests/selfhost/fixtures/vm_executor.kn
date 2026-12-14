@@ -32,7 +32,7 @@ Trusted Static Function int Main(string[] args)
             !IO.Text.Contains(error.Message, args[4]) ||
             !IO.Text.Contains(error.Message, "99.8.7")) Return 11;
     }
-    compiler.Compile("Static Function int Main() { Return 23; }");
+    compiler.Compile("Static Function int Main() { Var a = [c]\"abc\"; a[0] = 'z'; Return [int](a[0]) - 99; }");
     If (compiler.Run() != 23) Return 12;
     vm.Knc = compiler.Knc;
     If (vm.Run() != 23) Return 13;

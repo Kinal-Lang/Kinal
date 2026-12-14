@@ -1,0 +1,67 @@
+Unit IO.Random;
+Get IO.Error;
+Get IO.File;
+Get IO.Kinal.Runtime;
+Get Native By IO.Kinal.Runtime.Native;
+
+// Separate OS entropy source. Never substitute pseudo-random bytes on failure.
+[IO.Kinal.Runtime.KncIntrinsic(322)]
+Trusted Function byte[] SecureBytes(int count)
+{
+    If (count < 0 || count > 2147483647) Throw New IO.Error("IO.Random", "Invalid byte count");
+    byte* data = Native.RandomBytes([u64](count));
+    If (data == null) Throw New IO.Error("IO.Random", "System randomness unavailable");
+    Return IO.File.__TakeBytes(data, [u64](count));
+}
+
+Trusted Function int SecureSeed()
+{
+    byte[] data = SecureBytes(8);
+    u64 value = 0;
+    For (int i = 0; i < 8; i++) value = (value << 8) | [u64](data[i]);
+    Return [int](value);
+}
+
+// SplitMix64. Each generator has independent deterministic state.
+Public Class Generator
+{
+    Private u64 State;
+    Public Constructor(int seed) { State = [u64](seed); }
+
+    Public Function u64 NextUInt64()
+    {
+        State += [u64](0x9e3779b97f4a7c15);
+        u64 z = State;
+        z = (z ^ (z >> 30)) * [u64](0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)) * [u64](0x94d049bb133111eb);
+        Return z ^ (z >> 31);
+    }
+
+    Public Function int NextInt(int minimum, int maximum)
+    {
+        If (minimum >= maximum) Throw New IO.Error("IO.Random", "Empty range");
+        u64 span = [u64](maximum) - [u64](minimum);
+        u64 threshold = ([u64](0) - span) % span;
+        u64 value = NextUInt64();
+        While (value < threshold) value = NextUInt64();
+        Return [int]([u64](minimum) + value % span);
+    }
+
+    Public Function float NextFloat()
+    {
+        Return [float]([int](NextUInt64() >> 11)) / 9007199254740992.0;
+    }
+
+    Public Function void Shuffle(list values)
+    {
+        For (int i = values.Count() - 1; i > 0; i--)
+        {
+            int j = NextInt(0, i + 1);
+            any value = values.Fetch(i);
+            values.Set(i, values.Fetch(j));
+            values.Set(j, value);
+        }
+    }
+}
+
+Trusted Function Generator Create() { Return New Generator(SecureSeed()); }

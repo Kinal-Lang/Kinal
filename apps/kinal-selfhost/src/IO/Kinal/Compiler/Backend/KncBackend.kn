@@ -2,6 +2,7 @@ Unit IO.Kinal.Compiler.Backend.KncBackend;
 
 Get IO.Text;
 Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Compiler.Lex.Token;
 Get IO.Kinal.Compiler.Syntax.Nodes;
 Get IO.Kinal.Compiler.Syntax.SyntaxTree;
 Get IO.Kinal.Compiler.Types.TypeSymbol;
@@ -93,40 +94,41 @@ Class KncLoopContext
 
 Class KncRecordBinding
 {
-    Public string Name;
     Public int Ordinal;
     Public int Position;
     Public list Patches;
-    Public KncRecordBinding Next;
-    Public Safe Constructor(string name, int ordinal)
+    Public Safe Constructor(int ordinal)
     {
-        This.Name = name; This.Ordinal = ordinal; This.Position = -1;
-        This.Patches = list.Create(); This.Next = null;
+        This.Ordinal = ordinal;
+        This.Position = -1;
     }
 }
 Class KncBlockBinding
 {
-    Public string Name;
-    Public HirStatement Body;
-    Public KncRecordBinding FirstRecord;
-    Public KncRecordBinding LastRecord;
-    Public int RecordCount;
-    Public int StartPosition;
+    Public list Records;
+    Public int DispatchRegister;
+    Public int DispatchScratch;
+    Public list DispatchPatches;
     Public int UntilRegister;
     Public int TryDepth;
     Public list EndPatches;
-    Public KncBlockBinding Next;
-    Public Safe Constructor(string name, HirStatement body)
+    Public Safe Constructor()
     {
-        This.Name = name; This.Body = body; This.FirstRecord = null;
-        This.LastRecord = null; This.RecordCount = 0; This.StartPosition = -1;
-        This.UntilRegister = -1; This.TryDepth = 0; This.EndPatches = list.Create(); This.Next = null;
+        This.Records = list.Create();
+        This.DispatchPatches = list.Create();
+        This.UntilRegister = -1; This.TryDepth = 0; This.EndPatches = list.Create();
     }
-    Public Safe Function KncRecordBinding FindRecord(string name)
+    Public Safe Function void AddRecord(KncRecordBinding record)
     {
-        KncRecordBinding record = This.FirstRecord;
-        While (record != null) { If (record.Name == name) Return record; record = record.Next; }
-        Return null;
+        // Target-condition folding can leave gaps in the source ordinals.
+        While (This.Records.Count() < record.Ordinal) This.Records.Add(null);
+        This.Records.Set(record.Ordinal - 1, record);
+    }
+
+    Public Safe Function KncRecordBinding FindRecord(int ordinal)
+    {
+        If (ordinal <= 0 || ordinal > This.Records.Count()) Return null;
+        Return [KncRecordBinding](This.Records.Fetch(ordinal - 1));
     }
 }
 
@@ -136,7 +138,6 @@ Class KncFunctionContext
     Public KncFunctionRecord Record;
     Public KncLocalBinding FirstLocal;
     Public KncLoopContext Loop;
-    Public KncBlockBinding FirstBlock;
     Public KncBlockBinding ActiveBlock;
     Public int NextRegister;
     Public int NullRegister;
@@ -148,7 +149,6 @@ Class KncFunctionContext
         This.Record = record;
         This.FirstLocal = null;
         This.Loop = null;
-        This.FirstBlock = null;
         This.ActiveBlock = null;
         This.NextRegister = 0;
         This.NullRegister = -1;
@@ -168,11 +168,13 @@ Class KncFunctionContext
             This.Record.RegisterCount = This.NextRegister;
         Return result;
     }
-    Public Safe Function void AddLocal(ValueSymbol symbol)
+    Public Safe Function void AddLocal(ValueSymbol symbol, bool scoped = false)
     {
         If (symbol == null || This.FindLocal(symbol) >= 0) Return;
         KncLocalBinding binding = New KncLocalBinding(symbol, This.Allocate());
-        This.Record.SetRegisterName(binding.Register, symbol.Name);
+        If (scoped) This.Record.AddComment(This.Record.Code.Count,
+            "block local r" + [string](binding.Register) + "(" + symbol.Name + ")");
+        Else This.Record.SetRegisterName(binding.Register, symbol.Name);
         binding.Next = This.FirstLocal;
         This.FirstLocal = binding;
     }
@@ -253,6 +255,8 @@ Class KncTypeBinding
 
 Class KncBackend
 {
+    Private HirExpression GuardInput;
+    Private KncValue GuardValue;
     Public SemanticCompilation Semantics;
     Public KncProgram Program;
     Public string Error;
@@ -261,10 +265,24 @@ Class KncBackend
     Public KncGlobalBinding FirstGlobal;
     Public KncTypeBinding FirstType;
     Public bool EnableSuperloop;
+    Public bool IncludeStudioLayout;
     Private bool Lowered;
     Private HirDefinitionIndex Definitions;
     Private list FunctionBindings;
     Private list GlobalBindings;
+    Private dict DelegateSlots;
+
+    Private Safe Function int DelegateSlot(FunctionSymbol fn)
+    {
+        If (fn.Declaration.Abi == "C") { This.Fail("C ABI delegates require Native"); Return 0; }
+        If (This.DelegateSlots == null) This.DelegateSlots = dict.Create();
+        string name = fn.QualifiedName();
+        If (This.DelegateSlots.Contains(name)) Return [int](This.DelegateSlots.Fetch(name));
+        int slot = This.Program.GlobalCount;
+        This.Program.GlobalCount = slot + 1;
+        This.DelegateSlots.Set(name,slot);
+        Return slot;
+    }
     Public Safe Constructor(SemanticCompilation semantics)
     {
         This.Semantics = semantics;
@@ -332,48 +350,14 @@ Class KncBackend
     }
     Public Safe Function string Unquote(string raw)
     {
-        int length = IO.Text.Length(raw);
-        If (length >= 2 && IO.Text.StartsWith(raw, "\"") && IO.Text.EndsWith(raw, "\""))
-            Return IO.Text.Slice(raw, 1, length - 2);
-        Return raw;
+        Return IO.Kinal.Compiler.Lex.Token.Unquote(raw);
     }
+
     Public Safe Function string DecodeString(string raw)
     {
-        char[] chars = This.Unquote(raw).ToChars();
-        string result = "";
-        int i = 0;
-        While (i < chars.Length())
-        {
-            int value = [int](chars[i]);
-            If (value == 92 && i + 1 < chars.Length())
-            {
-                i = i + 1;
-                int escaped = [int](chars[i]);
-                If (escaped == 110) value = 10;
-                ElseIf (escaped == 114) value = 13;
-                ElseIf (escaped == 116) value = 9;
-                ElseIf (escaped == 98) value = 8;
-                ElseIf (escaped == 48) value = 0;
-                Else value = escaped;
-            }
-            result = result + [string]([char](value));
-            i = i + 1;
-        }
-        Return result;
+        Return IO.Kinal.Compiler.Lex.Token.DecodeString(raw);
     }
-    Public Safe Function i64 EnumValue(TypeSymbol type, string target)
-    {
-        i64 value = 0;
-        EnumMemberDecl member = type.Declaration.FirstEnumMember;
-        While (member != null)
-        {
-            If (member.HasConstantValue) value = member.ConstantValue;
-            If (IO.Text.EndsWith(target, "." + member.Name) || target == member.Name) Return value;
-            value = value + 1;
-            member = member.Next;
-        }
-        Return 0;
-    }
+
     Public Safe Function HirFunction FindHir(FunctionSymbol symbol)
     {
         Return This.Definitions.FindFunction(symbol);
@@ -486,13 +470,30 @@ Class KncBackend
         This.Fail("missing global binding");
         Return 0;
     }
-    Public Safe Function void AllocateLocals(KncFunctionContext context, HirStatement statement)
+    Public Safe Function bool ContainsRecord(HirStatement statement)
     {
         While (statement != null)
         {
-            context.AddLocal(statement.DeclaredSymbol);
+            If (statement.Kind == [int](StatementKind.Record)) Return true;
+            If (This.ContainsRecord(statement.FirstChild) || This.ContainsRecord(statement.ElseBranch)) Return true;
+            statement = statement.Next;
+        }
+        Return false;
+    }
+    Public Safe Function void AllocateLocals(KncFunctionContext context, HirStatement statement, bool scoped = false)
+    {
+        While (statement != null)
+        {
+            ValueSymbol symbol = statement.DeclaredSymbol;
+            If (!scoped || statement.Kind != [int](StatementKind.Variable) ||
+                symbol == null || symbol.IsCaptured || symbol.AddressTaken)
+                context.AddLocal(symbol);
             This.AllocateLocals(context, statement.Initializer);
-            This.AllocateLocals(context, statement.FirstChild);
+            // A Jump into a scope can bypass its declarations. Keep those slots
+            // dedicated, like locals whose addresses or captured cells escape.
+            This.AllocateLocals(context, statement.FirstChild, statement != context.Binding.Hir.Body &&
+                statement.Kind == [int](StatementKind.Block) &&
+                !This.ContainsRecord(statement.FirstChild));
             This.AllocateLocals(context, statement.ElseBranch);
             statement = statement.Next;
         }
@@ -663,7 +664,38 @@ Class KncBackend
         If (This.IsInteger(target))
         {
             If (sourceKind == [int](TypeKind.FloatType))
+            {
+                float limit = This.Semantics.IntegerCastLimit(target);
+                float lower = This.IsUnsigned(target) ? 0.0 : -limit;
+                TypeSymbol boolean = This.Semantics.Primitive("bool");
+                KncValue lo = This.BinaryOp(context, KncOpCode.GeFloat, value,
+                    This.Float(context, lower, value.Type), boolean);
+                int invalid = This.Branch(context, KncOpCode.JumpIfFalse, lo.Register);
+                KncValue hi = This.BinaryOp(context, KncOpCode.LtFloat, value,
+                    This.Float(context, limit, value.Type), boolean);
+                int valid = This.Branch(context, KncOpCode.JumpIfTrue, hi.Register);
+                This.Patch(context, invalid);
+                This.InvalidCast(context, value.Type, target);
+                This.Patch(context, valid);
+                // Keep the existing KNC ABI. Reduce the high half into signed range
+                // before conversion, then restore bit 63 exactly.
+                If (This.IsUnsigned(target) && This.IntegerBits(target) == 64)
+                {
+                    KncValue boundary = This.Float(context, 9223372036854775808.0, This.Semantics.Primitive("float"));
+                    KncValue high = This.BinaryOp(context, KncOpCode.GeFloat, value, boundary, This.Semantics.Primitive("bool"));
+                    int low = This.Branch(context, KncOpCode.JumpIfFalse, high.Register);
+                    KncValue delta = This.BinaryOp(context, KncOpCode.SubFloat, value, boundary, boundary.Type);
+                    KncValue integer = This.UnaryOp(context, KncOpCode.FloatToInt, delta, target);
+                    KncValue result = This.BinaryOp(context, KncOpCode.AddInt, integer,
+                        This.Integer(context, [i64](0x8000000000000000)), target);
+                    int done = This.EmitJump(context);
+                    This.Patch(context, low);
+                    This.Op2(context, KncOpCode.FloatToInt, result.Register, value.Register);
+                    This.Patch(context, done);
+                    Return result;
+                }
                 value = This.UnaryOp(context, KncOpCode.FloatToInt, value, This.Semantics.Primitive("int"));
+            }
             ElseIf (sourceKind == [int](TypeKind.BoolType))
                 value = This.UnaryOp(context, KncOpCode.BoolToInt, value, This.Semantics.Primitive("int"));
             ElseIf (sourceKind == [int](TypeKind.StringType))
@@ -727,7 +759,6 @@ Class KncBackend
         If (type.Kind == [int](TypeKind.FloatType)) Return This.Float(context, 0.0, type);
         int register = context.Allocate();
         If (type.Kind == [int](TypeKind.BoolType)) This.Op2(context, KncOpCode.LoadBool, register, 0);
-        ElseIf (type.Kind == [int](TypeKind.StringType)) This.SlotOp(context, KncOpCode.LoadString, register, This.Program.InternString(""));
         ElseIf (type.Kind == [int](TypeKind.ArrayType) || type.Kind == [int](TypeKind.PackageType))
         {
             int count = type.Kind == [int](TypeKind.PackageType) ? type.PackageCount : (type.ArrayLength < 0 ? 0 : type.ArrayLength);
@@ -759,7 +790,7 @@ Class KncBackend
     {
         If (expression.Target == "__target_string") Return This.String(context, expression.Name);
         If (expression.Target == "__target_integer") Return This.Cast(context, This.Integer(context, This.Semantics.IntegerLiteralValue(expression.Name)), expression.Type);
-        If (This.Semantics.IsEnumType(expression.Type)) Return This.Cast(context, This.Integer(context, This.EnumValue(expression.Type, expression.Target)), expression.Type);
+        If (This.Semantics.IsEnumType(expression.Type)) Return This.Cast(context, This.Integer(context, This.Semantics.EnumValue(expression.Type, expression.Target)), expression.Type);
         If (expression.Syntax == null) Return This.Default(context, expression.Type);
         int kind = expression.Syntax.Kind;
         If (kind == [int](ExpressionKind.Null) && expression.Name == "default")
@@ -851,11 +882,90 @@ Class KncBackend
         }
         Return result;
     }
+    // Hold operand values across argument evaluation. Wide calls spill to a
+    // temporary VM array instead of consuming one register per argument.
+    Private Trusted Function KncValue ExpandedArray(KncFunctionContext context, HirExpression expression,
+                                                     TypeSymbol type, int count)
+    {
+        TypeSymbol element = type.ElementType;
+        int result = context.Allocate();
+        KncValue length = This.Integer(context, 0);
+        KncValue one = This.Integer(context, 1);
+        int staging = -1;
+        If (count > 16)
+        {
+            staging = context.Allocate();
+            This.Op3(context, KncOpCode.NewArray, staging, This.Integer(context, count).Register, 0);
+        }
+        int first = context.NextRegister;
+        HirExpression item = expression.FirstArgument;
+        For (int operand = 0; operand < count && !This.Failed(); operand++)
+        {
+            int slot = context.Allocate();
+            KncValue value = This.Expression(context, item);
+            If (!item.IsExpansion) value = This.Cast(context, This.CopyValue(context, value), element);
+            If (item.IsExpansion)
+            {
+                int size = context.Allocate();
+                This.Op2(context, KncOpCode.ArrayLength, size, value.Register);
+                This.Op3(context, KncOpCode.AddInt, length.Register, length.Register, size);
+            }
+            Else This.Op3(context, KncOpCode.AddInt, length.Register, length.Register, one.Register);
+            If (staging >= 0)
+                This.Op3(context, KncOpCode.StoreIndex, staging, This.Integer(context, operand).Register, value.Register);
+            Else This.Op2(context, KncOpCode.Move, slot, value.Register);
+            context.NextRegister = staging >= 0 ? first : slot + 1;
+            item = item.Next;
+        }
+        This.Op3(context, KncOpCode.NewArray, result, length.Register, This.ValueKind(element));
+        KncValue offset = This.Integer(context, 0);
+        int mark = context.NextRegister;
+        item = expression.FirstArgument;
+        For (int i = 0; i < count && !This.Failed(); i++)
+        {
+            int source = first + i;
+            If (staging >= 0)
+            {
+                source = context.Allocate();
+                This.Op3(context, KncOpCode.LoadIndex, source, staging, This.Integer(context, i).Register);
+            }
+            If (item.IsExpansion)
+            {
+                KncValue index = This.Integer(context, 0);
+                int size = context.Allocate();
+                This.Op2(context, KncOpCode.ArrayLength, size, source);
+                int start = context.Record.Code.Count;
+                int more = context.Allocate();
+                This.Op3(context, KncOpCode.LtInt, more, index.Register, size);
+                int end = This.Branch(context, KncOpCode.JumpIfFalse, more);
+                int entry = context.Allocate();
+                This.Op3(context, KncOpCode.LoadIndex, entry, source, index.Register);
+                KncValue value = This.CopyValue(context, New KncValue(entry, item.Type.ElementType));
+                This.Op3(context, KncOpCode.StoreIndex, result, offset.Register, This.Cast(context, value, element).Register);
+                This.Op3(context, KncOpCode.AddInt, offset.Register, offset.Register, one.Register);
+                This.Op3(context, KncOpCode.AddInt, index.Register, index.Register, one.Register);
+                int back = This.EmitJump(context);
+                context.Record.Code.PatchU16(back, start);
+                This.Patch(context, end);
+            }
+            Else
+            {
+                This.Op3(context, KncOpCode.StoreIndex, result, offset.Register, source);
+                This.Op3(context, KncOpCode.AddInt, offset.Register, offset.Register, one.Register);
+            }
+            context.NextRegister = mark;
+            item = item.Next;
+        }
+        context.NextRegister = result + 1;
+        Return New KncValue(result, type);
+    }
+
     Public Trusted Function KncValue ArrayLiteral(KncFunctionContext context, HirExpression expression, TypeSymbol type)
     {
         int count = 0;
         HirExpression item = expression.FirstArgument;
         While (item != null) { count = count + 1; item = item.Next; }
+        If (expression.HasExpansion) Return This.ExpandedArray(context, expression, type, count);
         If (expression.HasArrayStorageBound && type.ArrayLength > count) count = type.ArrayLength;
         KncValue length = This.Integer(context, count);
         int register = context.Allocate();
@@ -895,6 +1005,9 @@ Class KncBackend
             This.Fail("unbound local " + expression.Target);
             Return New KncLocation(0, 0, 0, expression.Type);
         }
+        If (expression.Kind == [int](HirExpressionKind.Delegate))
+            Return New KncLocation(1, 0, This.DelegateSlot(expression.Function),
+                This.Semantics.FindExactType("IO.Type.Object.Function"));
         If (expression.Kind == [int](HirExpressionKind.Global))
             Return New KncLocation(1, 0, This.GlobalIndex(expression.Symbol), expression.Type);
         If (expression.Kind == [int](HirExpressionKind.PropertyAccess))
@@ -1062,6 +1175,35 @@ Class KncBackend
         If (resultType.Name == "char") result.Type = This.Semantics.Primitive("int");
         Return This.Cast(context, result, resultType);
     }
+    Private Trusted Function KncValue StringJoin(KncFunctionContext context, HirExpression expression)
+    {
+        int first = context.NextRegister;
+        int count = 0;
+        HirExpression part = expression.FirstArgument;
+        While (part != null && !This.Failed())
+        {
+            // Leave scratch space for later calls in long interpolations.
+            If (count >= 2 && context.NextRegister >= 224)
+            {
+                This.Op3(context, KncOpCode.ConcatRange, first, first, count);
+                context.NextRegister = first + 1;
+                count = 1;
+            }
+            KncValue value = This.Expression(context, part.DirectTextValue() ? part.Left : part);
+            // Snapshot local registers before the next operand can rebind them.
+            If (value.Register != first + count)
+            {
+                int slot = context.Allocate();
+                This.Op2(context, KncOpCode.Move, slot, value.Register);
+            }
+            count++;
+            part = part.Next;
+        }
+        This.Op3(context, KncOpCode.ConcatRange, first, first, count);
+        context.NextRegister = first + 1;
+        Return New KncValue(first, expression.Type);
+    }
+
     Public Trusted Function KncValue Binary(KncFunctionContext context, HirExpression expression)
     {
         TokenKind op = expression.Operator;
@@ -1152,17 +1294,34 @@ Class KncBackend
     }
     Public Trusted Function KncValue Conditional(KncFunctionContext context, HirExpression expression)
     {
-        KncValue condition = This.Cast(context, This.Expression(context, expression.Left), This.Semantics.Primitive("bool"));
+        KncValue input = This.Expression(context, expression.Left);
+        KncValue condition = expression.NullGuard ?
+            This.BinaryOp(context, KncOpCode.Ne, input,
+                New KncValue(context.NullRegister, This.Semantics.Primitive("any")), This.Semantics.Primitive("bool")) :
+            This.Cast(context, input, This.Semantics.Primitive("bool"));
         int result = context.Allocate();
         int mark = context.NextRegister;
         int alternative = This.Branch(context, KncOpCode.JumpIfFalse, condition.Register);
-        KncValue left = This.Cast(context, This.Expression(context, expression.Right), expression.Type);
-        This.Op2(context, KncOpCode.Move, result, left.Register);
+        HirExpression savedInput = This.GuardInput;
+        KncValue savedValue = This.GuardValue;
+        If (expression.NullGuard)
+        {
+            This.GuardInput = expression.Left;
+            This.GuardValue = input;
+        }
+        KncValue left = This.Expression(context, expression.Right);
+        This.GuardInput = savedInput;
+        This.GuardValue = savedValue;
+        bool empty = expression.Type.Kind == [int](TypeKind.VoidType);
+        If (!empty) This.Op2(context, KncOpCode.Move, result, This.Cast(context, left, expression.Type).Register);
         int end = This.EmitJump(context);
         This.Patch(context, alternative);
         context.NextRegister = mark;
-        KncValue right = This.Cast(context, This.Expression(context, expression.Third), expression.Type);
-        This.Op2(context, KncOpCode.Move, result, right.Register);
+        If (expression.Third != null)
+        {
+            KncValue right = This.Expression(context, expression.Third);
+            If (!empty) This.Op2(context, KncOpCode.Move, result, This.Cast(context, right, expression.Type).Register);
+        }
         This.Patch(context, end);
         context.NextRegister = mark;
         Return New KncValue(result, expression.Type);
@@ -1176,6 +1335,8 @@ Class KncBackend
         If (target == "dict.Contains") Return 243;
         If (target == "dict.Count") Return 244;
         If (target == "dict.Remove") Return 245;
+        If (target == "dict.Clear") Return 323;
+        If (target == "list.EnsureCapacity") Return 324;
         If (target == "dict.IsEmpty") Return 246;
         If (target == "dict.Keys") Return 247;
         If (target == "dict.Values") Return 248;
@@ -1229,17 +1390,6 @@ Class KncBackend
     {
         string target = expression.Target;
         If (IO.Text.StartsWith(target, "Block.")) Return This.BlockCall(context, expression);
-        If (expression.Left == null && IO.Text.EndsWith(target, ".Run"))
-        {
-            string name = IO.Text.Slice(target, 0, IO.Text.Length(target) - 4);
-            KncBlockBinding block = context.FirstBlock;
-            While (block != null && block.Name != name) block = block.Next;
-            If (block != null)
-            {
-                This.EmitBlockBody(context, block.Body, -1, -1);
-                Return New KncValue(255, This.Semantics.Primitive("void"));
-            }
-        }
         KncValue receiver = expression.Left == null || expression.Left.Kind == [int](HirExpressionKind.Namespace) ? null : This.Expression(context, expression.Left);
         HirExpression argument = expression.FirstArgument;
         If (target == "TypeOf")
@@ -1304,10 +1454,7 @@ Class KncBackend
         If (expression.CallKind == [int](HirCallKind.RuntimeBuiltin)) Return This.RuntimeCall(context, expression);
         If (expression.CallKind == [int](HirCallKind.DynamicFunction)) Return This.DynamicCall(context, expression);
         If (expression.CallKind == [int](HirCallKind.Delegate))
-        {
-            This.Unsupported(context, "delegate call");
-            Return This.Default(context, expression.Type);
-        }
+            Return This.DynamicCall(context, expression);
         KncValue receiver = expression.Left == null || expression.Left.Kind == [int](HirExpressionKind.Namespace) ? null : This.Expression(context, expression.Left);
         Return This.BoundCall(context, expression.Function, expression.FirstArgument, receiver,
             expression.Left == null || expression.Left.Name != "Base");
@@ -1355,12 +1502,16 @@ Class KncBackend
     }
     Public Trusted Function KncValue Expression(KncFunctionContext context, HirExpression expression)
     {
+        If (expression != null && expression == This.GuardInput) Return This.GuardValue;
         // An expression retains only its result. Children use fresh scratch
         // registers above already-live receivers/arguments and can then reuse
         // their own temporaries, keeping large expression trees within the VM
         // register ABI without changing evaluation order or lvalue identity.
         int mark = context.NextRegister;
         KncValue value = This.ExpressionCore(context, expression);
+        If (expression != null && expression.ImplicitUnbox != null &&
+            value.Type.Kind == [int](TypeKind.AnyType))
+            value = This.CheckedUnbox(context, value, expression.ImplicitUnbox);
         If (!This.Failed() && value.Register != 255 && value.Register >= mark)
         {
             If (value.Register != mark) This.Op2(context, KncOpCode.Move, mark, value.Register);
@@ -1377,6 +1528,12 @@ Class KncBackend
     {
         If (expression == null || This.Failed()) Return New KncValue(255, This.Semantics.Primitive("void"));
         If (expression.Kind == [int](HirExpressionKind.Constant)) Return This.Constant(context, expression);
+        If (expression.Kind == [int](HirExpressionKind.CharacterArray))
+        {
+            int register = context.Allocate();
+            This.SlotOp(context, KncOpCode.LoadChars, register, This.Program.InternString(expression.Name));
+            Return New KncValue(register, expression.Type);
+        }
         If (expression.Kind == [int](HirExpressionKind.Local) || expression.Kind == [int](HirExpressionKind.Global) || expression.Kind == [int](HirExpressionKind.Field) ||
             expression.Kind == [int](HirExpressionKind.PropertyAccess) || expression.Kind == [int](HirExpressionKind.Index))
         {
@@ -1385,6 +1542,7 @@ Class KncBackend
                 (expression.Function != null || (expression.Symbol != null && expression.Symbol.CallableFunction != null))) value.IsCallable = true;
             Return value;
         }
+        If (expression.Kind == [int](HirExpressionKind.StringJoin)) Return This.StringJoin(context, expression);
         If (expression.Kind == [int](HirExpressionKind.Binary)) Return This.Binary(context, expression);
         If (expression.Kind == [int](HirExpressionKind.Unary)) Return This.Unary(context, expression);
         If (expression.Kind == [int](HirExpressionKind.Conditional)) Return This.Conditional(context, expression);
@@ -1397,7 +1555,8 @@ Class KncBackend
                 int[] args = {argument.Register};
                 Return This.PreparedCall(context, expression.Function, args, null, false);
             }
-            If (expression.Left.Kind == [int](HirExpressionKind.ArrayLiteral) || expression.Left.Kind == [int](HirExpressionKind.PackageLiteral))
+            If (expression.Type.Kind == [int](TypeKind.ArrayType) &&
+                (expression.Left.Kind == [int](HirExpressionKind.ArrayLiteral) || expression.Left.Kind == [int](HirExpressionKind.PackageLiteral)))
                 Return This.ArrayLiteral(context, expression.Left, expression.Type);
             Return This.Cast(context, This.Expression(context, expression.Left), expression.Type);
         }
@@ -1678,10 +1837,23 @@ Class KncBackend
     {
         int kind = statement.Kind;
         If (kind == [int](StatementKind.Empty)) Return;
-        If (kind == [int](StatementKind.UnsafeBlock)) { This.RegisterLocalBlock(context, statement); Return; }
         If (kind == [int](StatementKind.Record)) { This.BlockRecord(context, statement); Return; }
         If (kind == [int](StatementKind.Jump)) { This.BlockJump(context, statement); Return; }
-        If (kind == [int](StatementKind.Block)) { This.Statements(context, statement.FirstChild); Return; }
+        If (kind == [int](StatementKind.Block))
+        {
+            KncLocalBinding previous = context.FirstLocal;
+            int mark = context.NextRegister;
+            HirStatement child = statement.FirstChild;
+            While (child != null)
+            {
+                If (child.Kind == [int](StatementKind.Variable)) context.AddLocal(child.DeclaredSymbol, true);
+                child = child.Next;
+            }
+            This.Statements(context, statement.FirstChild);
+            context.FirstLocal = previous;
+            context.NextRegister = mark;
+            Return;
+        }
         If (kind == [int](StatementKind.Expression)) { This.Expression(context, statement.Expression); Return; }
         If (kind == [int](StatementKind.Variable))
         {
@@ -1823,6 +1995,61 @@ Class KncBackend
         Return output.Data;
     }
 
+    // A Studio preview keeps its heap and dispatch slots across generations.
+    Public Trusted Function string ReloadMetadata()
+    {
+        list protectedSlots = list.Create();
+        protectedSlots.Add([string](This.Program.EntryFunction));
+        list lines = list.Create();
+        KncGlobalBinding global = This.FirstGlobal;
+        While (global != null)
+        {
+            lines.Add("g " + global.Symbol.QualifiedName() + " " + global.Symbol.Value.Type.QualifiedName());
+            global = global.Next;
+        }
+        KncTypeBinding typeBinding = This.FirstType;
+        While (typeBinding != null)
+        {
+            TypeSymbol type = typeBinding.Type;
+            lines.Add("t " + [string](typeBinding.Index) + " " + type.QualifiedName());
+            If (type.Declaration != null)
+            {
+                FieldDecl field = type.Declaration.FirstField;
+                While (field != null)
+                {
+                    If (!field.IsStatic)
+                        lines.Add("d " + field.Name + " " + This.Semantics.ResolveFieldType(type.Syntax, field).QualifiedName());
+                    field = field.Next;
+                }
+            }
+            typeBinding = typeBinding.Next;
+        }
+        FunctionSymbol main = This.Semantics.ResolveProgramEntry();
+        KncFunctionBinding fn = This.FirstFunction;
+        While (fn != null)
+        {
+            FunctionSymbol symbol = fn.Symbol;
+            If (symbol == main || symbol.Declaration.IsConstructor || symbol.QualifiedName() == "StudioForm.InitializeForm")
+                protectedSlots.Add([string](fn.Index));
+            lines.Add("f " + [string](fn.Index) + " " + symbol.QualifiedName() + " " +
+                symbol.GenericKey + " " + symbol.ReturnType.QualifiedName());
+            ParameterSymbol parameter = symbol.FirstParameter;
+            While (parameter != null)
+            {
+                lines.Add("p " + parameter.Type.QualifiedName());
+                parameter = parameter.Next;
+            }
+            CaptureSymbol capture = symbol.FirstCapture;
+            While (capture != null)
+            {
+                lines.Add("c " + [string](capture.Index) + " " + capture.Name + " " + capture.Type.QualifiedName());
+                capture = capture.Next;
+            }
+            fn = fn.Next;
+        }
+        Return "kinal-reload-v1\n" + IO.Text.Join(protectedSlots, ",") + "\n" + IO.Text.Join(lines, "\n");
+    }
+
     Private Trusted Function bool Lower()
     {
         If (This.Failed()) Return false;
@@ -1834,6 +2061,16 @@ Class KncBackend
             (main.FirstParameter.Type.Kind != [int](TypeKind.ArrayType) ||
              main.FirstParameter.Type.ElementType.Kind != [int](TypeKind.StringType))))
         { This.Fail("KNC entry Main must take zero parameters or string[]"); Return false; }
+        This.Program.BeginConstantBuild();
+        bool lowered = This.LowerMain(main);
+        This.Program.FinishConstantBuild();
+        If (!This.Program.IsValid()) This.Fail(This.Program.Error);
+        This.Lowered = lowered && !This.Failed();
+        Return This.Lowered;
+    }
+
+    Private Trusted Function bool LowerMain(FunctionSymbol main)
+    {
         KncFunctionRecord entry = New KncFunctionRecord();
         entry.Code.BeginBuild();
         entry.Name = "__knc_entry";
@@ -1893,6 +2130,17 @@ Class KncBackend
             This.Op1(context, KncOpCode.Ret, value.Register);
         }
         entry.Code.FinishBuild();
+        If (This.IncludeStudioLayout)
+        {
+            FunctionSymbol patch = This.Semantics.FirstFunction;
+            While (patch != null && patch.QualifiedName() != "StudioForm.__kui_ApplyLiveLayout") patch = patch.Next;
+            If (patch == null) { This.Fail("missing Studio live layout entry"); Return false; }
+            This.RequireFunction(patch);
+            FunctionSymbol refresh = This.Semantics.FirstFunction;
+            While (refresh != null && refresh.QualifiedName() != "StudioForm.__kui_RefreshLiveEvents") refresh = refresh.Next;
+            If (refresh == null) { This.Fail("missing Studio event reload entry"); Return false; }
+            This.RequireFunction(refresh);
+        }
         KncFunctionBinding function = This.FirstFunction;
         While (function != null && !This.Failed())
         {
@@ -1900,41 +2148,39 @@ Class KncBackend
             function = function.Next;
         }
         If (context.Error != "") This.Fail(context.Error);
-        If (This.Failed()) Return false;
-        This.Lowered = true;
-        Return true;
+        Return !This.Failed();
     }
     Public Safe Function int InstanceFieldCount(TypeSymbol type)
     {
-        If (type != null && type.Name == "IO.Error") Return 4;
-        If (type == null || type.Declaration == null) Return 0;
-        int count = This.InstanceFieldCount(type.BaseType);
-        FieldDecl field = type.Declaration.FirstField;
-        While (field != null) { If (!field.IsStatic) count = count + 1; field = field.Next; }
+        int count = 0;
+        While (type != null)
+        {
+            If (type.Name == "IO.Error") Return count + 4;
+            If (type.Declaration == null) Break;
+            count = count + type.Declaration.OwnInstanceFieldCount;
+            type = type.BaseType;
+        }
         Return count;
     }
     Public Safe Function int FieldIndex(TypeSymbol type, string name)
     {
-        If (type != null && type.Name == "IO.Error")
+        While (type != null)
         {
-            If (name == "Title") Return 0;
-            If (name == "Message") Return 1;
-            If (name == "Inner") Return 2;
-            If (name == "Trace") Return 3;
-        }
-        If (type == null || type.Declaration == null) Return -1;
-        int inherited = This.FieldIndex(type.BaseType, name);
-        If (inherited >= 0) Return inherited;
-        int index = This.InstanceFieldCount(type.BaseType);
-        FieldDecl field = type.Declaration.FirstField;
-        While (field != null)
-        {
-            If (!field.IsStatic)
+            If (type.Name == "IO.Error")
             {
-                If (field.Name == name) Return index;
-                index = index + 1;
+                If (name == "Title") Return 0;
+                If (name == "Message") Return 1;
+                If (name == "Inner") Return 2;
+                If (name == "Trace") Return 3;
             }
-            field = field.Next;
+            If (type.Declaration == null) Break;
+            FieldDecl field = type.Declaration.FindOwnField(name);
+            If (field != null)
+            {
+                If (field.IsStatic) Return -1;
+                Return This.InstanceFieldCount(type.BaseType) + field.InstanceIndex;
+            }
+            type = type.BaseType;
         }
         Return -1;
     }
@@ -2075,6 +2321,26 @@ Class KncBackend
     }
     Public Trusted Function KncValue NewObject(KncFunctionContext context, HirExpression expression)
     {
+        If (expression.Type.Kind == [int](TypeKind.ArrayType))
+        {
+            KncValue length = This.Cast(context, This.Expression(context, expression.FirstArgument), This.Semantics.Primitive("int"));
+            TypeSymbol element = expression.Type.ElementType;
+            int register = context.Allocate();
+            int mark = context.NextRegister;
+            // Guest bool slots take one byte. Other primitive slots and handles take eight.
+            int limit = element.Kind == [int](TypeKind.BoolType) ? 2147483648 : 268435456;
+            KncValue valid = This.WidthOp(context, KncOpCode.ULtInt, length,
+                This.Integer(context, limit), This.Semantics.Primitive("bool"), 64);
+            int ok = This.Branch(context, KncOpCode.JumpIfTrue, valid.Register);
+            This.ThrowError(context, "Invalid Array Length", "Array allocation size out of range");
+            This.Patch(context, ok);
+            context.NextRegister = mark;
+            This.Op3(context, KncOpCode.NewArray, register, length.Register, This.ValueKind(element));
+            KncValue array = New KncValue(register, expression.Type);
+            If (This.Semantics.IsStructType(element) || element.Kind == [int](TypeKind.ArrayType) ||
+                element.Kind == [int](TypeKind.PackageType)) This.InitializeArrayValues(context, array, length, 0, false);
+            Return array;
+        }
         KncValue value = This.NewValue(context, expression.Type);
         If (expression.Type.Name == "IO.Error")
         {
@@ -2083,6 +2349,11 @@ Class KncBackend
             KncValue detail = first == null || first.Next == null ? This.String(context, "") : This.Cast(context, This.Expression(context, first.Next), This.Semantics.Primitive("string"));
             This.FieldOp(context, KncOpCode.StoreField, value.Register, title.Register, 0);
             This.FieldOp(context, KncOpCode.StoreField, value.Register, detail.Register, 1);
+            If (first != null && first.Next != null && first.Next.Next != null)
+            {
+                KncValue cause = This.Expression(context, first.Next.Next);
+                This.FieldOp(context, KncOpCode.StoreField, value.Register, cause.Register, 2);
+            }
             Return value;
         }
         If (expression.Function != null) This.BoundCall(context, expression.Function, expression.FirstArgument, value, false);
@@ -2263,16 +2534,26 @@ Class KncBackend
         }
         Return This.EmitCallRegisters(context, intrinsic >= 0, intrinsic >= 0 ? intrinsic : binding.Index, args, function.ReturnType);
     }
-    Public Trusted Function KncValue BoundCall(KncFunctionContext context, FunctionSymbol function, HirExpression argument, KncValue receiver, bool virtualDispatch)
+    Public Trusted Function int[] BoundArgumentRegisters(KncFunctionContext context,
+        HirExpression argument, ParameterSymbol parameter, int[] args)
     {
-        If (function == null) { This.Fail("call has no bound function"); Return New KncValue(255, This.Semantics.Primitive("void")); }
-        int[] args = {};
-        If (This.HasInstanceReceiver(function))
+        If (argument != null && argument.EvaluationOrder != null)
         {
-            If (receiver == null) { This.Fail("instance call has no receiver: " + function.QualifiedName()); Return This.Default(context, function.ReturnType); }
-            args = args.Add(receiver.Register);
+            list order = argument.EvaluationOrder;
+            int offset = args.Length();
+            For (int i = 0; i < order.Count(); i++) args = args.Add(255);
+            For (int stepIndex = 0; stepIndex < order.Count() && !This.Failed(); stepIndex++)
+            {
+                HirArgumentEvaluation step = [HirArgumentEvaluation](order.Fetch(stepIndex));
+                HirExpression item = step.Value;
+                KncValue evaluated = (item.Kind == [int](HirExpressionKind.ArrayLiteral) ||
+                    item.Kind == [int](HirExpressionKind.PackageLiteral)) ?
+                    This.ArrayLiteral(context, item, step.Target) :
+                    This.Cast(context, This.CopyValue(context, This.Expression(context, item)), step.Target);
+                args[offset + step.Slot] = evaluated.Register;
+            }
+            Return args;
         }
-        ParameterSymbol parameter = function.FirstParameter;
         While (argument != null && !This.Failed())
         {
             TypeSymbol target = parameter == null ? argument.Type : parameter.Type;
@@ -2282,10 +2563,29 @@ Class KncBackend
             argument = argument.Next;
             If (parameter != null) parameter = parameter.Next;
         }
+        Return args;
+    }
+
+    Public Trusted Function KncValue BoundCall(KncFunctionContext context, FunctionSymbol function, HirExpression argument, KncValue receiver, bool virtualDispatch)
+    {
+        If (function == null) { This.Fail("call has no bound function"); Return New KncValue(255, This.Semantics.Primitive("void")); }
+        int[] args = {};
+        If (This.HasInstanceReceiver(function))
+        {
+            If (receiver == null) { This.Fail("instance call has no receiver: " + function.QualifiedName()); Return This.Default(context, function.ReturnType); }
+            args = args.Add(receiver.Register);
+        }
+        args = This.BoundArgumentRegisters(context, argument, function.FirstParameter, args);
         Return This.PreparedCall(context, function, args, receiver, virtualDispatch);
     }
     Public Trusted Function KncValue IsValue(KncFunctionContext context, KncValue value, TypeSymbol target)
     {
+        If (target.Kind == [int](TypeKind.AnyType))
+        {
+            int register = context.Allocate();
+            This.Op2(context, KncOpCode.LoadBool, register, value.Type.Kind == [int](TypeKind.VoidType) ? 0 : 1);
+            Return New KncValue(register, This.Semantics.Primitive("bool"));
+        }
         If (value.Type.Kind != [int](TypeKind.AnyType) &&
             ((This.IsInteger(value.Type) && This.IsInteger(target)) ||
              (value.Type.Kind == [int](TypeKind.FloatType) && target.Kind == [int](TypeKind.FloatType))))
@@ -2313,6 +2613,45 @@ Class KncBackend
         context.Record.Code.WriteU16(payload);
         Return New KncValue(register, This.Semantics.Primitive("bool"));
     }
+    Public Trusted Function void InvalidCast(KncFunctionContext context, TypeSymbol source, TypeSymbol target)
+    {
+        This.ThrowError(context, "Invalid Cast", "Cannot cast " + source.Name + " to " + target.Name);
+    }
+
+    Private Trusted Function void ThrowError(KncFunctionContext context, string name, string message)
+    {
+        TypeSymbol errorType = This.Semantics.FindExactType("IO.Error");
+        KncValue error = This.NewValue(context, errorType);
+        KncValue title = This.String(context, name);
+        KncValue detail = This.String(context, message);
+        This.FieldOp(context, KncOpCode.StoreField, error.Register, title.Register, This.FieldIndex(errorType, "Title"));
+        This.FieldOp(context, KncOpCode.StoreField, error.Register, detail.Register, This.FieldIndex(errorType, "Message"));
+        This.Op1(context, KncOpCode.ThrowOp, error.Register);
+    }
+
+    Public Trusted Function KncValue CheckedUnbox(KncFunctionContext context, KncValue value, TypeSymbol target)
+    {
+        If (!This.IsInteger(target) && target.Kind != [int](TypeKind.FloatType) &&
+            target.Kind != [int](TypeKind.BoolType) && target.Kind != [int](TypeKind.StringType))
+            Return This.Cast(context, value, target);
+        KncValue matches = This.IsValue(context, value, target);
+        int success = This.Branch(context, KncOpCode.JumpIfTrue, matches.Register);
+        This.InvalidCast(context, value.Type, target);
+        This.Patch(context, success);
+        KncValue result = New KncValue(value.Register, target);
+        If (This.IsInteger(target) && target.Name != "char" && This.IntegerBits(target) < 64)
+        {
+            KncValue small = This.NormalizeInteger(context, result, target);
+            KncValue fits = This.BinaryOp(context, KncOpCode.Eq, result, small, This.Semantics.Primitive("bool"));
+            int valid = This.Branch(context, KncOpCode.JumpIfTrue, fits.Register);
+            This.InvalidCast(context, value.Type, target);
+            This.Patch(context, valid);
+            Return small;
+        }
+        If (target.Name == "f32") Return This.UnaryOp(context, KncOpCode.FloatToF32, result, target);
+        Return result;
+    }
+
     Public Trusted Function KncValue CheckedObjectCast(KncFunctionContext context, KncValue value, TypeSymbol target)
     {
         If (value.Type.Kind == [int](TypeKind.NullType) ||
@@ -2323,13 +2662,7 @@ Class KncBackend
         int nullEnd = This.Branch(context, KncOpCode.JumpIfTrue, isNull.Register);
         KncValue matches = This.IsValue(context, value, target);
         int success = This.Branch(context, KncOpCode.JumpIfTrue, matches.Register);
-        TypeSymbol errorType = This.Semantics.FindExactType("IO.Error");
-        KncValue error = This.NewValue(context, errorType);
-        KncValue title = This.String(context, "Invalid Cast");
-        KncValue detail = This.String(context, "Cannot cast " + value.Type.Name + " to " + target.Name);
-        This.FieldOp(context, KncOpCode.StoreField, error.Register, title.Register, This.FieldIndex(errorType, "Title"));
-        This.FieldOp(context, KncOpCode.StoreField, error.Register, detail.Register, This.FieldIndex(errorType, "Message"));
-        This.Op1(context, KncOpCode.ThrowOp, error.Register);
+        This.InvalidCast(context, value.Type, target);
         This.Patch(context, success);
         This.Patch(context, nullEnd);
         Return New KncValue(value.Register, target);
@@ -2487,20 +2820,16 @@ Class KncBackend
     }
     Public Trusted Function KncValue DynamicCall(KncFunctionContext context, HirExpression expression)
     {
-        If (expression.Left == null) { This.Unsupported(context, "delegate storage call"); Return This.Default(context, expression.Type); }
-        KncValue callable = This.Expression(context, expression.Left);
+        KncValue callable = null;
+        If (expression.CallKind == [int](HirCallKind.Delegate))
+            callable = This.Load(context, New KncLocation(1, 0, This.DelegateSlot(expression.Function),
+                This.Semantics.FindExactType("IO.Type.Object.Function")));
+        ElseIf (expression.Left != null) callable = This.Expression(context, expression.Left);
+        Else { This.Unsupported(context, "missing callable"); Return This.Default(context, expression.Type); }
         int[] args = {};
         HirExpression argument = expression.FirstArgument;
         ParameterSymbol parameter = expression.Function == null ? null : expression.Function.FirstParameter;
-        While (argument != null && !This.Failed())
-        {
-            TypeSymbol target = parameter == null ? argument.Type : parameter.Type;
-            KncValue value = This.CopyValue(context, This.Expression(context, argument));
-            If (target != null) value = This.Cast(context, value, target);
-            args = args.Add(value.Register);
-            argument = argument.Next;
-            If (parameter != null) parameter = parameter.Next;
-        }
+        args = This.BoundArgumentRegisters(context, argument, parameter, args);
         If (args.Length() > 4) Return This.EmitCallRange(context, 2, callable.Register, args, expression.Type);
         int register = expression.Type.Kind == [int](TypeKind.VoidType) ? 255 : context.Allocate();
         This.Op3(context, KncOpCode.CallClosure, register, callable.Register, args.Length());
@@ -2532,33 +2861,21 @@ Class KncBackend
         {
             If (statement.Kind == [int](StatementKind.Record))
             {
-                KncRecordBinding record = New KncRecordBinding(statement.Name, block.RecordCount + 1);
-                block.RecordCount = block.RecordCount + 1;
-                If (block.FirstRecord == null) block.FirstRecord = record;
-                Else block.LastRecord.Next = record;
-                block.LastRecord = record;
+                block.AddRecord(New KncRecordBinding(statement.RecordOrdinal));
             }
-            If (statement.Kind != [int](StatementKind.UnsafeBlock))
-            {
-                This.RegisterBlockRecords(block, statement.FirstChild);
-                This.RegisterBlockRecords(block, statement.ElseBranch);
-            }
+            This.RegisterBlockRecords(block, statement.FirstChild);
+            This.RegisterBlockRecords(block, statement.ElseBranch);
             statement = statement.Next;
         }
-    }
-    Public Safe Function void RegisterLocalBlock(KncFunctionContext context, HirStatement statement)
-    {
-        KncBlockBinding block = New KncBlockBinding(statement.Name, statement);
-        block.Next = context.FirstBlock;
-        context.FirstBlock = block;
-        KncLocalBinding local = context.FindBinding(statement.DeclaredSymbol);
-        If (local != null && local.CellRegister >= 0)
-            This.Op2(context, KncOpCode.NewCell, local.CellRegister, context.NullRegister);
     }
     Public Safe Function void RecordJump(KncFunctionContext context, KncRecordBinding record, int patch)
     {
         If (record.Position >= 0) context.Record.Code.PatchU16(patch, record.Position);
-        Else record.Patches.Add(patch);
+        Else
+        {
+            If (record.Patches == null) record.Patches = list.Create();
+            record.Patches.Add(patch);
+        }
     }
     Public Trusted Function void BlockJump(KncFunctionContext context, HirStatement statement)
     {
@@ -2567,34 +2884,29 @@ Class KncBackend
         If (context.TryDepth != block.TryDepth) { This.Unsupported(context, "Block Jump across Try handler scopes"); Return; }
         If (statement.Name != "")
         {
-            KncRecordBinding record = block.FindRecord(statement.Name);
+            KncRecordBinding record = block.FindRecord(statement.RecordOrdinal);
             If (record == null) This.Fail("unknown Block record: " + statement.Name);
             Else This.RecordJump(context, record, This.EmitJump(context));
             Return;
         }
+        // A jump can leave loop temporaries live at its destination.
+        If (context.NextRegister > block.DispatchScratch) block.DispatchScratch = context.NextRegister;
         KncValue target = This.Cast(context, This.Expression(context, statement.Expression), This.Semantics.Primitive("int"));
-        KncValue zero = This.Integer(context, 0);
-        KncValue atStart = This.BinaryOp(context, KncOpCode.Eq, target, zero, This.Semantics.Primitive("bool"));
-        int startPatch = This.Branch(context, KncOpCode.JumpIfTrue, atStart.Register);
-        context.Record.Code.PatchU16(startPatch, block.StartPosition);
-        KncRecordBinding record = block.FirstRecord;
-        While (record != null)
-        {
-            KncValue ordinal = This.Integer(context, record.Ordinal);
-            KncValue match = This.BinaryOp(context, KncOpCode.Eq, target, ordinal, This.Semantics.Primitive("bool"));
-            This.RecordJump(context, record, This.Branch(context, KncOpCode.JumpIfTrue, match.Register));
-            record = record.Next;
-        }
-        block.EndPatches.Add(This.EmitJump(context));
+        This.Op2(context, KncOpCode.Move, block.DispatchRegister, target.Register);
+        block.DispatchPatches.Add(This.EmitJump(context));
     }
     Public Trusted Function void BlockRecord(KncFunctionContext context, HirStatement statement)
     {
         KncBlockBinding block = context.ActiveBlock;
         If (block == null) { This.Fail("Record requires an active Block"); Return; }
-        KncRecordBinding record = block.FindRecord(statement.Name);
+        KncRecordBinding record = block.FindRecord(statement.RecordOrdinal);
         If (record == null) { This.Fail("missing Block record binding: " + statement.Name); Return; }
         record.Position = context.Record.Code.Count;
-        This.PatchList(context, record.Patches);
+        If (record.Patches != null)
+        {
+            This.PatchList(context, record.Patches);
+            record.Patches = null;
+        }
         If (block.UntilRegister >= 0)
         {
             KncValue ordinal = This.Integer(context, record.Ordinal);
@@ -2603,44 +2915,54 @@ Class KncBackend
         }
         This.Statements(context, statement.FirstChild);
     }
+    Private Safe Function void DispatchRecord(KncFunctionContext context, int target, int ordinalRegister,
+                                               int ordinal, int position)
+    {
+        If (position < 0) { This.Fail("missing Block record position"); Return; }
+        This.SlotOp(context, KncOpCode.LoadInt, ordinalRegister, This.Program.InternInt(ordinal));
+        This.Op2(context, KncOpCode.JumpIfIntNeFalse, target, ordinalRegister);
+        int patch = context.Record.Code.Count;
+        context.Record.Code.WriteU16(0);
+        context.Record.Code.PatchU16(patch, position);
+    }
+
     Public Trusted Function void EmitBlockBody(KncFunctionContext context, HirStatement body, int startRegister, int untilRegister)
     {
-        KncBlockBinding block = New KncBlockBinding(body.Name, body);
+        KncBlockBinding block = New KncBlockBinding();
         block.TryDepth = context.TryDepth;
         block.UntilRegister = untilRegister;
         This.RegisterBlockRecords(block, body.FirstChild);
         KncBlockBinding previous = context.ActiveBlock;
         context.ActiveBlock = block;
         int mark = context.NextRegister;
-        int startPatch = -1;
-        If (startRegister >= 0)
-        {
-            KncValue start = New KncValue(startRegister, This.Semantics.Primitive("int"));
-            KncValue zero = This.Integer(context, 0);
-            KncValue atStart = This.BinaryOp(context, KncOpCode.Eq, start, zero, This.Semantics.Primitive("bool"));
-            startPatch = This.Branch(context, KncOpCode.JumpIfTrue, atStart.Register);
-            KncRecordBinding record = block.FirstRecord;
-            While (record != null)
-            {
-                KncValue ordinal = This.Integer(context, record.Ordinal);
-                KncValue match = This.BinaryOp(context, KncOpCode.Eq, start, ordinal, This.Semantics.Primitive("bool"));
-                This.RecordJump(context, record, This.Branch(context, KncOpCode.JumpIfTrue, match.Register));
-                context.NextRegister = mark;
-                record = record.Next;
-            }
-            block.EndPatches.Add(This.EmitJump(context));
-        }
-        block.StartPosition = context.Record.Code.Count;
-        This.Patch(context, startPatch);
-        context.NextRegister = mark;
+        block.DispatchRegister = startRegister >= 0 ? startRegister : context.Allocate();
+        block.DispatchScratch = context.NextRegister;
+        If (startRegister >= 0) block.DispatchPatches.Add(This.EmitJump(context));
+        int startPosition = context.Record.Code.Count;
         If (untilRegister >= 0)
         {
             KncValue atLimit = This.BinaryOp(context, KncOpCode.Eq,
                 New KncValue(untilRegister, This.Semantics.Primitive("int")), This.Integer(context, 0), This.Semantics.Primitive("bool"));
             block.EndPatches.Add(This.Branch(context, KncOpCode.JumpIfTrue, atLimit.Register));
         }
-        context.NextRegister = mark;
+        context.NextRegister = block.DispatchScratch;
         This.Statements(context, body.FirstChild);
+        If (block.DispatchPatches.Count() > 0)
+        {
+            block.EndPatches.Add(This.EmitJump(context));
+            This.PatchList(context, block.DispatchPatches);
+            context.NextRegister = block.DispatchScratch;
+            int ordinalRegister = context.Allocate();
+            This.DispatchRecord(context, block.DispatchRegister, ordinalRegister, 0, startPosition);
+            int ordinal = 0;
+            While (ordinal < block.Records.Count())
+            {
+                ordinal++;
+                KncRecordBinding record = block.FindRecord(ordinal);
+                If (record != null)
+                    This.DispatchRecord(context, block.DispatchRegister, ordinalRegister, ordinal, record.Position);
+            }
+        }
         This.PatchList(context, block.EndPatches);
         context.ActiveBlock = previous;
         context.NextRegister = mark;

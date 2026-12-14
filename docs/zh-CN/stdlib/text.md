@@ -2,6 +2,10 @@
 
 `IO.Text` 提供字符串查询、转换、分割等工具函数。
 
+## IO.Text.View
+
+用 `IO.Text.View view = New IO.Text.View(text);` 保留原字符串和字节长度。Length 为属性。Slice(start,length) 按字节截取并沿用 IO.Text.Slice 的边界规则，无需每次从开头扫描。IndexOf(needle,start = 0) 返回原字符串中的绝对字节偏移，未找到返回 -1。Unicode 字符边界见 [IO.Utf8](utilities.md)。
+
 ## 导入
 
 ```kinal

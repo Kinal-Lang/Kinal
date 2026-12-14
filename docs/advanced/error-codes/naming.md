@@ -28,6 +28,7 @@ This page records the registered templates. Corrected examples show the supporte
 | `E-NAM-00016` | Name Conflict | Interface conflicts with enum name |
 | `E-NAM-00017` | Name Conflict | Interface conflicts with struct name |
 | `E-NAM-00018` | Name Conflict | Struct conflicts with enum name |
+| `E-NAM-00019` | Ambiguous Name | Qualify the member or the Unit variable explicitly |
 
 ---
 
@@ -723,3 +724,9 @@ Enum ValueKind
 Reason: Type names share the same namespace; classes, interfaces, structures, and enumerations cannot coexist with the same name.
 
 Fix: Rename conflicting entities to keep each public type name globally unique.
+
+---
+
+## E-NAM-00019 — Ambiguous Name
+
+A member and a Unit variable are both named `Count`. Write `This.Count` for the member or the qualified name such as `Models.Count` for the Unit variable. Inherited members participate in this check.

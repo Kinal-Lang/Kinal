@@ -23,5 +23,6 @@ Static Function int Main()
     IO.Console.PrintLine(rawChars.Length());
     IO.Console.PrintLine(rawChars[0]);
     IO.Console.PrintLine(rawChars[1]);
+    If ([f]"x={'}'}{value}{'{'}" != "x=}7{") Return 1;
     Return 0;
 }

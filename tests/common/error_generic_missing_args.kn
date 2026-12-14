@@ -1,6 +1,6 @@
 ﻿Unit Tests.ErrorGenericMissingArgs;
 
-Function T Identity< T>(T value)
+Function T Identity<T, U>(T value)
 {
     Return value;
 }

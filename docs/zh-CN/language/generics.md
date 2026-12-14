@@ -1,6 +1,6 @@
 # 泛型
 
-Kinal 支持函数级别的泛型，使用类型参数实现可复用的算法。
+Kinal 支持泛型函数、类、结构体、接口、方法和 Kinal 委托。编译器为实际用到的具体类型生成实现。
 
 ## 泛型函数
 
@@ -13,11 +13,12 @@ Function T Identity<T>(T value)
 }
 ```
 
-调用时指定具体类型：
+顶层函数可以显式传入类型，也可以让编译器根据实参推断。
 
 ```kinal
 int i = Identity<int>(42);
-string s = Identity<string>("hello");
+string s = Identity("hello");
+int nested = Identity<int>(Identity(42));
 ```
 
 显式类型实参使用调用处的导入解析，声明中的参数和返回类型使用定义处的导入解析。
@@ -85,72 +86,84 @@ AreEqual<bool>(true, false);  // false
 
 `Swap<T>(T a, T b)` 只交换形参副本，不修改调用方的标量变量。需要修改调用方状态时，返回 Package 或使用明确的可变引用。实例化后的函数体接受正常检查，例如数组不支持直接聚合相等，因此 `AreEqual<int[]>(...)` 无效。
 
-当前 Parser 会拒绝某些嵌套显式泛型调用，例如 `Print<string>(Describe<bool>(true))`。应像完整示例一样，先把内部结果存入带类型的局部变量，再传给外部调用。这是实现边界，不代表泛型会自动推断所有嵌套类型实参。
 
-## 当前限制
+## 类型推断与重载
 
-Kinal 当前泛型支持**仅限于函数级别**。暂不支持：
-- 泛型类（`Class Container<T>`）
-- 泛型接口
-- 类型约束（如 `where T : IShape`）
+对[可变参数函数](functions.md) `[Variadic] Function int Count<T>(T[] items)`，普通尾部实参按自身类型推断，`Expand` 按数组的元素类型推断。给定 `int[] xs`，`Count(xs)` 推断出 `T = int[]`，`Count(Expand xs)` 和 `Count(1, Expand xs)` 都推断出 `T = int`。没有实参时可以写 `Count<int>()`。
 
-这些特性在语言演进中可能加入。
+有类型的空数组仍能提供元素类型，空字面量则不能。`Count(1, Expand {})` 从 `1` 推断出 `int`，只有空字面量时可写 `Count<int>(Expand {})` 明确指定类型。
+
+函数和方法根据声明签名和调用实参推断类型，支持嵌套的 `List<T>`、`Dict<K,V>`、数组、Package、`IO.Async.Task<T>` 和 `Function<U(T)>` 回调。命名参数先按形参名对应。同一类型参数的多次推断结果必须一致。仅在返回类型里出现的参数需要显式指定。显式类型实参必须一次给全。
+
+```kinal
+Function T First<T>(List<T> items) { Return items[0]; }
+Function V Lookup<K,V>(Dict<K,V> table, K key) { Return table[key]; }
+```
+
+导入 `Get IO.Collections;` 后，`First(numbers)` 可从 `List<int>` 推断出 `int`。在 `Keep<T>(T value)` 的函数体内新增 `List<T>` 后仍可调用 `Keep(42)`。约束检查通过后，编译器按声明所属单元、所属类型和具体类型实参生成实例。显式调用与推断调用可以复用同一个实例。参见[重载选择](functions.md#显式重载)。
+
+## 类型、方法与约束
+
+泛型类型名使用显式类型实参，例如 `Box<int>` 和 `Box<Box<int>>`。方法 `Pick<U>(U value)` 可以写成 `box.Pick("ok")` 或 `box.Pick<string>("ok")`。
+
+```kinal
+Interface IValue { Function int Read(); }
+Class Number By IValue { Public Function int Read() { Return 42; } }
+Class Holder<T> Where T : IValue { Public T Item; }
+Function int Read<T>(T item) Where T : IValue { Return item.Read(); }
+Function Holder<T> Wrap<T>(T item) Where T : IValue
+{
+    Holder<T> box = New Holder<T>();
+    box.Item = item;
+    Return box;
+}
+```
+
+`Read(New Number())` 返回 42。`Read<int>(1)` 和 `Holder<int>` 在编译时失败。多个约束写作 `Where T : ILeft, U : IRight`。每个参数支持一个类型约束。未声明约束时，成员访问等操作在实例化时检查。
+
+## 函数值与委托
+
+`Identity<int>` 表示具体函数，可以赋给 `Object.Function`。在顶层声明 `Delegate Function T Forward<T>(T value) By Kinal;` 后，`Forward<int> = Identity<int>;` 绑定整数实例。字符串实例有独立的绑定。C ABI 委托仍须声明具体签名。
 
 ## 完整示例
 
 ```kinal
 Unit App.Generics;
-
 Get IO.Console;
 
-// 泛型求最大值
-Function T Max<T>(T a, T b)
+Interface Reader<T> { Function T Read(); }
+Struct Pair<A,B> { A Left; B Right; }
+Class Box<T> By Reader<T>
 {
-    If (a > b)
-    {
-        Return a;
-    }
-    Return b;
+    Public T Value;
+    Public Constructor(T value) { This.Value = value; }
+    Public Function T Read() { Return This.Value; }
+    Public Function U Pick<U>(U item) { Return item; }
 }
-
-// 泛型打印
-Function void Print<T>(T value)
+Class Converter
 {
-    IO.Console.PrintLine([string](value));
+    Public Function T Keep<T>(T value) { Return value; }
 }
-
-// 泛型容器包装
-Function string Describe<T>(T value)
-{
-    Return "值为: " + [string](value);
-}
+Function T Identity<T>(T value) { Return value; }
 
 Static Function int Main()
 {
-    int maxInt = Max<int>(3, 7);
-    float maxFloat = Max<float>(1.5, 2.7);
-
-    Print<int>(maxInt);
-    Print<float>(maxFloat);
-    string description = Describe<bool>(true);
-    Print<string>(description);
-
+    Box<int> number = New Box<int>(42);
+    Box<string> name = New Box<string>("ok");
+    Reader<int> reader = number;
+    If (reader.Read() != 42 || name.Read() != "ok") Return 1;
+    Pair<int,string> pair;
+    pair.Left = number.Value;
+    pair.Right = name.Value;
+    Box<Box<int>> nested = New Box<Box<int>>(number);
+    If (pair.Left != nested.Value.Read() || pair.Right != "ok") Return 2;
+    If (number.TypeOf() != "App.Generics.Box<int>") Return 4;
+    If (nested.TypeOf() != "App.Generics.Box<Box<int>>") Return 5;
+    Converter converter = New Converter();
+    If (converter.Keep<int>(3) != 3 || number.Pick<string>("yes") != "yes") Return 3;
+    IO.Console.PrintLine(Identity(Identity<int>(reader.Read())));
     Return 0;
 }
 ```
 
-输出：
-```
-7
-2.7000000000000002
-值为: true
-```
-
-## 下一步
-
-- [函数](functions.md)
-- [类与继承](classes.md)
-
-泛型函数体还受后端支持范围约束，参见[后端支持](../advanced/backend-support.md)。
-
-泛型函数对象可通过匿名函数适配：在一个有具体参数／返回类型的匿名函数内调用 Identity<int>(value)。当前解析器不接受单独的 Identity<int> 引用表达式。
+程序输出 `42`。同一模板的相同类型实参复用已生成的实例。不同的具体类型可能增大产物。泛型不会自动将值转换为 `any`。KNC 中的具体函数体也要满足 [VM 支持范围](../advanced/backend-support.md)。参见[类型化集合](../stdlib/collections.md)和[函数](functions.md)。

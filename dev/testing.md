@@ -1,5 +1,14 @@
 # Testing Guide
 
+## Native optimization tests
+
+Use the matching LLVM tools and host profile runtime. The first command covers levels, LTO, CPU attributes, fast math, project overrides, stripping, reports and the PGO training cycle. The second compares 22 kernels on Windows and requires a fresh results directory.
+
+```sh
+python -X utf8 tests/selfhost/check_native_optimization.py path/to/kinal out/native-opt --pgo
+python -X utf8 benchmarks/native_optimization.py path/to/kinal.exe out/native-bench --pgo
+```
+
 This guide covers the C compiler (`apps/kinal`), the VM built with that compiler, and the shared runtime/standard library. Run commands from the repository root. Selfhost bootstrap and parity tests are separate workflows.
 
 ## Build and Run
@@ -45,6 +54,8 @@ python tests/check_stdlib_coverage.py
 ```
 
 The explicit compiler paths above use Windows spelling; on Linux/macOS omit `.exe`. `x.py test` does not accept a positional source filename. To investigate one program, use `kinal build`/`run`, or pass a small temporary manifest to `tests/run_tests.py`.
+
+For a change to variadic calls, run `variadic_functions`, `variadic_expand` and `variadic_members` on Native and KNC. Check argument order, empty and repeated expansions, forwarding into `any[]`, generic inference, overload ties and array aliasing. The manifest includes invalid calls and declarations. `tests/selfhost/check_freestanding.py` also checks rejection without hosted storage.
 
 ## Manifest Contract
 

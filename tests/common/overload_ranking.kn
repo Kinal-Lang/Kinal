@@ -1,0 +1,37 @@
+Unit Tests.OverloadRank;
+Get IO.Console;
+[Overload] [SymbolName("Generic")] Static Function int Pick<T>(T x) { Return 1; }
+[Overload] [SymbolName("Dynamic")] Static Function int Pick(any x) { Return 2; }
+[Overload] [SymbolName("Number")] Static Function int Pick(int x) { Return 3; }
+Class Parent
+{
+    [Overload] [SymbolName("Integer")] Public Function int Choose(int x) { Return 1; }
+    [Overload] [SymbolName("Other")] Public Function int Choose(any x) { Return 2; }
+}
+Class Child By Parent
+{
+    [Overload] [SymbolName("Text")] Public Function int Choose(string x) { Return 3; }
+}
+Class Box
+{
+    Public int Value;
+    Public Constructor(int x) { This.Value = 1; }
+    Public Constructor(any x) { This.Value = 2; }
+}
+[Overload] [SymbolName("Narrow")] Function int Fit(u8 x) { Return 1; }
+[Overload] [SymbolName("Broad")] Function int Fit(any x) { Return 2; }
+
+Static Function int Main()
+{
+    any n = 3;
+    If (Pick(2) != 3 || Pick(n) != 2 || Pick("a") != 1 || Pick<int>(2) != 1) Return 1;
+    Child child = New Child();
+    If (child.Choose(x = 3) != 1 || child.Choose("q") != 3) Return 2;
+    Box a = New Box(x = 1);
+    Box b = New Box(x = "a");
+    If (a.Value != 1 || b.Value != 2) Return 3;
+    int large = 345;
+    If (Fit(large) != 2 || Fit(2) != 1) Return 4;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

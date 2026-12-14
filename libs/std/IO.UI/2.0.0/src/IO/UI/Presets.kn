@@ -34,7 +34,7 @@ ControlPalette __UI_DefaultPalette=New ControlPalette();
 
 Function u32 __UI_Color(Color color,u32 fallback){
     If(color==null)Return fallback;
-    Return ([u32](color.A)<<24)|([u32](color.R)<<16)|([u32](color.G)<<8)|[u32](color.B);
+    Return [u32](([u32](color.A)<<24)|([u32](color.R)<<16)|([u32](color.G)<<8)|[u32](color.B));
 }
 Function int __UI_Left(Component c){int x=0;While(c!=null){x+=c.ActualX;c=c.Parent;}Return x;}
 Function int __UI_Top(Component c){int y=0;While(c!=null){y+=c.ActualY;c=c.Parent;}Return y;}

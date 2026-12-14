@@ -1,0 +1,91 @@
+Unit Tests.Nullable;
+Get IO.Console;
+Get IO.File;
+Get IO.Collections;
+
+int calls;
+
+Class User
+{
+    Public string Name;
+    Public int Age;
+    Public User? Friend;
+    Public Constructor(string name)
+    {
+        This.Name = name;
+        This.Age = 42;
+    }
+    Public Function string GetName() { Return Name; }
+    Public Function void Rename(string name) { This.Name = name; }
+}
+
+Function User? Find(bool found)
+{
+    calls++;
+    If (found) Return New User("yes");
+    Return null;
+}
+
+Function string Fallback()
+{
+    calls++;
+    Return "none";
+}
+
+Function string Read(User? user)
+{
+    If (user == null) Return "empty";
+    Return user.Name;
+}
+
+Function string Check(User? user)
+{
+    User value;
+    If (user != null && user.Name != "") value = user;
+    Else value = New User("new");
+    Return value.GetName();
+}
+
+Static Function int Main()
+{
+    If ((Find(false)?.Name ?? Fallback()) != "none" || calls != 2) Return 1;
+    If ((Find(true)?.GetName() ?? Fallback()) != "yes" || calls != 3) Return 2;
+    If ((Find(true)?.Age ?? 0) != 42 || (Find(false)?.Age ?? 10) != 10) Return 3;
+    User found = Find(false) ?? New User("fallback");
+    If (found.Name != "fallback" || calls != 6) Return 4;
+    User?[10] users;
+    users[0] = found;
+    User? missing = users[1];
+    missing?.Rename(Fallback());
+    If (calls != 6 || Read(missing) != "empty" || Check(missing) != "new") Return 5;
+    If (Check(users[0]) != "fallback" || (users[0]?.Friend?.Name ?? "empty") != "empty") Return 6;
+    string? text = "";
+    If ((text ?? "other") != "") Return 7;
+    Optional<User?> nullable = Optional<User?>.Some(null);
+    If (!nullable.HasValue() || nullable.Unwrap() != null) Return 8;
+    User[2] ready = {found, New User("test")};
+    If (ready[1].Name != "test") Return 9;
+    string? absent = IO.File.ReadIfExists("missing-nullability-test-361748");
+    If ((absent ?? "missing") != "missing") Return 10;
+    Var maybe = calls == 6 ? found : null;
+    Function<int()> age = Function int() {
+        If (maybe == null) Return -1;
+        Return maybe.Age;
+    };
+    If (age() != 42) Return 11;
+    While (maybe != null)
+    {
+        If (maybe.Name != "fallback") Return 12;
+        maybe = maybe.Friend;
+    }
+    If (age() != -1) Return 13;
+    User fromLoop;
+    While (true)
+    {
+        fromLoop = found;
+        Break;
+    }
+    If (fromLoop.Age != 42) Return 14;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

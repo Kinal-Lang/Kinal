@@ -11,6 +11,7 @@ Get IO.Kinal.Compiler.Source.SourceManager;
 Get IO.Kinal.Compiler.Source.SourcePath;
 Get IO.Kinal.Compiler.Lex.Lexer;
 Get IO.Kinal.Compiler.Syntax.Parser;
+Get IO.Kinal.Compiler.Syntax.Specialization;
 Get IO.Kinal.Compiler.Syntax.SyntaxTree;
 Get IO.Kinal.Compiler.Project.ProjectConfig;
 Get IO.Kinal.Compiler.Project.ProjectLoader;
@@ -51,20 +52,150 @@ Class ProjectSourceProbe
     }
 }
 
+// Selection order is private to the worklist. Parsing still walks the original probe list.
+Class ProjectReachability
+{
+    Private dict ByUnit;
+    Private list Pending;
+
+    Public Safe Constructor(ProjectSourceProbe first)
+    {
+        This.ByUnit = dict.Create();
+        This.Pending = list.Create();
+        ProjectSourceProbe probe = first;
+        While (probe != null)
+        {
+            probe.Selected = false;
+            string name = probe.Syntax.UnitName;
+            If (!IO.Text.IsEmpty(name))
+            {
+                list files = [list](This.ByUnit.TryFetch(name, null));
+                If (files == null)
+                {
+                    files = list.Create();
+                    This.ByUnit.Set(name, files);
+                }
+                files.Add(probe);
+            }
+            probe = probe.Next;
+        }
+    }
+
+    Private Safe Function void SelectUnit(string name)
+    {
+        list files = [list](This.ByUnit.TryFetch(name, null));
+        If (files == null) Return;
+        // Every file in an open Unit is selected together.
+        ProjectSourceProbe first = [ProjectSourceProbe](files.Fetch(0));
+        If (first.Selected) Return;
+        int index = 0;
+        While (index < files.Count())
+        {
+            ProjectSourceProbe probe = [ProjectSourceProbe](files.Fetch(index));
+            probe.Selected = true;
+            This.Pending.Add(probe);
+            index = index + 1;
+        }
+    }
+
+    Public Safe Function void SelectEntry(ProjectSourceProbe entry)
+    {
+        If (entry == null || entry.Selected) Return;
+        If (!IO.Text.IsEmpty(entry.Syntax.UnitName)) This.SelectUnit(entry.Syntax.UnitName);
+        Else
+        {
+            entry.Selected = true;
+            This.Pending.Add(entry);
+        }
+    }
+
+    Public Safe Function void FollowImports()
+    {
+        int index = 0;
+        While (index < This.Pending.Count())
+        {
+            ProjectSourceProbe source = [ProjectSourceProbe](This.Pending.Fetch(index));
+            ImportDecl import = source.Syntax.FirstImport;
+            While (import != null)
+            {
+                // Both A and A.B participate for Get A.B.Member when both Units exist.
+                string name = import.Target;
+                While (!IO.Text.IsEmpty(name))
+                {
+                    This.SelectUnit(name);
+                    int dot = IO.Text.LastIndexOf(name, ".");
+                    If (dot < 0) Break;
+                    name = IO.Text.Slice(name, 0, dot);
+                }
+                import = import.Next;
+            }
+            index = index + 1;
+        }
+    }
+}
+
 Class CompileSession
 {
     Public list Diagnostics;
     Public SourceManager Sources;
     Public ProjectConfig Project;
     Public ProjectProfileConfig Profile;
+    Public list OfficialSources;
     Public TargetInfo Target;
     Public string RequestedTarget;
     Public string RequestedBackend;
     Public string FrontendMode;
     Public bool Trace;
     Public list SourcePaths;
+    Private list SelectedSourceSets;
     Public dict ProjectProbeCache;
     Public CompilationUnit FirstUnit;
+    Private bool TemplatesReady;
+    Public Specializer Generics;
+    Public dict GenericOrigins;
+    Public TemplateBound GenericBounds;
+    Public dict GenericDisplay;
+    Public dict GenericNames;
+
+    Public Safe Function void ExpandTemplates(bool syntaxOnly = false)
+    {
+        If (This.TemplatesReady || This.FrontendMode == "build-tokens") Return;
+        This.TemplatesReady = true;
+        Specializer specializer = New Specializer(This.Diagnostics);
+        specializer.SyntaxOnly = syntaxOnly;
+        CompilationUnit unit = This.FirstUnit;
+        While (unit != null)
+        {
+            specializer.IndexNames(unit.Syntax,unit.Tokens);
+            If (unit.Syntax.DeferredTemplates) specializer.Include(unit.Source,unit.Tokens,unit.Syntax);
+            unit = unit.Next;
+        }
+        This.Generics = specializer;
+        This.RefreshTemplates();
+    }
+
+    Public Safe Function void RefreshTemplates()
+    {
+        Specializer specializer = This.Generics;
+        specializer.Expand();
+        This.GenericOrigins = specializer.Origins;
+        This.GenericBounds = specializer.Bounds;
+        This.GenericDisplay = specializer.DisplayNames;
+        This.GenericNames = specializer.OriginalNames;
+        If (This.HasErrors()) Return;
+        TemplateFile file = specializer.First;
+        CompilationUnit unit = This.FirstUnit;
+        While (unit != null && file != null)
+        {
+            If (unit.Source == file.Source)
+            {
+                unit.Syntax = IO.Kinal.Compiler.Syntax.Parser.Build(unit.Source,file.Expanded,This.Diagnostics);
+                file = file.Next;
+            }
+            unit = unit.Next;
+        }
+    }
+
     Private CompilationUnit LastUnit;
     Private dict ParsedPaths;
     Public string EntryUnitName;
@@ -143,7 +274,8 @@ Class CompileSession
             selectedSet = selectedSet + 1;
         }
         If (This.HasErrors()) Return false;
-        This.SourcePaths = This.Project.DiscoverSources(This.Profile.Name);
+        This.SelectedSourceSets = This.Project.ResolveSourceSets(This.Profile.Name);
+        This.SourcePaths = This.Project.DiscoverSources(This.Profile.Name, This.SelectedSourceSets);
         If (This.SourcePaths.Count() == 0)
         {
             This.ReportProject("No source files", "selected profile did not discover any Kinal sources");
@@ -161,7 +293,7 @@ Class CompileSession
         While (sourceIndex < This.SourcePaths.Count())
         {
             string path = [string](This.SourcePaths.Fetch(sourceIndex));
-            If (This.Project.SourceRequiresUnit(This.Profile.Name, path))
+            If (This.Project.SourceRequiresUnit(This.Profile.Name, path, This.SelectedSourceSets))
             {
                 ProjectSourceProbe probe = This.ProbeProjectSource(path);
                 If (probe == null || IO.Text.IsEmpty(probe.Syntax.UnitName))
@@ -199,6 +331,8 @@ Class CompileSession
             This.ReportProject("Unsupported project option",
                 "Source.Mode=" + This.Profile.Mode);
         If (!This.Profile.BackendExplicit) This.Profile.Backend = This.RequestedBackend;
+        string optimizationError = This.Profile.OptimizationError();
+        If (optimizationError != "") This.ReportProject("Unsupported project option", optimizationError);
         If (This.Profile.Backend != This.RequestedBackend)
             This.ReportProject("Unsupported project option",
                 "Build.Backend=" + This.Profile.Backend + "; requested " + This.RequestedBackend);
@@ -226,6 +360,13 @@ Class CompileSession
         ElseIf (This.Target.OS == 0 && !This.IsFreestanding())
             This.ReportProject("Unsupported project option",
                 "bare targets require Environment=Freestanding");
+        If (This.Target != null && This.Profile.CPU == "native" && !This.Target.IsHost())
+            This.ReportProject("Unsupported project option", "CPU=native requires the host target");
+        If ((This.Profile.PgoGenerate || This.Profile.PgoUse != "") && This.Target != null &&
+            (This.IsFreestanding() || !This.Target.IsHost() || This.Profile.ArtifactKind != "exe"))
+            This.ReportProject("Unsupported project option", "PGO requires a hosted executable for the current host");
+        If (This.Profile.Strip && This.Profile.ArtifactKind == "static")
+            This.ReportProject("Unsupported project option", "cannot strip a static archive");
         If (This.Target != null && This.Profile.Backend == "VM" && !This.Target.IsHost())
             This.ReportProject("Unsupported target", "selfhost VM currently requires the host target");
         If (!This.IsFreestanding() && (This.Profile.RuntimeExplicit || This.Profile.PanicExplicit || This.Profile.NoCRT || !IO.Text.IsEmpty(This.Profile.LinkScript)))
@@ -293,13 +434,13 @@ Class CompileSession
             tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, This.Diagnostics);
             If (This.HasErrors()) Return null;
             syntax = This.FrontendMode == "build-tokens" ? New SyntaxTree(source, "") :
-                IO.Kinal.Compiler.Syntax.Parser.Build(source, tokens, This.Diagnostics);
+                IO.Kinal.Compiler.Syntax.Parser.Build(source, tokens, This.Diagnostics, false, true);
         }
         If (This.Trace) IO.Kinal.Compiler.Core.Diagnostics.PrintAll(This.Diagnostics);
         If (syntax == null) Return null;
         If (This.FrontendMode != "build-tokens" && This.Project != null && This.Profile != null &&
-            This.Project.SourceRequiresUnit(This.Profile.Name, source.Path) &&
-            IO.Text.IsEmpty(syntax.UnitName))
+            IO.Text.IsEmpty(syntax.UnitName) &&
+            This.Project.SourceRequiresUnit(This.Profile.Name, source.Path, This.SelectedSourceSets))
         {
             IO.Kinal.Compiler.Core.Diagnostics.Add(This.Diagnostics, source,
                 "Project", "Unit required",
@@ -322,7 +463,7 @@ Class CompileSession
         list diagnostics = list.Create();
         list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
         SyntaxTree syntax = IO.Kinal.Compiler.Syntax.Parser.Build(
-            source, tokens, diagnostics, true);
+            source, tokens, diagnostics, true, true);
         // Recovery retains Unit/import relationships for erroneous files.
         // ParseFile reuses valid trees, or reparses errors for normal recovery;
         // diagnostics in unreachable sources remain isolated.
@@ -379,43 +520,14 @@ Class CompileSession
         }
     }
 
-    Public Safe Function void SelectReachableProjectSources(
-        ProjectSourceProbe first, ProjectSourceProbe entry)
+    Private Safe Function bool ParseProjectPath(string path, string entryPath)
     {
-        entry.Selected = true;
-        This.SelectProjectUnit(first, entry.Syntax.UnitName);
-        bool changed = true;
-        While (changed)
-        {
-            changed = false;
-            ProjectSourceProbe source = first;
-            While (source != null)
-            {
-                If (source.Selected)
-                {
-                    ImportDecl import = source.Syntax.FirstImport;
-                    While (import != null)
-                    {
-                        ProjectSourceProbe candidate = first;
-                        While (candidate != null)
-                        {
-                            string unitName = candidate.Syntax.UnitName;
-                            If (!candidate.Selected && !IO.Text.IsEmpty(unitName) &&
-                                (import.Target == unitName ||
-                                 IO.Text.StartsWith(import.Target, unitName + ".")))
-                            {
-                                candidate.Selected = true;
-                                This.SelectProjectUnit(first, unitName);
-                                changed = true;
-                            }
-                            candidate = candidate.Next;
-                        }
-                        import = import.Next;
-                    }
-                }
-                source = source.Next;
-            }
-        }
+        CompilationUnit unit = This.ParseFile(path);
+        // A failed parse still visited this selected source. ParseFile owns its diagnostics.
+        If (unit == null) Return path == entryPath;
+        If (unit.Source.Path != entryPath) Return false;
+        This.EntryUnitName = unit.Syntax.UnitName;
+        Return true;
     }
 
     Public Safe Function bool ParseProject()
@@ -429,24 +541,14 @@ Class CompileSession
             int index = 0;
             While (index < This.SourcePaths.Count())
             {
-                CompilationUnit unit = This.ParseFile(
-                    [string](This.SourcePaths.Fetch(index)));
-                If (unit != null && unit.Source.Path == entryPath)
-                {
-                    This.EntryUnitName = unit.Syntax.UnitName;
-                    entryFound = true;
-                }
+                string path = [string](This.SourcePaths.Fetch(index));
+                If (This.ParseProjectPath(path, entryPath)) entryFound = true;
                 index = index + 1;
             }
         }
         ElseIf (mode == "FileOnly")
         {
-            CompilationUnit unit = This.ParseFile(entryPath);
-            If (unit != null)
-            {
-                This.EntryUnitName = unit.Syntax.UnitName;
-                entryFound = true;
-            }
+            entryFound = This.ParseProjectPath(entryPath, entryPath);
         }
         Else
         {
@@ -459,31 +561,25 @@ Class CompileSession
                 // of truth for diagnostics and may still accept parser
                 // recovery, so do not turn a valid entry into a misleading
                 // "Entry source not found" error.
-                CompilationUnit unit = This.ParseFile(entryPath);
-                If (unit != null)
-                {
-                    This.EntryUnitName = unit.Syntax.UnitName;
-                    entryFound = true;
-                }
+                entryFound = This.ParseProjectPath(entryPath, entryPath);
             }
             Else
             {
-                entry.Selected = true;
-                This.SelectProjectUnit(first, entry.Syntax.UnitName);
                 If (mode == "ReachableUnits")
-                    This.SelectReachableProjectSources(first, entry);
+                {
+                    ProjectReachability reachable = New ProjectReachability(first);
+                    reachable.SelectEntry(entry);
+                    reachable.FollowImports();
+                }
+                Else
+                {
+                    entry.Selected = true;
+                    This.SelectProjectUnit(first, entry.Syntax.UnitName);
+                }
                 ProjectSourceProbe probe = first;
                 While (probe != null)
                 {
-                    If (probe.Selected)
-                    {
-                        CompilationUnit unit = This.ParseFile(probe.Path);
-                        If (unit != null && unit.Source.Path == entryPath)
-                        {
-                            This.EntryUnitName = unit.Syntax.UnitName;
-                            entryFound = true;
-                        }
-                    }
+                    If (probe.Selected && This.ParseProjectPath(probe.Path, entryPath)) entryFound = true;
                     probe = probe.Next;
                 }
             }

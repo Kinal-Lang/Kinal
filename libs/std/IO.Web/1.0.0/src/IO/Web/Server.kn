@@ -361,7 +361,7 @@ Public Class Response
 
     Public Trusted Function void Send(string body,
                                       int status = 0,
-                                      string contentType = null)
+                                      string? contentType = null)
     {
         int wantStatus = status;
         string wantContentType = contentType;

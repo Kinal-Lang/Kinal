@@ -103,16 +103,26 @@ def check_lexer_spans(compiler, stage0, vm, root, out, *, stage0_reference=True)
         source = out / (name + ".kn")
         data, expected = make_case(tokens, bom=name not in {"retained", "empty"})
         source.write_bytes(data)
-        reference = out / (name + ".ktokens")
-        # The frozen C driver's file reader rejects zero-byte files before lexing.
-        # A UTF-8 BOM alone yields the same EOF at (1, 1) for the reference.
-        seed_source = source
-        if not data:
-            seed_source = out / "empty-bom.kn"
-            seed_source.write_bytes(b"\xef\xbb\xbf")
-        seed = run([stage0, "build", seed_source, "--no-module-discovery", "--emit", "tokens", "-o", reference])
-        assert seed.returncode == 0, seed.stdout + seed.stderr
-        seed_rows = rows(reference.read_text(encoding="utf-8"))
+        if stage0_reference:
+            reference = out / (name + ".ktokens")
+            # The frozen C driver's file reader rejects zero-byte files before lexing.
+            # A UTF-8 BOM alone yields the same EOF at (1, 1) for the reference.
+            seed_source = source
+            if not data:
+                seed_source = out / "empty-bom.kn"
+                seed_source.write_bytes(b"\xef\xbb\xbf")
+            seed = run([stage0, "build", seed_source, "--no-module-discovery", "--emit", "tokens", "-o", reference])
+            assert seed.returncode == 0, seed.stdout + seed.stderr
+            seed_rows = rows(reference.read_text(encoding="utf-8"))
+        else:
+            # A self-hosted build rejects malformed sources before writing
+            # --emit tokens. Its tokens command still prints the recovery stream.
+            seed = run([stage0, "tokens", source])
+            seed_rows = rows(seed.stdout)
+            if name == "recovery":
+                assert seed.returncode == 1 and "Unterminated string" in seed.stdout + seed.stderr
+            else:
+                assert seed.returncode == 0, seed.stdout + seed.stderr
         assert seed_rows == expected, (name, "stage0", seed_rows)
         host = run([compiler, "tokens", source])
         assert rows(host.stdout) == expected, (name, "selfhost", host.stdout)

@@ -70,7 +70,7 @@ emit check 写出 format=kinal-sema-v1、hir_format=kinal-call-hir-v1、binary_h
 
 原生 lowering 生成目标 LLVM 类型、函数、全局、运行时调用和 GC 根，再按请求输出 IR、汇编或对象。链接器组合对象、启动／CRT、运行时辅助和兼容包库。
 
-当前 CLI 提供 LTO 控制；内部优化流程不代表公开支持 -O0／-O1／-O2／-O3。应使用已记录选项并查看实际链接命令，不假定优化或库策略。
+显式指定[原生优化选项](../cli/compiler.md#原生编译优化)时，驱动将 Kinal 生成的 LLVM IR 交给配套 Clang，按所选等级生成优化后的 IR、汇编、目标文件或用于 LTO 的位码。默认构建保留已有的直接生成路径。
 
 外来目标对象／IR 不是主机可执行程序。Extern ABI 和运行时 hook 必须匹配目标，参见[链接](linking.md)、[跨编译](cross-compilation.md)、[FFI](../language/ffi.md)。
 

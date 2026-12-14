@@ -103,7 +103,7 @@ Extern Function int NodeBool(byte* document, int nodeId) By C;
 [LinkFileTarget("macos-arm64", "../../../native/macos-arm64/cJSON.o")]
 [LinkFileTarget("macos-arm64", "../../../native/macos-arm64/kn_json_cjson.o")]
 [LinkName("__kn_json_node_int")]
-Extern Function int NodeInt(byte* document, int nodeId) By C;
+Extern Function i64 NodeInt(byte* document, int nodeId) By C;
 
 [LinkFileTarget("win-x64", "../../../native/win-x64/cJSON.obj")]
 [LinkFileTarget("win-x64", "../../../native/win-x64/kn_json_cjson.obj")]

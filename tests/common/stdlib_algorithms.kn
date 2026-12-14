@@ -1,0 +1,30 @@
+Unit Tests.Algorithms;
+Get IO.Collections;
+Get IO.Console;
+Get IO.Text;
+Static Function int Main()
+{
+    list values = list.Create();
+    If (!values.EnsureCapacity(64) || values.EnsureCapacity(-1) || values.Count() != 0) Return 1;
+    values.Add(12); values.Add(-3); values.Add(7); values.Add(7); values.Add(4);
+    IO.Collections.Sort(values);
+    If ([int](values.Fetch(0)) != -3 || [int](values.Peek()) != 12 || [int](values.Fetch(2)) != 7) Return 2;
+    list copy = IO.Collections.Clone(values);
+    IO.Collections.Reverse(copy);
+    IO.Collections.AddRange(copy,copy);
+    If (copy.Count() != 10 || values.Count() != 5 || [int](copy.Fetch(5)) != 12) Return 3;
+    dict data = {"x":1,"y":2};
+    dict alias = data;
+    data.Clear();
+    If (!alias.IsEmpty() || alias.Contains("x")) Return 4;
+    alias.Set("z",3);
+    If (data.Count() != 1) Return 5;
+    list names = IO.Text.Split("a,z,a,aaa",",");
+    IO.Collections.Sort(names,true);
+    If (IO.Text.Join(names,",") != "z,aaa,a,a") Return 6;
+    names.Add(3);
+    Try { IO.Collections.Sort(names); Return 7; } Catch (IO.Error e) {}
+    If ([int](names.Peek()) != 3) Return 8;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

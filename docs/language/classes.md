@@ -97,6 +97,18 @@ Class Account
 
 ## Constructors
 
+Constructors and methods use the same [variadic argument rules](functions.md) as functions. Given the class below and `int[] ids = {2, 3};`, `New ItemCount(1, Expand ids)` sets `N` to three. `New ItemCount()` sets it to zero.
+
+```kinal
+Class ItemCount
+{
+    Public int N;
+
+    [Variadic]
+    Public Constructor(int[] values) { N = values.Length(); }
+}
+```
+
 ### Legacy Named Constructor Syntax
 
 The legacy Function ClassName(...) spelling is accepted with W-SYN-00002. Prefer the Constructor keyword shown next:
@@ -186,7 +198,7 @@ Class Vector
 
 ## Implicit This
 
-When a field or method name does not conflict with a local variable, `This.` can be omitted:
+Local variables and parameters take precedence over implicit members. You can omit `This.` for an unambiguous field or method. If a visible global and an accessible member (including an inherited member) share a name, choose explicitly with `This.Count` or `UnitName.Count`.
 
 ```kinal
 Class Node
@@ -360,10 +372,10 @@ Class Container
 
 ## null and Reference Safety
 
-Class instance variables can be `null`; access should be checked first:
+Use `MyClass?` when a reference can be absent. With [strict null checking](variables.md) enabled, every normal exit from a constructor must leave its non-null fields initialized.
 
 ```kinal
-MyClass obj = null;
+MyClass? obj = null;
 
 If (obj != null)
 {

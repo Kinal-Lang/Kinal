@@ -22,7 +22,7 @@ Get IO.Console;
 Static Function int Main()
 {
     int[3] first = { 1, 2 }; // declaration literal allocates three elements
-    int[5] alias = first;   // aliases existing backing; actual length remains three
+    int[] alias = first;    // shares the same three elements
     alias[0] = 9;
     IO.Console.PrintLine(first[0]);       // 9
     IO.Console.PrintLine(alias.Length()); // 3
@@ -34,7 +34,11 @@ Static Function int Main()
 }
 ```
 
-Nested references in copied structs, Package values or arrays remain shared. `.Add` copies the outer array backing; it does not recursively clone referenced inner arrays/objects. Declaration initialization from a shorter literal zero-pads fixed storage; later assignment, argument passing and returning an array do not generally pad it.
+Nested references in copied structs, Package values or arrays remain shared. `.Add` copies the outer array backing; it does not recursively clone referenced inner arrays/objects. Short literals are padded to their target bounds. An existing array can drop its outer bound, but a three-element array cannot be assigned to a five-element array. Writable inner arrays must retain their element types and bounds. An `int[2][4]` can be passed to `int[2][]`. Passing it to `int[][]` is rejected.
+
+Out-of-bounds reads, writes and `.Index(i)` on hosted arrays raise `IO.Error`. Callers must still validate the accessible range of raw pointers and borrowed C arrays with unknown length.
+
+[Variadic calls](../language/functions.md) create a fresh outer array even for one `Expand xs`. Replacing a slot in the packed array leaves `xs` intact. If a slot contains a class reference, changes to that object are visible through either reference. To share the array storage itself, declare an ordinary array parameter and pass `xs` directly.
 
 ## Hosted Garbage Collection
 
@@ -97,7 +101,7 @@ Captured references retain their referenced objects; capturing a struct does not
 - Foreign heap memory must be released through the matching foreign allocator, never an unrelated Kinal allocation path.
 - Array parameters decay to data pointers. A foreign pointer returned as `T[]` has unknown Kinal length zero; a pointer being indexable does not prove the access is in bounds.
 - Keep callbacks and their captures alive while C can invoke them. Do not call a symbol/delegate after its library is finally unloaded.
-- Struct/Package by-value C ABI and arbitrary varargs are outside the supported boundary; use explicit C wrappers.
+- Struct/Package by-value C ABI and C varargs are outside the supported boundary; use explicit C wrappers.
 
 See [FFI](../language/ffi.md) for declarations, delegates, link metadata and array marshalling. Safety annotations regulate allowed operations; they do not validate foreign addresses, buffer lengths, ownership or callback lifetime.
 

@@ -15,9 +15,9 @@ The KNC wire revision is independent of both components. Revision 4 embeds the p
 
 ## Validate the SDK
 
-Push the release commit to the default branch. **CI** runs on Windows, Linux and macOS on x64 and Arm64. Every host verifies the checksum of its pinned C seed, bootstraps through stage3 and runs the stage3 regression suite. It extracts the public ZIP, checks that its compiler matches the converged binary, and builds and executes Native and KNC programs with the extracted SDK. Pull requests run the same checks. Default-branch pushes also upload the release archives and per-host checksums.
+Push the release commit to the default branch. **CI** runs on Windows, Linux and macOS on x64 and Arm64. Each host verifies the pinned release, uses its compiler to build stage1, then builds stage2 and stage3 in turn. The regression suite compares stage3 against stage1 so both use the same language rules and diagnostics. It extracts the public ZIP, checks that its compiler matches the converged binary, and builds and executes Native and KNC programs with the extracted SDK. Pull requests run the same checks. Default-branch pushes also upload the release archives and per-host checksums.
 
-To reproduce convergence locally, pass an extracted v0.10.0 SDK to `python x.py selfhost-bootstrap --stage0-bundle <sdk>`. To run the suite, use `tests/selfhost/run_selfhost_tests.py` with the stage3 compiler and the frozen stage0. The Linux and macOS linker wrapper uses LLVM 21; `KINAL_CLANG` can select its executable explicitly. On macOS, freestanding ELF builds run the linker from the Homebrew lld@21 keg.
+To reproduce convergence locally, pass an extracted v1.0.0 SDK to `python x.py selfhost-bootstrap --stage0-bundle <sdk>`. The build refreshes the runtime, standard packages and bridge objects in the isolated copy, retaining the published compiler. Run `tests/selfhost/run_selfhost_tests.py` with `--stage0-role bootstrap`, passing stage1 to `--stage0` and stage3 to `--compiler`. The Linux and macOS linker wrapper uses LLVM 21; `KINAL_CLANG` can select its executable explicitly. On macOS, freestanding ELF builds run the linker from the Homebrew lld@21 keg.
 
 ## Create a GitHub release
 

@@ -70,7 +70,7 @@ These are **incremental HIR slices**, not a complete backend-independent stateme
 
 Native lowering emits target-specific LLVM types, functions, globals, runtime calls and GC roots. LLVM produces IR, assembly or an object as requested. The linker combines objects, startup/CRT files, runtime helpers and compatible package libraries.
 
-The current CLI exposes LTO controls; internal optimization passes do not imply public `-O0`/`-O1`/`-O2`/`-O3` options. Use documented options and inspect the actual link command rather than assuming an optimization or library policy.
+With [native optimization options](../cli/compiler.md#native-optimization), the driver passes generated LLVM IR to the matching Clang for optimized IR, assembly, objects or LTO bitcode. The default build retains the existing direct emission path.
 
 Objects/IR for a foreign target are not runnable host programs. Extern ABI declarations and runtime hooks must match that target. See [Linking](linking.md), [Cross-Compilation](cross-compilation.md) and [FFI](../language/ffi.md).
 

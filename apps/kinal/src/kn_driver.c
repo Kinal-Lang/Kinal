@@ -88,6 +88,16 @@ typedef enum
 
 typedef struct
 {
+    char level[8];
+    char cpu[128];
+    char pgo_use[KN_MAX_PATH];
+    int lto, has_lto;
+    int pgo_generate, fast_math, strip, report;
+    int set_pgo, set_fast_math, set_strip, set_report;
+} KnOptimization;
+
+typedef struct
+{
     const char *out_path;
     int auto_link;
     int project_source_mode;
@@ -107,6 +117,7 @@ typedef struct
     const char *linker_path; // explicit linker executable path
     int artifact_kind; // KnArtifactKind
     int emit_mode;     // KnEmitMode
+    KnOptimization optimization;
     int lto_mode;      // KnLtoMode
     int keep_temps;    // keep intermediate outputs (e.g. .obj) in link mode
     int env_kind;      // KnEnvKind
@@ -116,6 +127,7 @@ typedef struct
     int no_crt;
     int no_default_libs;
     int hide_console;
+    int strict_null;
     const char *entry_symbol;
     const char *link_script;
     int show_link;
@@ -146,6 +158,7 @@ typedef enum
 
 #include "driver/kn_driver_support.inc"
 #include "driver/kn_driver_pkg.inc"
+#include "driver/kn_driver_optimization.inc"
 #include "driver/kn_driver_project.inc"
 #include "driver/kn_driver_compile.inc"
 #include "driver/kn_driver_cli.inc"

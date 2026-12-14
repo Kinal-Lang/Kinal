@@ -1,0 +1,16 @@
+Unit Tests.ScopeBinding;
+Get IO.Console;
+int Count = 41;
+Class Counter
+{
+    Public int Count;
+    Public Function int Read(int Count) { Return Count + This.Count + Tests.ScopeBinding.Count; }
+}
+Static Function int Main()
+{
+    Counter value = New Counter();
+    value.Count = 2;
+    If (value.Read(3) != 46) Return 1;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

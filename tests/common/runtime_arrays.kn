@@ -1,0 +1,44 @@
+Unit Tests.RuntimeArrays;
+Get IO.Console;
+Get IO.Error;
+
+Struct Row { int[2] Cells; }
+Class Node { Public int Value; }
+int Calls;
+Function int NextLength() { Calls = Calls + 1; Return 3; }
+Function T[] Allocate<T>(int n) { Return New T[n]; }
+
+Static Function int Main()
+{
+    int[] xs = New int[NextLength() + 1];
+    If (Calls != 1 || xs.Length() != 4 || xs[3] != 0) Return 1;
+    int[] alias = xs;
+    xs[1] = 42;
+    If (alias[1] != 42 || xs.TypeOf() != "int[]") Return 2;
+    int[] empty = Allocate<int>(0);
+    If (empty.Length() != 0) Return 3;
+    Try { empty[0] = 1; Return 4; } Catch (IO.Error error) {}
+    Try { Var bad = New int[-1]; Return 5; }
+    Catch (IO.Error error) { If (error.Title != "Invalid Array Length") Return 6; }
+    Try { Var large = New int[2147483648]; Return 7; }
+    Catch (IO.Error error) { If (error.Title != "Invalid Array Length") Return 8; }
+    Node?[] nodes = New Node?[3];
+    string?[] names = New string?[3];
+    If (nodes[1] != null || names[1] != null) Return 9;
+    nodes[1] = New Node();
+    names[1] = "ok";
+    Row[] rows = Allocate<Row>(3);
+    rows[1].Cells[0] = 21;
+    If (rows[2].Cells[0] != 0 || rows[1].Cells[0] != 21) Return 10;
+    Row[] none = New Row[0];
+    If (none.Length() != 0) Return 11;
+    int[3][] matrix = New int[3][NextLength()];
+    matrix[1][0] = 17;
+    If (Calls != 2 || matrix.Length() != 3 || matrix[0][0] != 0 || matrix[1][0] != 17) Return 13;
+    int sum = 0;
+    Foreach (Var value In xs) sum = sum + value;
+    Foreach (Var ch Is "ab") sum = sum + [int](ch);
+    If (sum != 237) Return 12;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

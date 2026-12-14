@@ -56,6 +56,55 @@ Class SourceSetConfig
     }
 }
 
+// A profile resolves its source paths once, after any command-line entry override.
+Class ResolvedSourceSet
+{
+    Public SourceSetConfig Rules;
+    Public list Files;
+    Private set ExplicitPaths;
+    Public list DirectoryPrefixes;
+
+    Public Safe Constructor(ProjectConfig project, SourceSetConfig rules)
+    {
+        This.Rules = rules;
+        This.Files = list.Create();
+        This.ExplicitPaths = set.Create();
+        This.DirectoryPrefixes = list.Create();
+        int index = 0;
+        While (index < rules.Files.Count())
+        {
+            string path = project.ResolvePath([string](rules.Files.Fetch(index)));
+            This.Files.Add(path);
+            This.ExplicitPaths.Add(path);
+            index = index + 1;
+        }
+        index = 0;
+        While (index < rules.Roots.Count())
+        {
+            string root = project.ResolvePath([string](rules.Roots.Fetch(index)));
+            This.DirectoryPrefixes.Add(IO.Path.EnsureTrailingSeparator(root));
+            index = index + 1;
+        }
+    }
+
+    Public Safe Function bool ContainsPath(string path)
+    {
+        If (This.ExplicitPaths.Contains(path)) Return true;
+        int index = 0;
+        While (index < This.DirectoryPrefixes.Count())
+        {
+            string prefix = [string](This.DirectoryPrefixes.Fetch(index));
+            If (IO.Text.StartsWith(path, prefix))
+            {
+                int start = IO.Text.Length(prefix);
+                Return This.Rules.Matches(IO.Text.Slice(path, start, IO.Text.Length(path) - start));
+            }
+            index = index + 1;
+        }
+        Return false;
+    }
+}
+
 Class ProjectLinkOption
 {
     Public string Kind;
@@ -85,10 +134,23 @@ Class ProjectProfileConfig
     Public bool CRTExplicit;
     Public list OrderedLinkOptions;
     Public string LTO;
+    Public bool LTOExplicit;
+    Public string Optimization;
+    Public string CPU;
+    Public bool FastMath;
+    Public bool Strip;
+    Public bool OptReport;
+    Public bool PgoGenerate;
+    Public string PgoUse;
+    Public bool FastMathExplicit;
+    Public bool StripExplicit;
+    Public bool OptReportExplicit;
+    Public bool PgoExplicit;
     Public bool ShowLink;
     Public bool ShowLinkSearch;
     Public bool Superloop;
     Public bool HideConsole;
+    Public bool StrictNull;
     Public bool SuperloopExplicit;
     Public bool EnvironmentExplicit;
     Public bool RuntimeExplicit;
@@ -128,6 +190,9 @@ Class ProjectProfileConfig
         This.CRTExplicit = false;
         This.OrderedLinkOptions = list.Create();
         This.LTO = "off";
+        This.Optimization = "";
+        This.CPU = "";
+        This.PgoUse = "";
         This.ShowLink = false;
         This.ShowLinkSearch = false;
         This.Superloop = true;
@@ -147,6 +212,40 @@ Class ProjectProfileConfig
         This.OfficialPackageRoots = list.Create();
         This.PackagePins = list.Create();
         This.Next = null;
+    }
+
+    Public Safe Function bool UsesOptimizer()
+    {
+        Return This.Optimization != "" || This.CPU != "" || This.FastMath ||
+            This.OptReport || This.PgoGenerate || This.PgoUse != "";
+    }
+
+    Public Safe Function string EffectiveOptimization()
+    {
+        If (This.Optimization == "os") Return "Os";
+        If (This.Optimization == "oz") Return "Oz";
+        If (This.Optimization == "") Return "O2";
+        Return "O" + IO.Text.Slice(This.Optimization, 1, 1);
+    }
+
+    Public Safe Function string OptimizationError()
+    {
+        string level = This.Optimization;
+        If (level != "" && level != "o0" && level != "o1" && level != "o2" &&
+            level != "o3" && level != "os" && level != "oz") Return "Build.Optimization=" + level;
+        If (This.CPU.Length() >= 128) Return "Build.CPU is too long";
+        For (int i = 0; i < This.CPU.Length(); i++)
+        {
+            char c = This.CPU[i];
+            If (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') &&
+                c != '_' && c != '-' && c != '.' && c != '+') Return "Build.CPU=" + This.CPU;
+        }
+        If (This.LTO != "off" && This.LTO != "thin" && This.LTO != "full") Return "Build.LTO=" + This.LTO;
+        If (This.PgoGenerate && This.PgoUse != "") Return "PgoGenerate and PgoUse are mutually exclusive";
+        If ((This.PgoGenerate || This.PgoUse != "") && level == "o0") Return "PGO requires optimization above O0";
+        If (This.Backend == "VM" && (This.UsesOptimizer() || This.Strip || This.LTO != "off"))
+            Return "Native optimization options require Backend = Native";
+        Return "";
     }
 }
 
@@ -243,6 +342,7 @@ Class ProjectConfig
 
     Public Safe Function bool IsWorkspaceIgnored(string path)
     {
+        If (This.WorkspaceIgnores.Count() == 0) Return false;
         string normalized = IO.Kinal.Compiler.Source.SourcePath.Canonical(path);
         string prefix = IO.Path.EnsureTrailingSeparator(This.RootDirectory);
         string relative = normalized;
@@ -261,23 +361,27 @@ Class ProjectConfig
         Return false;
     }
 
-    Public Safe Function void DiscoverSourceSet(list sources, SourceSetConfig sourceSet)
+    Public Safe Function void DiscoverSourceSet(list sources, SourceSetConfig rules)
+    {
+        This.DiscoverResolvedSourceSet(sources, New ResolvedSourceSet(This, rules));
+    }
+
+    Private Safe Function void DiscoverResolvedSourceSet(list sources, ResolvedSourceSet sourceSet)
     {
         int i = 0;
         While (i < sourceSet.Files.Count())
         {
-            string explicitFile = This.ResolvePath([string](sourceSet.Files.Fetch(i)));
+            string explicitFile = [string](sourceSet.Files.Fetch(i));
             If (IO.File.Exists(explicitFile) && !This.IsWorkspaceIgnored(explicitFile))
                 This.AddUniqueSource(sources, explicitFile);
             i = i + 1;
         }
 
         i = 0;
-        While (i < sourceSet.Roots.Count())
+        While (i < sourceSet.DirectoryPrefixes.Count())
         {
-            string root = This.ResolvePath([string](sourceSet.Roots.Fetch(i)));
-            string rootPrefix = IO.Path.EnsureTrailingSeparator(root);
-            list discovered = IO.Directory.Files(root, true);
+            string rootPrefix = [string](sourceSet.DirectoryPrefixes.Fetch(i));
+            list discovered = IO.Directory.Files(rootPrefix, true);
             int fileIndex = 0;
             While (fileIndex < discovered.Count())
             {
@@ -292,7 +396,7 @@ Class ProjectConfig
                         relative = IO.Text.Slice(file, IO.Text.Length(rootPrefix),
                                                  IO.Text.Length(file) - IO.Text.Length(rootPrefix));
                     }
-                    If (sourceSet.Matches(relative) && !This.IsWorkspaceIgnored(file))
+                    If (sourceSet.Rules.Matches(relative) && !This.IsWorkspaceIgnored(file))
                         This.AddUniqueSource(sources, file);
                 }
                 fileIndex = fileIndex + 1;
@@ -301,86 +405,65 @@ Class ProjectConfig
         }
     }
 
-    Public Safe Function bool SourceSetContainsPath(SourceSetConfig sourceSet,
-                                                    string path)
+    Public Safe Function bool SourceSetContainsPath(SourceSetConfig rules, string path)
     {
-        string normalized = IO.Kinal.Compiler.Source.SourcePath.Canonical(path);
-        int index = 0;
-        While (index < sourceSet.Files.Count())
-        {
-            If (This.ResolvePath([string](sourceSet.Files.Fetch(index))) == normalized)
-                Return true;
-            index = index + 1;
-        }
-        index = 0;
-        While (index < sourceSet.Roots.Count())
-        {
-            string root = This.ResolvePath([string](sourceSet.Roots.Fetch(index)));
-            string prefix = IO.Path.EnsureTrailingSeparator(root);
-            If (IO.Text.StartsWith(normalized, prefix))
-            {
-                string relative = IO.Text.Slice(normalized, IO.Text.Length(prefix),
-                    IO.Text.Length(normalized) - IO.Text.Length(prefix));
-                Return sourceSet.Matches(relative);
-            }
-            index = index + 1;
-        }
-        Return false;
+        ResolvedSourceSet sourceSet = New ResolvedSourceSet(This, rules);
+        Return sourceSet.ContainsPath(IO.Kinal.Compiler.Source.SourcePath.Canonical(path));
     }
 
-    Public Safe Function bool SourceRequiresUnit(string profileName, string path)
+    Public Safe Function list ResolveSourceSets(string profileName)
     {
+        list selected = list.Create();
         ProjectProfileConfig profile = This.FindProfile(profileName);
-        If (profile == null) Return false;
+        If (profile == null) Return selected;
         If (profile.Sets.Count() == 0)
         {
             SourceSetConfig sourceSet = This.FirstSourceSet;
             While (sourceSet != null)
             {
-                If (This.SourceSetContainsPath(sourceSet, path))
-                    Return sourceSet.RequireUnit;
-                sourceSet = sourceSet.Next;
-            }
-            Return false;
-        }
-        int index = 0;
-        While (index < profile.Sets.Count())
-        {
-            SourceSetConfig sourceSet = This.FindSourceSet(
-                [string](profile.Sets.Fetch(index)));
-            If (sourceSet != null && This.SourceSetContainsPath(sourceSet, path))
-                Return sourceSet.RequireUnit;
-            index = index + 1;
-        }
-        Return false;
-    }
-
-    Public Safe Function list DiscoverSources(string profileName)
-    {
-        list sources = list.Create();
-        ProjectProfileConfig profile = This.FindProfile(profileName);
-        If (profile == null) Return sources;
-
-        If (profile.Sets.Count() == 0)
-        {
-            SourceSetConfig sourceSet = This.FirstSourceSet;
-            While (sourceSet != null)
-            {
-                This.DiscoverSourceSet(sources, sourceSet);
+                selected.Add(New ResolvedSourceSet(This, sourceSet));
                 sourceSet = sourceSet.Next;
             }
         }
         Else
         {
-            int i = 0;
-            While (i < profile.Sets.Count())
+            int index = 0;
+            While (index < profile.Sets.Count())
             {
-                SourceSetConfig sourceSet = This.FindSourceSet([string](profile.Sets.Fetch(i)));
-                If (sourceSet != null) This.DiscoverSourceSet(sources, sourceSet);
-                i = i + 1;
+                SourceSetConfig sourceSet = This.FindSourceSet([string](profile.Sets.Fetch(index)));
+                If (sourceSet != null) selected.Add(New ResolvedSourceSet(This, sourceSet));
+                index = index + 1;
             }
         }
+        Return selected;
+    }
 
+    Public Safe Function bool SourceRequiresUnit(string profileName, string path, list selected = null)
+    {
+        If (selected == null) selected = This.ResolveSourceSets(profileName);
+        string normalized = IO.Kinal.Compiler.Source.SourcePath.Canonical(path);
+        int index = 0;
+        While (index < selected.Count())
+        {
+            ResolvedSourceSet sourceSet = [ResolvedSourceSet](selected.Fetch(index));
+            If (sourceSet.ContainsPath(normalized)) Return sourceSet.Rules.RequireUnit;
+            index = index + 1;
+        }
+        Return false;
+    }
+
+    Public Safe Function list DiscoverSources(string profileName, list selected = null)
+    {
+        list sources = list.Create();
+        ProjectProfileConfig profile = This.FindProfile(profileName);
+        If (profile == null) Return sources;
+        If (selected == null) selected = This.ResolveSourceSets(profileName);
+        int index = 0;
+        While (index < selected.Count())
+        {
+            This.DiscoverResolvedSourceSet(sources, [ResolvedSourceSet](selected.Fetch(index)));
+            index = index + 1;
+        }
         string entry = This.ResolvePath(profile.Entry);
         If (This.FirstSourceSet == null && !IO.Text.IsEmpty(profile.Entry) &&
             IO.File.Exists(entry))

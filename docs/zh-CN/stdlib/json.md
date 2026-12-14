@@ -32,7 +32,7 @@ Static Function int Main()
 - `Format(value, pretty = true)` 接受 `dict`、`list`、字符串、数字、布尔或 `null`
 - `Minify(text)` 和 `FormatText(text, pretty = true)` 直接处理原始 JSON 文本
 
-`Format` 和 `FormatValue` 在紧凑和缩进模式下都能精确写出 Kinal `int` 的十进制数字。在 64 位目标上，`9007199254740993` 也会原样输出。读取时使用 cJSON 的数值表示。`ParseValue` 将有符号 32 位范围内的整数读为 `int`，其余数值读为浮点数。需要在读回后保留每一位的长编号时，可将其保存为 JSON 字符串。
+ParseValue 能精确读取有符号 64 位范围内的十进制整数字面量，包括 9007199254740993。小数和指数沿用浮点解析，超出该范围的长编号请用字符串保存。Format 和 FormatValue 精确输出 int。FormatText 和 Minify 保留整数字面量的数字。解析和格式化原始文本时只接受一个完整的根值，尾部可有空白。字符串和键中的 \u0000 会抛出 IO.Error，转义后的字面反斜杠仍可用。
 
 ```kinal
 dict data = IO.Json.Parse("{\"ok\":true}");

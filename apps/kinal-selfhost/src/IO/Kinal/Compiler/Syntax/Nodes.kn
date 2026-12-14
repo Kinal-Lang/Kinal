@@ -57,7 +57,9 @@ Enum TypeSyntaxKind By int
     Named,
     Pointer,
     Array,
-    Package
+    Package,
+    Callable,
+    Nullable
 }
 
 // Preserve type structure and bound expressions; display strings are not a
@@ -94,9 +96,14 @@ Class ExpressionNode
     Public string Text;
     Public TokenKind Operator;
     Public bool IsPostfix;
+    Public bool NullSafe;
+    Public bool Coalesce;
+    Public bool IsExpansion;
+    Public bool IsNamedArgument;
     Public bool IsRawString;
     Public bool IsCharacterString;
     Public int LiteralId;
+    Public int BlockSafety;
     Public TypeReference TypeSyntax;
     Public int Line;
     Public int Column;
@@ -118,9 +125,11 @@ Class ExpressionNode
         This.Text = text;
         This.Operator = TokenKind.Eof;
         This.IsPostfix = false;
+        This.IsNamedArgument = false;
         This.IsRawString = false;
         This.IsCharacterString = false;
         This.LiteralId = -1;
+        This.BlockSafety = 0;
         This.TypeSyntax = null;
         This.Line = line;
         This.Column = column;
@@ -211,6 +220,8 @@ Class TypeArgumentNode
 Class StatementNode
 {
     Public int Kind;
+    // Assigned in lexical order before binding target-dependent branches.
+    Public int RecordOrdinal;
     Public string Name;
     Public string TypeName;
     Public TypeReference TypeSyntax;

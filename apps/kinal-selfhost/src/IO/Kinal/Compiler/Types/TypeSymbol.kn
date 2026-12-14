@@ -54,6 +54,10 @@ Class TypeSymbol
     Public string Name;
     Public string UnitName;
     Public TypeSymbol ElementType;
+    Public TypeSymbol TaskResult;
+    Public TypeSymbol CallableReturn;
+    // A nullable view shares the runtime identity and layout of its base.
+    Public TypeSymbol NonNull;
     // -1 denotes an unsized descriptor; nonnegative bounds are type identity.
     Public int ArrayLength;
     Public TypeSymbol UnderlyingType;
@@ -74,6 +78,7 @@ Class TypeSymbol
         This.Name = name;
         This.UnitName = "";
         This.ElementType = null;
+        This.TaskResult = null;
         This.ArrayLength = -1;
         This.UnderlyingType = null;
         This.BaseType = null;
@@ -86,6 +91,17 @@ Class TypeSymbol
         This.Declaration = null;
         This.Syntax = null;
         This.Next = null;
+    }
+
+    Public Safe Function TypeSymbol FindFieldOwner(string name)
+    {
+        TypeSymbol owner = This;
+        While (owner != null && owner.Declaration != null)
+        {
+            If (owner.Declaration.FindOwnField(name) != null) Return owner;
+            owner = owner.BaseType;
+        }
+        Return null;
     }
 
     Public Safe Function bool HasDirectInterface(TypeSymbol type)

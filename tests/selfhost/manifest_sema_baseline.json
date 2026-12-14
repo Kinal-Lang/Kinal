@@ -1,10 +1,10 @@
 {
   "platform": "windows",
-  "positive_cases": 202,
+  "positive_cases": 229,
   "unsupported_cases": [],
   "positive_cases_by_platform": {
-    "windows": 202,
-    "linux": 200,
-    "macos": 196
+    "windows": 229,
+    "linux": 227,
+    "macos": 223
   }
 }

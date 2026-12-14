@@ -1,5 +1,6 @@
 ﻿// Internal sema fragment: statement analysis and entrypoints
 
+static bool stmt_guarantees_return(Stmt *st)
 {
     if (!st) return false;
     switch (st->kind)
@@ -267,12 +268,14 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
                 check_int_to_ptr_safety(s, t, it, st->v.var.init);
                 if (!type_assignable(s, t, it))
                     sema_error(s, st->v.var.init->line, st->v.var.init->col, 1, "Type Mismatch", type_mismatch_detail(t, it));
-                check_byte_literal_range(s, t, st->v.var.init);
+                check_implicit_conversion(s, t, st->v.var.init);
             }
         }
 
         st->v.var.type = t;
         Expr *origin = st->v.var.init;
+        if (s->scope != s->global_scope && origin && origin->kind == EXPR_CHARACTERS && t.kind == TY_ARRAY)
+            origin->borrow_bytes = 1;
         if ((is_function_object_type(s, t) || is_block_object_type(t)) &&
             origin && origin->kind == EXPR_VAR)
         {
@@ -299,7 +302,7 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
         check_int_to_ptr_safety(s, v->type, it, st->v.assign.value);
         if (!type_assignable(s, v->type, it))
             sema_error(s, st->v.assign.value->line, st->v.assign.value->col, 1, "Type Mismatch", type_mismatch_detail(v->type, it));
-        check_byte_literal_range(s, v->type, st->v.assign.value);
+        check_implicit_conversion(s, v->type, st->v.assign.value);
         if (is_function_object_type(s, v->type) || is_block_object_type(v->type))
         {
             Expr *origin = st->v.assign.value;
@@ -311,8 +314,9 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
             }
             v->origin = origin;
         }
-        if (is_async_task_type(v->type))
-            v->async_result_type = st->v.assign.value ? st->v.assign.value->async_result_type : type_make(TY_UNKNOWN);
+        if (is_async_task_type(v->type) && v->async_result_type.kind != TY_UNKNOWN &&
+            !type_equal(v->async_result_type, st->v.assign.value->async_result_type))
+            sema_error(s, st->line, st->col, 1, "Task Result Mismatch", "Task assignment must preserve its result type");
         return;
     }
     case ST_EXPR:
@@ -401,6 +405,9 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
     }
     case ST_FOR:
     {
+        Scope loop = {0};
+        loop.parent = s->scope;
+        s->scope = &loop;
         if (st->v.fors.init) sema_stmt(s, st->v.fors.init);
         if (st->v.fors.cond)
         {
@@ -412,6 +419,8 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
         s->loop_depth++;
         sema_stmt(s, st->v.fors.body);
         s->loop_depth--;
+        warn_unused_scope(s, &loop);
+        s->scope = loop.parent;
         return;
     }
     case ST_TRY:
@@ -484,7 +493,7 @@ static void sema_stmt_impl(Sema *s, Stmt *st)
         Type rt = sema_expr_with_expected(s, st->v.ret.expr, ret_type, "Default literal requires return type");
         if (!type_assignable(s, ret_type, rt))
             sema_error(s, st->v.ret.expr->line, st->v.ret.expr->col, 1, "Return Type", type_mismatch_detail(ret_type, rt));
-        check_byte_literal_range(s, ret_type, st->v.ret.expr);
+        check_implicit_conversion(s, ret_type, st->v.ret.expr);
         return;
     }
     default:
@@ -683,6 +692,7 @@ static int sema_function_bodies(Sema *s, const KnSource *src, Scope *global_scop
         {
             bool needs_return = f->ret_type.kind != TY_VOID;
             sema_stmt(s, body);
+            if (s->strict_null) null_body(s, body, &f->params, NULL);
             if (!s->saw_stmt_depth_limit && needs_return && !stmt_guarantees_return(body))
                 sema_error(s, line, col, 1, "Missing Return", "Non-void function must return a value on all paths");
         }
@@ -691,7 +701,7 @@ static int sema_function_bodies(Sema *s, const KnSource *src, Scope *global_scop
     return i;
 }
 
-int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
+static int check_program(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
                   InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals,
                   const KnSemaOptions *opts)
 {
@@ -716,6 +726,7 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
         s.target_arch = opts->target_arch;
         s.target_env = opts->target_env;
         s.target_pointer_bits = opts->target_pointer_bits;
+        s.strict_null = opts->strict_null;
         s.target_path_separator = opts->target_path_separator;
         s.target_new_line = opts->target_new_line;
         s.target_exe_suffix = opts->target_exe_suffix;
@@ -845,6 +856,18 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
     for (int i = 0; i < classes->count; i++)
         validate_class_decl(&s, &classes->items[i]);
 
+    for (KnTemplateBound *b=metas ? metas->bounds : 0; b; b=b->next)
+    {
+        s.src=b->caller;
+        s.current_unit=b->caller_unit;
+        validate_type_ref(&s,&b->argument,b->line,b->col,0);
+        s.src=b->definition;
+        s.current_unit=b->declaration_unit;
+        validate_type_ref(&s,&b->required,b->line,b->col,0);
+        if (b->argument.kind==TY_ANY || !type_assignable(&s,b->required,b->argument))
+            sema_error(&s,b->line,b->col,1,"Generic constraint",constraint_detail(b->argument, b->required));
+    }
+
     if (opts && opts->require_entry && kn_diag_error_count() == 0)
         validate_entry(&s, opts);
 
@@ -860,6 +883,10 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
         s.scope = 0;
         if (func_is_generic_template(f))
         {
+            if (f->type_constraints)
+                for (int j=0; j<f->type_param_count; ++j)
+                    if (f->type_constraints[j].kind != TY_UNKNOWN)
+                        validate_type_ref(&s, &f->type_constraints[j], f->line, f->col, 0);
             validate_template_type(&s, &f->ret_type, f->line, f->col, 1);
             if (f->is_async)
                 validate_template_type(&s, &f->async_result_type, f->line, f->col, 1);
@@ -876,7 +903,7 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
         if (f->is_async && f->is_delegate)
             sema_error(&s, f->line > 0 ? f->line : 1, f->col > 0 ? f->col : 1, 1, "Invalid Async Function", "Delegate function cannot be Async");
         validate_type_ref(&s, &f->ret_type, f->line > 0 ? f->line : 1, f->col > 0 ? f->col : 1, 1);
-        validate_param_defaults(&s, &f->params, f->line > 0 ? f->line : 1, f->col > 0 ? f->col : 1);
+        validate_param_defaults(&s, &f->params, f->line > 0 ? f->line : 1, f->col > 0 ? f->col : 1, f->is_variadic);
         validate_ffi_signature(&s, f);
         if (f->is_overload)
         {
@@ -897,11 +924,13 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
     global_scope.vars = 0;
     global_scope.parent = 0;
     s.scope = &global_scope;
+    s.global_scope = &global_scope;
     s.current = 0;
     s.current_method = 0;
     s.current_class = 0;
     s.current_is_static = 0;
     s.current_unit = 0;
+    int earlier_expression = 0;
     for (int i = 0; i < globals->count; i++)
     {
         Stmt *gv = globals->items[i];
@@ -919,6 +948,16 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
             sema_error(&s, gv ? gv->line : 1, gv ? gv->col : 1, 1, "Invalid Global", "Only variable declarations are allowed at global scope");
         if (gv)
             sema_stmt(&s, gv);
+        if (gv && gv->kind == ST_VAR && gv->v.var.init)
+        {
+            Expr *init = gv->v.var.init;
+            init->late_global = earlier_expression;
+            if (init->kind != EXPR_INT && init->kind != EXPR_FLOAT && init->kind != EXPR_BOOL &&
+                init->kind != EXPR_CHAR && init->kind != EXPR_STRING && init->kind != EXPR_NULL &&
+                init->kind != EXPR_CHARACTERS) earlier_expression = 1;
+        }
+        if (s.strict_null && gv && gv->kind == ST_VAR)
+            null_global(&s, gv->v.var.type, gv->v.var.init, gv->line, gv->col);
     }
     s.src = src;
     s.current_unit = 0;
@@ -929,6 +968,21 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
     for (int i = 0; i < classes->count; i++)
     {
         ClassDecl *c = &classes->items[i];
+        if (s.strict_null && c->src)
+        {
+            s.src = c->src;
+            s.current_unit = c->unit;
+            int explicit_ctor = 0;
+            for (int m = 0; m < c->methods.count; ++m)
+                if (c->methods.items[m].is_constructor) explicit_ctor = 1;
+            if (!explicit_ctor) null_body(&s, NULL, NULL, c);
+            for (int j = 0; j < c->fields.count; ++j)
+            {
+                Field *field = c->fields.items + j;
+                if (field->is_static)
+                    null_global(&s, field->type, field->init, field->line, field->col);
+            }
+        }
         for (int m = 0; m < c->methods.count; m++)
         {
             Method *md = &c->methods.items[m];
@@ -960,6 +1014,7 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
             }
 
             sema_stmt(&s, md->body);
+            if (s.strict_null && c->src) null_body(&s, md->body, &md->params, md->is_constructor ? c : NULL);
             if (!s.saw_stmt_depth_limit && md->ret_type.kind != TY_VOID && !stmt_guarantees_return(md->body))
                 sema_error(&s, md->body ? md->body->line : md->line, md->body ? md->body->col : md->col, 1,
                            "Missing Return", "Non-void method must return a value on all paths");
@@ -981,6 +1036,7 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
     funcindex_free(&s.struct_names);
     funcindex_free(&s.enum_names);
     kn_free(s.funcs.items);
+    funcindex_free(&s.generic_insts.index);
     kn_free(s.generic_insts.items);
 
     // Freeze call resolution into the backend-independent Typed HIR slice.
@@ -990,4 +1046,47 @@ int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportL
     funcindex_free(&s.funcs.symbols);
 
     return 0;
+}
+
+int kn_sema_check(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
+                  InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals,
+                  const KnSemaOptions *opts)
+{
+    KnTemplateBatch *batch = metas ? metas->templates : 0;
+    int start = kn_template_revision(batch);
+    if (start >= 0)
+    {
+        // Discover concrete type demands with the ordinary binder. Only the
+        // final, stable program may publish diagnostics and typed HIR.
+        KnDiagContext *trial = kn_diag_context_create();
+        KnDiagContext *previous = kn_diag_context_set_current(trial);
+        kn_diag_set_quiet(1);
+        for (int round = 0; round < 48; ++round)
+        {
+            MetaList tm = {0};
+            FuncList tf = {0};
+            ClassList tc = {0};
+            InterfaceList ti = {0};
+            StructList ts = {0};
+            EnumList te = {0};
+            StmtList tg = {0};
+            kn_parse_instances(batch, &tm, &tf, &tc, &ti, &ts, &te, &tg);
+            kn_inject_builtins(&tc);
+            int revision = kn_template_revision(batch);
+            check_program(src, &tm, &tf, imports, &tc, &ti, &ts, &te, &tg, opts);
+            if (revision == kn_template_revision(batch)) break;
+            kn_diag_reset();
+            kn_diag_set_quiet(1);
+        }
+        kn_diag_context_set_current(previous);
+        kn_diag_context_destroy(trial);
+        if (start != kn_template_revision(batch))
+        {
+            metas->count = funcs->count = classes->count = interfaces->count = 0;
+            structs->count = enums->count = globals->count = 0;
+            kn_parse_instances(batch, metas, funcs, classes, interfaces, structs, enums, globals);
+            kn_inject_builtins(classes);
+        }
+    }
+    return check_program(src, metas, funcs, imports, classes, interfaces, structs, enums, globals, opts);
 }

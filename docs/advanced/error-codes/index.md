@@ -22,16 +22,17 @@ kinal build main.kn --lang en --Werror
 
 | Category | Prefix | Count | Document |
 |------|------|------|------|
-| Argument Diagnostics | `ARG` | 5 | [View](./arguments.md) |
+| Argument Diagnostics | `ARG` | 13 | [View](./arguments.md) |
 | Control Flow Diagnostics | `CTL` | 10 | [View](./control-flow.md) |
 | Entry Point Diagnostics | `ENT` | 5 | [View](./entry-point.md) |
 | General and Generic Diagnostics | `GEN` | 19 | [View](./general.md) |
 | Code Cleanliness Warnings | `LNT` | 2 | [View](./lint.md) |
-| Naming and Duplicate Definition Diagnostics | `NAM` | 18 | [View](./naming.md) |
+| Naming and Duplicate Definition Diagnostics | `NAM` | 19 | [View](./naming.md) |
+| Nullability Diagnostics | `NUL` | 4 | [View](./nullability.md) |
 | Name Resolution Diagnostics | `RES` | 23 | [View](./resolution.md) |
 | Safety-Level Warnings | `SAF` | 1 | [View](./safety.md) |
 | Semantic Diagnostics | `SEM` | 50 | [View](./semantics.md) |
-| Syntax Diagnostics | `SYN` | 110 | [View](./syntax.md) |
+| Syntax Diagnostics | `SYN` | 111 | [View](./syntax.md) |
 | Type System Diagnostics | `TYP` | 13 | [View](./types.md) |
 
 ## Writing Notes

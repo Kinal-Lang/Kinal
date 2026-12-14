@@ -1,0 +1,31 @@
+Unit Tests.ArgumentOrder;
+Get IO.Console;
+
+int Sequence;
+Function int Step() { Sequence = Sequence + 1; Return Sequence; }
+Function int Pair(int a, int b = 6) { Return a * 10 + b; }
+Function int Defaults(int a = Step(), int b = Step()) { Return a * 10 + b; }
+Class Box
+{
+    Public int Value;
+    Public Constructor(int a, int b = 4) { This.Value = a * 10 + b; }
+    Public Function int Join(int a, int b = 6) { Return a * 10 + b; }
+    Public Function int Inner() { Return This.Join(b = Step(), a = Step()); }
+}
+Function Box Receive() { Step(); Return New Box(5); }
+Static Function int Main()
+{
+    If (Pair(b = Step(), a = Step()) != 21) Return 1;
+    Box box = New Box(b = Step(), a = Step());
+    If (box.Value != 43) Return 2;
+    If (box.Inner() != 65) Return 3;
+    If (Receive().Join(b = Step(), a = Step()) != 98) Return 4;
+    If (Sequence != 9) Return 5;
+    If (Pair(3, default(int)) != 30 || Pair(3) != 36) Return 6;
+    Sequence = 0;
+    If (Defaults(b = Step()) != 21 || Sequence != 2) Return 7;
+    If (false && Pair(b = Step(), a = Step()) > 0) Return 8;
+    If (Sequence != 2) Return 9;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

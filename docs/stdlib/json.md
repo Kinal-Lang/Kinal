@@ -32,7 +32,7 @@ Static Function int Main()
 - `Format(value, pretty = true)` accepts `dict`, `list`, strings, numbers, booleans, or `null`
 - `Minify(text)` and `FormatText(text, pretty = true)` work on raw JSON text
 
-`Format` and `FormatValue` write a Kinal `int` as exact decimal digits in both compact and pretty output. On a 64-bit target this includes values such as `9007199254740993`. Parsing uses cJSON's numeric representation. `ParseValue` returns an `int` for whole numbers in the signed 32-bit range and a floating-point value for other numbers. Store wide identifiers as JSON strings when they must survive parsing with every digit intact.
+ParseValue reads signed 64-bit decimal integer literals exactly, including 9007199254740993. Fractional and exponent forms use floating-point parsing. Store identifiers outside that range as strings. Format and FormatValue write exact int digits. FormatText and Minify preserve integer digits. Parsing and raw formatting require one complete root value with optional trailing whitespace. A decoded \u0000 in a key or value raises IO.Error. Escaped literal backslashes remain valid.
 
 ```kinal
 dict data = IO.Json.Parse("{\"ok\":true}");

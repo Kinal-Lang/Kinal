@@ -2,6 +2,10 @@
 
 `IO.Text` provides utility functions for string querying, transformation, splitting, and more.
 
+## IO.Text.View
+
+Create a view with `IO.Text.View view = New IO.Text.View(text);` to retain the source and cache its Length in bytes. Slice(start,length) uses IO.Text.Slice bounds without rescanning the prefix. IndexOf(needle,start = 0) returns the absolute byte offset or -1. For Unicode boundaries see [IO.Utf8](utilities.md).
+
 ## Import
 
 ```kinal

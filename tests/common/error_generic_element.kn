@@ -1,0 +1,8 @@
+Unit Tests.GenericErrors;
+Get IO.Console;
+Get IO.Collections;
+Static Function int Main() {
+    List<int> a = New List<int>();
+    a.Add("bad");
+    Return 0;
+}

@@ -161,7 +161,7 @@ any a = 3.14;
 float pi = [float](a);
 
 // string to char array
-char[] chars = [c]"abc";   // ['a', 'b', 'c']
+Var chars = [c]"abc";      // char[3] = ['a', 'b', 'c']
 ```
 
 Using `IO.Type.*` prefix is also available for conversions (equivalent to `[type](...)`):
@@ -249,11 +249,27 @@ int maximum = left > right ? left : right;
 int same = If (left > right) { left } Else { right };
 ```
 
-The condition is boolean and branch results must have compatible types. `?:` binds below ordinary binary operators and above assignment; use parentheses when nesting it. The old claim that Kinal has no ternary operator is obsolete.
+The condition is boolean and the two branches need compatible types.
+
+## Null-safe access and fallback
+
+```kinal
+string name = user?.Name ?? "guest";
+int age = user?.Age ?? 0;
+user?.Rename(NextName());
+```
+
+`?.` evaluates its receiver once. If it is null, the access is skipped, including argument evaluation. A reference result can be chained. A scalar result needs an immediate `??` fallback. A void call can stand alone.
+
+`a ?? b` evaluates `b` only when `a` is null. An empty string is a value. The expression `a ?? b ?? c` groups as `a ?? (b ?? c)`. Use parentheses when mixing `??` with `?:`.
+
+## Collection indexing
+
+For a class instance, `items[key]` calls `Fetch(key)` and `items[key] = value` calls `Store(key, value)`. Normal argument, overload and visibility checks apply. The receiver, key and value each run once. The [typed list and dictionary](../stdlib/collections.md) return `void` from `Store`. Collection subscripts do not support `++`, `--` or compound assignment. Save the receiver and key before a separate read and write.
 
 ## Operator Precedence
 
-From highest to lowest (same level is left-to-right):
+From highest to lowest. Coalescing, conditionals and assignments associate to the right.
 
 | Precedence | Operators |
 |------------|-----------|
@@ -268,7 +284,7 @@ From highest to lowest (same level is left-to-right):
 | 9 | `\|` |
 | 10 | `&&` |
 | 11 | `\|\|` |
-| 12 | `? :` |
+| 12 | `??`, `? :` |
 | 13 (lowest) | `=`, `+=`, `-=`, `*=`, `/=`, `%=` |
 
 Using parentheses to clarify precedence is recommended:

@@ -122,7 +122,7 @@ For (Var i = 0; i < 5; i++)
 
 ## Foreach 循环
 
-`Foreach` 用来遍历数组和字符串，不需要手写索引循环。
+`Foreach` 可以遍历数组、字符串、[泛型集合](../stdlib/collections.md)和提供下述方法的类。
 
 ```kinal
 int[] values = {1, 2, 3};
@@ -150,6 +150,27 @@ Foreach (Var value In values)
     IO.Console.PrintLine(value);
 }
 ```
+
+### 遍历自定义集合
+
+`Var` 推断数组元素类型、字符串的 `char` 或 `ItemAt` 的返回类型。显式类型必须能接收该值。集合类提供可访问的实例方法 `int Length()` 和 `T ItemAt(int index)` 即可。
+
+```kinal
+Class Squares
+{
+    Public Function int Length() { Return 4; }
+    Public Function int ItemAt(int i) { Return i * i; }
+}
+
+Static Function int Main()
+{
+    int total = 0;
+    Foreach (Var n In New Squares()) total = total + n;
+    Return total == 14 ? 0 : 1;
+}
+```
+
+循环只求值一次来源表达式。从索引 0 开始，每次检查条件都调用 `Length()`，每轮调用一次 `ItemAt(i)`。`Continue` 会推进索引。遍历时避免增删元素。`List<T>` 和 `Set<T>` 产出元素，`Dict<K,V>` 产出键。下标读写另用 [Fetch 和 Store](operators.md)。
 
 ## Switch 语句
 
@@ -307,4 +328,4 @@ Static Function int Main()
 - [Block（代码块对象）](blocks.md)
 
 
-编译期条件分支仍要求非活动代码语法有效。Foreach 当前基于数组／字符串的 Length() 与索引展开，不是通用 list／dict 迭代协议。VM 分派限制参见[后端支持](../advanced/backend-support.md)。
+编译期条件分支仍要求非活动代码语法有效。VM 分派限制参见[后端支持](../advanced/backend-support.md)。

@@ -112,6 +112,7 @@ kinal
 --no-superloop       ← 显式禁用
 
 --keep-temps         ← 默认禁用，显式启用
+--strict-null        ← 为此次构建启用严格空值检查
 ```
 
 ### 3.4 多值选项

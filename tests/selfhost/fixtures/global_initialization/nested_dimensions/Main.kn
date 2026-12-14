@@ -33,7 +33,7 @@ Function Row DefaultRow() { Return default; }
 
 Function int CheckArgument(int[2][4] grid)
 {
-    Return grid.Length() == 1 && grid[0].Length() == 1 ? 0 : 1;
+    Return grid.Length() == 4 && grid[0].Length() == 2 && grid[3][1] == 0 ? 0 : 1;
 }
 
 Static Function int Main()
@@ -83,8 +83,8 @@ Static Function int Main()
     int[2][4] returned = ReturnLiteral();
     int[2][4] assigned;
     assigned = {{13}};
-    If (returned.Length() != 2 || returned[0].Length() != 1 || returned[1].Length() != 2 ||
-        assigned.Length() != 1 || assigned[0].Length() != 1 || CheckArgument({{17}}) != 0) Return 12;
+    If (returned.Length() != 4 || returned[0].Length() != 2 || returned[1].Length() != 2 ||
+        assigned.Length() != 4 || assigned[0].Length() != 2 || assigned[3][1] != 0 || CheckArgument({{17}}) != 0) Return 12;
     Tree[2][2] forest;
     If (forest[1][0].Children.Length() != 2 || forest[0][1].Children[0].Length() != 0 ||
         forest[1][1].Empty[1].Length() != 0) Return 13;

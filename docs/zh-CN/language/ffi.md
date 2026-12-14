@@ -2,6 +2,8 @@
 
 Kinal 通过 `Extern` 声明 C 函数，通过 `Delegate` 声明函数指针签名。当前 Native ABI 支持有明确范围；必须匹配数值宽度、调用约定、结构布局和资源所有权，不能将托管类型直接当作 C 布局。
 
+[Kinal 可变参数调用](functions.md)在末尾传递一个数组，`Expand` 控制这个数组的组装方式。`[Variadic]` 和 `Expand` 都不定义 C 调用约定。调用 C 可变参数函数时，先用固定签名的 C 函数包装，再通过 `Extern` 或 `Delegate ... By C` 绑定。
+
 ## Extern 函数
 
 `Extern` 声明一个外部 C 函数，调用约定由 `By` 指定：
@@ -37,7 +39,7 @@ Extern Function void  free(void* ptr)   By C;
 Kinal `int` 在语言内部仍是 64 位值。传给 C 时截断为 32 位 C `int`，C
 `int` 返回值再符号扩展为 Kinal `int`。外部声明并非真正的 C `int` 时，
 应优先使用固定宽度类型。FFI v1 不支持数组、类、Package 和结构体按值
-传递，应改用指针。C `_Bool`、C `long`、可变参数以及平台相关聚合 ABI
+传递，应改用指针。C `_Bool`、C `long`、C 可变参数以及平台相关聚合 ABI
 若与上表不同，应通过显式 C 包装层接入。
 
 ```kinal
@@ -92,6 +94,8 @@ Unsafe Function void DirectCall()
 ```
 
 ## Delegate 函数（函数指针类型）
+
+C ABI 委托使用具体签名。`By Kinal` 委托可以声明类型参数，见[泛型](generics.md)。
 
 `Delegate` 用于声明一个**可在运行时绑定的函数指针变量**：
 

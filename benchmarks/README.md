@@ -1,5 +1,13 @@
 # Kinal performance benchmarks
 
+Run `python -X utf8 benchmarks/string_concat.py <windows-sdk> <output-directory>` to compare `+` with `[f]` in eight cases. The script saves the generated source, Native IR, KNC disassembly and raw timings. It uses Native `-O3 --lto=full` and default KNC, one warmup and ten measured processes per expression. Each adjacent pair in `times.json` is ordered as `+` then interpolation. Use separate output directories for different SDKs.
+
+Run `python -X utf8 benchmarks/string_constants.py <before-sdk> <after-sdk> <output-directory>` to compare character literals, constant interpolation, reads, writes and dynamic conversion on Native and KNC. Each SDK directory must contain its own compiler and VM. Each loop starts in a fresh process to isolate garbage collection. Pass `--combined` to measure all six in order with a shared heap and compare total batch time. The script checks six workloads against independent reference results, runs the old bytecode on the updated VM as a control, and saves medians, raw nanosecond samples, sizes and SHA-256 digests. Use `--samples`, `--native-count` and `--vm-count` to adjust the defaults of 7 samples, 300000 Native iterations and 10000 VM iterations.
+
+On Windows, run `python -X utf8 benchmarks/native_optimization.py path/to/kinal.exe path/to/new-results` to compare all six levels, ThinLTO, full LTO and host CPU tuning. The runner builds one 22-kernel executable per configuration, warms the toolchain, shuffles configuration order and checks every timed batch against `cases.json`. It records raw samples and per-kernel medians. Speedup is the equal-weight geometric mean of default time divided by variant time. The default run uses three measured builds and three fresh processes per case with three timed batches each. Compare size only for the same program and target. Pass `--pgo` to train an O2 build on each kernel’s smallest checked input and include the profile-use variant. Its build time excludes the separate training run.
+
+The [HTTP package benchmark](http_packages/README.md) compares pinned IO.Request and IO.Web versions with a local HTTP/1.1 peer on Windows and Linux.
+
 Run these commands from the compiler repository root on Windows with Python 3. The runner uses Python's standard library. It builds the same [Kinal program](bench.kn) with the frozen stage0 seed and the self-hosted stage3 compiler, using each compiler's default settings and explicit full LTO.
 
 ```powershell
@@ -93,6 +101,14 @@ python benchmarks/lsp_edits.py --server ../Kinal-Studio/out/studio/kinal-lsp-ser
 The benchmark opens the source in memory, queues diagnostics on one edit, then inserts a newline and asks for a specific member. It checks the completion and diagnostics, times a second completion on the idle server, and discards the first round. The reported times cover the language-server protocol round trip.
 
 On Windows x64, indexing package manifests and Unit declarations once per root per analysis reduced median queued completion from 85.81 to 73.89 ms in ConnectionDesk and from 90.38 to 78.89 ms in MochaGallery. Idle completion measured 0.33 and 0.45 ms respectively on both servers. Each comparison used 18 measured rounds per version. [Baseline and server hashes](baselines/20261122-lsp-package-resolution.csv)
+
+## Compiler token storage
+
+Run `python benchmarks/compiler_collections.py --compiler <SDK>/kinal.exe --out <scratch>/cursor.json --samples 5`. The script builds nine copies of the real selfhost compiler in a temporary directory. Each optimization level from O1 to O3 uses the existing dynamic list, a preallocated `List<Token>`, and a `Token[]` in ParseCursor. The lexer still supplies a dynamic list. Conversion is part of the typed variants' parse time. The source tree stays unchanged.
+
+Every compiler must return the same symbol listing for the original selfhost project. One warm-up round precedes randomized interleaved runs of `build --emit check --time`. The JSON records all measured samples in milliseconds. The printed medians cover parsing, semantic analysis, compiler total and process wall time. Code generation and linking are outside the timed workload.
+
+To isolate indexed reads, build `benchmarks/collection_index.kn` with `-O3 --lto=full`. This separate microbenchmark can also run on the earlier paged-list compiler. Each row reports item count, repetitions, round, variant (0 dynamic list, 1 typed list, 2 array), elapsed nanoseconds and a verified sum. Each observation covers 65,536 reads and excludes setup. Drop round zero and compare medians across fresh processes.
 
 ## Compiler build times
 
@@ -208,15 +224,17 @@ processes after one warm-up. [Measurements and binary hashes](baselines/20261122
 
 [text_ranges.kn](text_ranges.kn) alternates two inputs and checks how often the
 result matches. Pass the number of padding bytes, the operation (`prefix`,
-`early` or `late`), and optionally the number of calls (default 401). The
-reported nanoseconds cover the entire loop.
+`early`, `late` or `view`), and optionally the number of calls (default 401).
+The reported nanoseconds cover the entire loop. Compare `view` with `late`
+for repeated slices at the same offset. The `view` time includes constructing
+one IO.Text.View per input.
 
 ```powershell
 out/selfhost/stage3/kinal.exe build benchmarks/text_ranges.kn --no-module-discovery -o out/text-ranges.exe
 ./out/text-ranges.exe 524288 early
 ```
 
-The [Windows x64 timings](baselines/20261122-text-ranges.csv) cover all three
+The [Windows x64 timings](baselines/20261122-text-ranges.csv) cover the original three
 operations with 16 and 524,288 bytes of padding. The early slice reads the
 first four bytes. The late slice starts at the final byte and requests four.
 

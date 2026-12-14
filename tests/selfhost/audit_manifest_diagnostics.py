@@ -101,10 +101,13 @@ def main() -> int:
     )
     if stage0:
         stage0_out.mkdir(parents=True, exist_ok=True)
+    strict_cases = {row["name"] for row in json.loads((root / "tests/manifest.json").read_text(encoding="utf-8"))
+                    if "--strict-null" in row.get("compiler_args", [])}
     for name, sources, expected, auto_link in cases:
+        flags = ["--strict-null"] if name in strict_cases else []
         selfhost_command = "check-source-auto" if auto_link else "check-source"
         result = subprocess.run(
-            [str(compiler), selfhost_command, *(str(source) for source in sources)],
+            [str(compiler), selfhost_command, *flags, *(str(source) for source in sources)],
             cwd=root,
             text=True,
             capture_output=True,
@@ -120,7 +123,7 @@ def main() -> int:
                 output.splitlines()[0] if output else "no diagnostic",
             )
         if stage0:
-            stage0_command = [str(stage0), "build"]
+            stage0_command = [str(stage0), "build", *flags]
             if not auto_link:
                 stage0_command.append("--no-module-discovery")
             stage0_command.extend(

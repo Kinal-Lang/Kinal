@@ -1,0 +1,26 @@
+Unit Tests.Constraint;
+Get IO.Console;
+Interface IValue { Function int Read(); }
+Class Number By IValue { Public Function int Read() { Return 42; } }
+Function int Read<T>(T item) Where T : IValue { Return item.Read(); }
+Class Holder<T> Where T : IValue
+{
+    Public T Item;
+    Public Function int ReadOther<U>(U other) Where U : IValue { Return other.Read(); }
+}
+Class Other
+{
+    Public Function T ReadOther<T>(T value) { Return value; }
+}
+Static Function int Main()
+{
+    Number n = New Number();
+    If (Read(n) != 42 || Read<Number>(n) != 42) Return 1;
+    Holder<Number> box = New Holder<Number>();
+    box.Item = n;
+    If (box.Item.Read() != 42 || box.ReadOther<Number>(n) != 42) Return 2;
+    Other plain = New Other();
+    If (plain.ReadOther<int>(42) != 42) Return 3;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

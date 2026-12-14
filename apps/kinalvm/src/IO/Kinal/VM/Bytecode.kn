@@ -144,7 +144,9 @@ Enum OpCode By u8
     FloatToF32 = 137,
     IntToF32 = 138,
     CallRange = 139,
-    UIntToFloat = 140
+    UIntToFloat = 140,
+    LoadChars = 141,
+    ConcatRange = 142
 }
 
 Enum ValueKind By u8
@@ -373,7 +375,57 @@ Enum BuiltinId By u16
     TextBuilderAppend = 290,
     TextBuilderAppendChar = 291,
     TextBuilderClear = 292,
-    TextBuilderBuild = 293
+    TextBuilderBuild = 293,
+    VmPrimitiveArray = 294,
+    VmFloatFromBits = 295,
+    VmReadAllBytes = 296,
+    VmFloatBits = 297,
+    FileReadAllBytes = 298,
+    FileWriteAllBytes = 299,
+    FileAppendBytes = 300,
+    FileWriteAllBytesAtomic = 301,
+    FileWriteAllTextAtomic = 302,
+    FileOpen = 303,
+    FileRead = 304,
+    FileWrite = 305,
+    FilePosition = 306,
+    FileFlush = 307,
+    FileClose = 308,
+    EnvironmentRead = 309,
+    EnvironmentWrite = 310,
+    EnvironmentExecutablePath = 311,
+    ProcessStart = 312,
+    ProcessWait = 313,
+    ProcessCode = 314,
+    ProcessOutput = 315,
+    ProcessTerminate = 316,
+    ProcessClose = 317,
+    TextViewInit = 318,
+    TextViewSlice = 319,
+    TextViewIndexOf = 320,
+    Utf8Units = 321,
+    RandomSecureBytes = 322,
+    DictClear = 323,
+    ListEnsureCapacity = 324,
+    EnvironmentUserDirectory = 325,
+    EnvironmentTempDirectory = 326,
+    Utf8ToBytes = 327
+}
+
+Public Class ConstantPool
+{
+    Public int[] Integers;
+    Public float[] Floats;
+    Public string[] Strings;
+    Public int[] StringLengths;
+
+    Public Constructor(Program program)
+    {
+        Integers = program.IntConstants;
+        Floats = program.FloatConstants;
+        Strings = program.StringConstants;
+        StringLengths = program.StringLengths;
+    }
 }
 
 Public Class FunctionInfo
@@ -383,6 +435,7 @@ Public Class FunctionInfo
     Public int ReturnKind;
     Public string Name;
     Public byte[] Code;
+    Public ConstantPool ReloadConstants;
 
     Public Constructor()
     {
@@ -412,6 +465,7 @@ Public Class Program
     Public int[] IntConstants;
     Public float[] FloatConstants;
     Public string[] StringConstants;
+    Public int[] StringLengths;
     Public int GlobalCount;
     Public TypeInfo[] Types;
 
@@ -571,6 +625,8 @@ Public Class Program
             Case([int](OpCode.IntToF32)) { Return 4; }
             Case([int](OpCode.CallRange)) { Return 7; }
             Case([int](OpCode.UIntToFloat)) { Return 3; }
+            Case([int](OpCode.LoadChars)) { Return 4; }
+            Case([int](OpCode.ConcatRange)) { Return 4; }
             Case(default)                    { Throw "Unknown KNC opcode: " + [string](op); }
         }
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_LAST_OPCODE = 140
+EXPECTED_LAST_OPCODE = 142
 UNSIGNED_TAIL = [
     ("KNC_OP_UDIV_INT", 130, "UDivInt", 5, "OpUDivInt"),
     ("KNC_OP_UREM_INT", 131, "URemInt", 5, "OpURemInt"),
@@ -190,6 +190,16 @@ def main() -> int:
         ("KNC_OP_UINT_TO_FLOAT", 140), ("UIntToFloat", 140), ("UIntToFloat", 3), "OpUIntToFloat"
     ):
         raise AssertionError("unsigned-to-binary64 opcode ABI changed")
+
+    if (c_opcodes[141], bytecode_opcodes[141], sizes[141], dispatch_targets[141]) != (
+        ("KNC_OP_LOAD_CHARS", 141), ("LoadChars", 141), ("LoadChars", 4), "OpLoadChars"
+    ):
+        raise AssertionError("pooled character literal opcode ABI changed")
+
+    if (c_opcodes[142], bytecode_opcodes[142], sizes[142], dispatch_targets[142]) != (
+        ("KNC_OP_CONCAT_RANGE", 142), ("ConcatRange", 142), ("ConcatRange", 4), "OpConcatRange"
+    ):
+        raise AssertionError("string range concatenation opcode ABI changed")
 
     print(f"[OK] knc_opcode_registry opcodes={len(c_opcodes)} unsigned_tail=130..136 f32_tail=137..138")
     return 0

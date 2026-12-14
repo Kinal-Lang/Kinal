@@ -69,6 +69,7 @@
       "mode": "runtime",
       "cases": [
         "stdlib_collections_roundtrip",
+        "stdlib_algorithms",
         "stdlib_bootstrap_more"
       ],
       "builtins": [
@@ -78,6 +79,7 @@
         "KN_BUILTIN_IO_DICT_TRY_FETCH",
         "KN_BUILTIN_IO_DICT_CONTAINS",
         "KN_BUILTIN_IO_DICT_COUNT",
+        "KN_BUILTIN_IO_DICT_CLEAR",
         "KN_BUILTIN_IO_DICT_REMOVE",
         "KN_BUILTIN_IO_DICT_IS_EMPTY",
         "KN_BUILTIN_IO_DICT_KEYS",
@@ -89,6 +91,7 @@
       "mode": "runtime",
       "cases": [
         "stdlib_collections_roundtrip",
+        "stdlib_algorithms",
         "collections_more"
       ],
       "builtins": [
@@ -100,6 +103,7 @@
         "KN_BUILTIN_IO_LIST_TRY_FETCH",
         "KN_BUILTIN_IO_LIST_COUNT",
         "KN_BUILTIN_IO_LIST_CLEAR",
+        "KN_BUILTIN_IO_LIST_ENSURE_CAPACITY",
         "KN_BUILTIN_IO_LIST_REMOVE_AT",
         "KN_BUILTIN_IO_LIST_CONTAINS",
         "KN_BUILTIN_IO_LIST_POP",
@@ -466,6 +470,10 @@
       "stdlib_cat"
     ],
     "IO.Core": [
+      "collection_growth",
+      "collection_protocol",
+      "typed_collections",
+      "stdlib_core_tools",
       "stdlib_math_complete",
       "stdlib_math_edges",
       "stdlib_char_complete"
@@ -474,7 +482,8 @@
       "stdlib_memory_volatile"
     ],
     "IO.Json": [
-      "stdlib_json_complete"
+      "stdlib_json_complete",
+      "stdlib_integrity"
     ],
     "IO.Request": [
       "stdlib_request_model",

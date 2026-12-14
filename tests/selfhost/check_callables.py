@@ -11,12 +11,12 @@ from pathlib import Path
 from check_targets import TARGETS, function_body
 
 
-def check_capture_ir(body: str, *, loop: str | None = None, aligned: bool = False,
-                     pointer_bits: int = 64) -> None:
+def check_capture_ir(body: str, *, expected_cells: int, loop: str | None = None,
+                     aligned: bool = False, pointer_bits: int = 64) -> None:
     """Heap cells are values owned by stack slots, never frame scan regions."""
     stack_slots = set(re.findall(r"(%[\w.]+) = alloca ", body))
     captures = set(re.findall(r"(%captured_root\d+) = alloca ptr", body))
-    assert captures, "fixture no longer exercises captured cell storage"
+    assert len(captures) == expected_cells, (expected_cells, sorted(captures))
     registrations: dict[str, int] = {}
     block = ""
     loop_allocation = False
@@ -50,9 +50,10 @@ def check_capture_targets(compiler: Path, projects: dict[str, Path], root: Path,
                           out: Path, env: dict[str, str]) -> int:
     for target, _, _, architecture in TARGETS:
         for name, functions in (
-            ("escaping_capture_storage", (("RepeatedManagedCapture", "while_body", False),
-                                           ("AggregateCapture", None, True))),
-            ("foreach", (("MakeCaptures", "foreach_body", False),)),
+            ("escaping_capture_storage", (("RepeatedManagedCapture", "while_body", False, 1),
+                                           ("NestedCapture", None, False, 1),
+                                           ("AggregateCapture", None, True, 4))),
+            ("foreach", (("MakeCaptures", "foreach_body", False, 1),)),
         ):
             output = out / f"capture-{name}-{target}.ll"
             proc = subprocess.run(
@@ -62,8 +63,8 @@ def check_capture_targets(compiler: Path, projects: dict[str, Path], root: Path,
             )
             assert proc.returncode == 0, (target, name, proc.stdout, proc.stderr)
             ir = output.read_text(encoding="utf-8")
-            for function, loop, aligned in functions:
-                check_capture_ir(function_body(ir, function), loop=loop, aligned=aligned,
+            for function, loop, aligned, expected_cells in functions:
+                check_capture_ir(function_body(ir, function), expected_cells=expected_cells, loop=loop, aligned=aligned,
                                  pointer_bits=32 if architecture == 1 else 64)
         print(f"[OK] callable capture roots/alignment {target}", flush=True)
     return len(TARGETS)

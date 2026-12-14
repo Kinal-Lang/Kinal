@@ -1,6 +1,6 @@
 Unit Tests.FreestandingProfiles;
 Get IO.Type.any;
-Struct Storage { int[4] Values; }
+Struct Storage { int[] Values; }
 int InitCalls = 0;
 Safe Function int Initialize() { InitCalls++; Return 7; }
 int First = Initialize();

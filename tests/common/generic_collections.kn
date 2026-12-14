@@ -1,0 +1,53 @@
+Unit Tests.TypedCollections;
+Get IO.Console;
+Get IO.Error;
+Get IO.Collections;
+
+Class Item { Public int Value; }
+
+Static Function int Main()
+{
+    List<int> numbers = New List<int>();
+    For (int i = 0; i < 130; i++) numbers.Add(i);
+    If (numbers.RemoveAt(63) != 63 || numbers.Fetch(63) != 64 || numbers.Pop() != 129) Return 1;
+    numbers.Add(999);
+    If (numbers.Fetch(128) != 999 || numbers.Count() != 129) Return 2;
+    numbers.Store(0, 42);
+    If (numbers.Fetch(0) != 42 || numbers.TryFetch(-1, 12) != 12) Return 3;
+    Try { numbers.Fetch(129); Return 4; } Catch (IO.Error e) {}
+    Dict<string,int> scores = New Dict<string,int>();
+    scores.Store("a", 2);
+    scores.Store("b", 3);
+    scores.Store("a", 5);
+    If (scores.Count() != 2 || scores.Fetch("a") != 5 || scores.TryFetch("c", -1) != -1) Return 5;
+    If (!scores.Remove("b") || scores.Contains("b") || scores.Remove("b")) Return 6;
+    Try { scores.Fetch("b"); Return 7; } Catch (IO.Error e) {}
+    Set<int> unique = New Set<int>();
+    If (!unique.Add(42) || unique.Add(42) || !unique.Contains(42) || !unique.Remove(42)) Return 8;
+    Optional<int> x = Optional<int>.Some(2);
+    Optional<int> y = Optional<int>.None();
+    If (!x.HasValue() || x.Unwrap() != 2 || y.OrElse(3) != 3) Return 9;
+    Result<int,string> a = Result<int,string>.Ok(42);
+    Result<int,string> b = Result<int,string>.Err("bad");
+    If (a.Unwrap() != 42 || !a.IsOk() || !b.IsErr() || b.UnwrapErr() != "bad") Return 10;
+    List<List<int>> grid = New List<List<int>>();
+    grid.Add(numbers);
+    If (grid.Fetch(0).Fetch(0) != 42) Return 11;
+    numbers.Clear();
+    scores.Clear();
+    If (grid.Fetch(0).Count() != 0 || scores.Count() != 0) Return 12;
+    List<Item> objects = New List<Item>();
+    Item item = New Item();
+    item.Value = 42;
+    objects.Add(item);
+    If (objects.Fetch(0).Value != 42) Return 13;
+    Dict<string,List<int>> groups = New Dict<string,List<int>>();
+    If (groups.TypeOf() != "IO.Collections.Dict<string,List<int>>") Return 14;
+    groups.Store("row", numbers);
+    For (int j = 0; j < 65; j++) numbers.Add(j);
+    If (numbers.Pop() != 64 || numbers.Fetch(63) != 63) Return 15;
+    numbers.Add(123);
+    If (groups.Fetch("row").Fetch(64) != 123) Return 16;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

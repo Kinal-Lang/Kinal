@@ -1,0 +1,943 @@
+Unit IO.Kinal.Compiler.Syntax.Specialization;
+
+Get IO.Text;
+Get IO.Kinal.Compiler.Core.Diagnostics;
+Get IO.Kinal.Compiler.Source.SourceFile;
+Get IO.Kinal.Compiler.Lex.Token;
+Get IO.Kinal.Compiler.Lex.Lexer;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+
+// Nominal templates are token trees, not source strings. Substitution retains
+// declaration locations and sends the resulting declarations through normal
+// parsing, visibility, layout, GC and backend checks.
+Safe Function Token At(list tokens, int i)
+{
+    If (i < 0 || i >= tokens.Count()) Return null;
+    Return [Token](tokens.Fetch(i));
+}
+
+Safe Function TokenKind K(list tokens, int i)
+{
+    Token t = At(tokens,i);
+    Return t == null ? TokenKind.Eof : t.Kind;
+}
+
+Safe Function bool IsName(TokenKind k)
+{
+    Return k == TokenKind.Identifier || k == TokenKind.KwSet;
+}
+
+Safe Function bool CallableTypeAt(list tokens, int index)
+{
+    If (K(tokens,index) != TokenKind.KwFunction || K(tokens,index+1) != TokenKind.Less) Return false;
+    int depth = 1;
+    For (int i = index+2; i < tokens.Count(); i++)
+    {
+        TokenKind kind = K(tokens,i);
+        If (kind == TokenKind.Less) depth++;
+        If (kind == TokenKind.Greater) depth--;
+        If (depth == 1 && kind == TokenKind.LeftParen && K(tokens,i+1) != TokenKind.Number) Return true;
+        If (depth == 0 || kind == TokenKind.Semicolon || kind == TokenKind.LeftBrace) Break;
+    }
+    Return false;
+}
+
+Safe Function bool Candidate(list tokens)
+{
+    If (tokens == null) Return false;
+    For (int i = 1; i < tokens.Count(); i++)
+    {
+        TokenKind k = K(tokens,i);
+        If (k == TokenKind.Less && K(tokens,i-1) == TokenKind.KwFunction) Return true;
+        If ((k != TokenKind.Less && k != TokenKind.ShiftLeft) || !IsName(K(tokens,i-1))) Continue;
+        For (int j = i+1; j < tokens.Count(); j++)
+        {
+            TokenKind next = K(tokens,j);
+            If (next == TokenKind.Greater || next == TokenKind.ShiftRight) Return true;
+            If (next == TokenKind.Semicolon || next == TokenKind.LeftBrace ||
+                next == TokenKind.RightBrace || next == TokenKind.AndAnd || next == TokenKind.OrOr) Break;
+        }
+    }
+    Return false;
+}
+
+Safe Function int Close(list tokens, int open, TokenKind left, TokenKind right)
+{
+    int level = 1;
+    For (int i = open+1; i < tokens.Count(); i++)
+    {
+        TokenKind k = K(tokens,i);
+        If (k == left) level++;
+        If (k == right)
+        {
+            level--;
+            If (level == 0) Return i;
+        }
+        If (left == TokenKind.Less && (k == TokenKind.Semicolon || k == TokenKind.LeftBrace ||
+            k == TokenKind.RightBrace || k == TokenKind.Assign)) Break;
+    }
+    Return -1;
+}
+
+// Split shifts only inside a balanced type application. An arithmetic
+// expression such as n >> 1 must retain its original token.
+Safe Function list Angles(list tokens)
+{
+    list result = list.Create();
+    For (int i = 0; i < tokens.Count(); i++)
+    {
+        Token t = At(tokens,i);
+        If (t.Kind == TokenKind.KwFunction && CallableTypeAt(tokens,i))
+            t = New Token(TokenKind.Identifier,t.Text,t.Line,t.Column);
+        If ((t.Kind == TokenKind.Less || t.Kind == TokenKind.ShiftLeft) &&
+            (IsName(K(tokens,i-1)) || K(tokens,i-1) == TokenKind.KwFunction))
+        {
+            int level = 0;
+            int end = -1;
+            bool split = false;
+            For (int j = i; j < tokens.Count(); j++)
+            {
+                TokenKind k = K(tokens,j);
+                If (k == TokenKind.Less) level++;
+                ElseIf (k == TokenKind.Greater) level--;
+                ElseIf (k == TokenKind.ShiftLeft) { level = level + 2; split = true; }
+                ElseIf (k == TokenKind.ShiftRight) { level = level - 2; split = true; }
+                ElseIf (k == TokenKind.Semicolon || k == TokenKind.LeftBrace || k == TokenKind.RightBrace ||
+                    k == TokenKind.Assign ||
+                    k == TokenKind.AndAnd || k == TokenKind.OrOr) Break;
+                If (level <= 0)
+                {
+                    TokenKind next = K(tokens,j+1);
+                    If (level == 0 && split && next != TokenKind.Number &&
+                        (t.Kind != TokenKind.ShiftLeft || next == TokenKind.LeftParen)) end = j;
+                    Break;
+                }
+            }
+            If (end > i)
+            {
+                While (i <= end)
+                {
+                    Token part = At(tokens,i);
+                    If (part.Kind == TokenKind.ShiftLeft || part.Kind == TokenKind.ShiftRight)
+                    {
+                        bool left = part.Kind == TokenKind.ShiftLeft;
+                        TokenKind angle = left ? TokenKind.Less : TokenKind.Greater;
+                        string text = left ? "<" : ">";
+                        result.Add(New Token(angle,text,part.Line,part.Column));
+                        result.Add(New Token(angle,text,part.Line,part.Column+1));
+                    }
+                    ElseIf (part.Kind == TokenKind.KwFunction && CallableTypeAt(tokens,i))
+                        result.Add(New Token(TokenKind.Identifier,part.Text,part.Line,part.Column));
+                    Else result.Add(part);
+                    i++;
+                }
+                i--;
+                Continue;
+            }
+        }
+        result.Add(t);
+    }
+    Return result;
+}
+
+Class TemplateHeader
+{
+    Public int Start;
+    Public int Name;
+    Public int CloseAngle;
+    Public int End;
+    Public bool Nominal;
+    Public bool Free;
+    Public bool DelegateSlot;
+    Public list Parameters;
+}
+
+Safe Function bool Modifier(TokenKind k)
+{
+    Return k == TokenKind.KwPublic || k == TokenKind.KwPrivate || k == TokenKind.KwProtected ||
+        k == TokenKind.KwInternal || k == TokenKind.KwStatic || k == TokenKind.KwSafe ||
+        k == TokenKind.KwTrusted || k == TokenKind.KwUnsafe || k == TokenKind.KwAsync ||
+        k == TokenKind.KwAbstract || k == TokenKind.KwSealed || k == TokenKind.KwVirtual ||
+        k == TokenKind.KwOverride || k == TokenKind.KwDelegate;
+}
+
+Safe Function TemplateHeader Header(list tokens, int start, int depth)
+{
+    If (K(tokens,start-1) == TokenKind.Dot) Return null;
+    int i = start;
+    bool slot = false;
+    While (K(tokens,i) == TokenKind.LeftBracket)
+    {
+        i = Close(tokens,i,TokenKind.LeftBracket,TokenKind.RightBracket);
+        If (i < 0) Return null;
+        i++;
+    }
+    While (Modifier(K(tokens,i)))
+    {
+        If (K(tokens,i) == TokenKind.KwDelegate) slot = true;
+        i++;
+    }
+    TokenKind k = K(tokens,i);
+    bool nominal = k == TokenKind.KwClass || k == TokenKind.KwStruct || k == TokenKind.KwInterface;
+    If (nominal) i++;
+    ElseIf (k == TokenKind.KwFunction)
+    {
+        i++;
+        While (i < tokens.Count() && K(tokens,i) != TokenKind.LeftParen &&
+            K(tokens,i) != TokenKind.Semicolon && K(tokens,i) != TokenKind.LeftBrace)
+        {
+            If (K(tokens,i) == TokenKind.Less)
+            {
+                i = Close(tokens,i,TokenKind.Less,TokenKind.Greater);
+                If (i < 0) Return null;
+            }
+            i++;
+        }
+        If (K(tokens,i-1) != TokenKind.Greater) Return null;
+        int angle = 1;
+        i = i-2;
+        While (i > start && angle > 0)
+        {
+            If (K(tokens,i) == TokenKind.Greater) angle++;
+            If (K(tokens,i) == TokenKind.Less) angle--;
+            i--;
+        }
+    }
+    Else Return null;
+    If (!IsName(K(tokens,i)) || K(tokens,i+1) != TokenKind.Less) Return null;
+    int close = Close(tokens,i+1,TokenKind.Less,TokenKind.Greater);
+    If (close < i+3 || (close-i) % 2 == 0) Return null;
+    TemplateHeader h = New TemplateHeader();
+    h.Start = start;
+    h.Name = i;
+    h.CloseAngle = close;
+    h.Nominal = nominal;
+    h.Free = !nominal && depth == 0 && !slot;
+    h.DelegateSlot = slot;
+    h.Parameters = list.Create();
+    For (int j = i+2; j < close; j = j+2)
+    {
+        If (!IsName(K(tokens,j)) || (j+1 < close && K(tokens,j+1) != TokenKind.Comma)) Return null;
+        h.Parameters.Add(At(tokens,j).Text);
+    }
+    i = close+1;
+    While (i < tokens.Count() && K(tokens,i) != TokenKind.LeftBrace && K(tokens,i) != TokenKind.Semicolon) i++;
+    If (K(tokens,i) == TokenKind.LeftBrace) i = Close(tokens,i,TokenKind.LeftBrace,TokenKind.RightBrace);
+    If (i <= close || i >= tokens.Count()) Return null;
+    h.End = i+1;
+    Return h;
+}
+
+// A constraint is checked after base types and interfaces have been linked.
+// Store both scopes so a caller alias cannot change the declared bound.
+Class TemplateBound
+{
+    Public SyntaxTree Definition;
+    Public SyntaxTree Caller;
+    Public string Argument;
+    Public string Required;
+    Public Token Site;
+    Public TemplateBound Next;
+}
+
+// Formal types are indexed with their declaration, independently of the body.
+// A leaf names a type variable or a concrete type. Applications have ordered children.
+Class TemplateType
+{
+    Public string Name;
+    Public list Children;
+    Public list Spelling;
+
+    Public Safe Constructor(string name, list spelling)
+    {
+        This.Name = name;
+        This.Spelling = spelling;
+        This.Children = list.Create();
+    }
+
+    Public Safe Function string Identity()
+    {
+        string key = This.Name;
+        If (This.Children.Count() == 0) Return key;
+        key = key + "<";
+        For (int i = 0; i < This.Children.Count(); i++)
+        {
+            If (i != 0) key = key + ",";
+            key = key + ([TemplateType](This.Children.Fetch(i))).Identity();
+        }
+        Return key + ">";
+    }
+}
+
+Class TemplateSignature
+{
+    Public SyntaxTree Definition;
+    Public string Owner;
+    Public Token Name;
+    Public list Parameters;
+    Public dict Variables;
+    Public list Names;
+    Public list Types;
+    Public bool IsVariadic;
+    Public TemplateSignature Next;
+}
+
+Class TypeRequest
+{
+    Public SyntaxTree Origin;
+    Public string DefinitionUnit;
+    Public string NominalUnit;
+    Public dict Owners;
+    Public string Symbol;
+    Public list Arguments;
+}
+
+Class TemplateFile
+{
+    Public SourceFile Source;
+    Public SyntaxTree HeaderSyntax;
+    Public list Tokens;
+    Public list Expanded;
+    Public TemplateFile Next;
+}
+
+Class Specializer
+{
+    Public TemplateFile First;
+    Public bool SyntaxOnly;
+    Private TemplateFile Last;
+    Private dict Nominals;
+    Private dict DeclaredTypes;
+    Private dict TypeArities;
+    Private SyntaxTree CurrentSyntax;
+    Public dict Origins;
+    Public dict OriginalNames;
+    Public dict DisplayNames;
+    Public TemplateBound Bounds;
+    Private dict ScopedNames;
+    Private dict Methods;
+    Private dict MethodOwners;
+    Private dict Functions;
+    Private dict Dependent;
+    Private dict Slots;
+    Private dict Requests;
+    Private dict Seen;
+    Private list Diagnostics;
+    Public int Revision;
+    Public dict Signatures;
+    Public dict Materialized;
+    Private dict SignatureKeys;
+    Private bool Failed;
+
+    Public Safe Constructor(list diagnostics)
+    {
+        This.Diagnostics = diagnostics;
+        This.Nominals = dict.Create();
+        This.DeclaredTypes = dict.Create();
+        This.TypeArities = dict.Create();
+        This.Origins = dict.Create();
+        This.OriginalNames = dict.Create();
+        This.DisplayNames = dict.Create();
+        This.ScopedNames = dict.Create();
+        This.Methods = dict.Create();
+        This.MethodOwners = dict.Create();
+        This.Functions = dict.Create();
+        This.Dependent = dict.Create();
+        This.Slots = dict.Create();
+        This.Requests = dict.Create();
+        This.Seen = dict.Create();
+        This.Signatures = dict.Create();
+        This.Materialized = dict.Create();
+        This.SignatureKeys = dict.Create();
+    }
+
+    Private Safe Function void Error(SourceFile source, Token t, string message)
+    {
+        If (This.Failed) Return;
+        This.Failed = true;
+        IO.Kinal.Compiler.Core.Diagnostics.Add(This.Diagnostics,source,"Parser","Generic declaration",
+            message,t.Line,t.Column,1);
+    }
+
+    Public Safe Function void IndexNames(SyntaxTree syntax, list tokens)
+    {
+        int depth = 0;
+        For (int i = 0; i+1 < tokens.Count(); i++)
+        {
+            TokenKind kind = K(tokens,i);
+            If (kind == TokenKind.LeftBrace) depth++;
+            If (kind == TokenKind.RightBrace) depth--;
+            If (depth == 0 && (kind == TokenKind.KwClass || kind == TokenKind.KwStruct ||
+                kind == TokenKind.KwInterface || kind == TokenKind.KwEnum) && IsName(K(tokens,i+1)))
+                This.DeclaredTypes.Set(syntax.UnitName + "." + At(tokens,i+1).Text,true);
+        }
+    }
+
+    Private Safe Function string TypeUnit(string name)
+    {
+        SyntaxTree syntax = This.CurrentSyntax;
+        If (This.DeclaredTypes.Contains(syntax.UnitName + "." + name)) Return syntax.UnitName;
+        ImportDecl item = syntax.FirstImport;
+        While (item != null)
+        {
+            If (item.Kind == 0 && This.DeclaredTypes.Contains(item.Target + "." + name))
+                Return item.Target;
+            item = item.Next;
+        }
+        Return null;
+    }
+
+    Private Safe Function string NominalOwner(list tokens, int index)
+    {
+        If (!This.Nominals.Contains(At(tokens,index).Text)) Return null;
+        If (K(tokens,index-1) != TokenKind.Dot) Return This.TypeUnit(At(tokens,index).Text);
+        int start = index-2;
+        While (K(tokens,start-1) == TokenKind.Dot && IsName(K(tokens,start-2))) start = start-2;
+        string path = "";
+        For (int i = start; i < index-1; i++) path = path + At(tokens,i).Text;
+        Return This.CurrentSyntax.ExpandAliases(path,true);
+    }
+
+    // A nominal argument's identity includes its declaring Unit even when
+    // the caller writes a short name. Preserve the caller's scope on emission.
+    Private Safe Function list CanonicalArgument(list argument)
+    {
+        If (argument.Count() == 0 || !IsName(K(argument,0))) Return argument;
+        string root = At(argument,0).Text;
+        If (This.OriginalNames.Contains(root)) Return argument;
+        string prefix = "";
+        If (K(argument,1) == TokenKind.Dot)
+        {
+            prefix = This.CurrentSyntax.ExpandAliases(root,true);
+            If (prefix == root) Return argument;
+        }
+        Else
+        {
+            string unit = This.TypeUnit(root);
+            If (IO.Text.IsEmpty(unit)) Return argument;
+            prefix = unit + "." + root;
+        }
+        list result = This.Shape(prefix).Spelling;
+        For (int i = 1; i < argument.Count(); i++) result.Add(argument.Fetch(i));
+        Return result;
+    }
+
+    Public Safe Function void Include(SourceFile source, list tokens, SyntaxTree syntax)
+    {
+        TemplateFile file = New TemplateFile();
+        file.Source = source;
+        file.HeaderSyntax = syntax;
+        file.Tokens = Angles(tokens);
+        If (This.First == null) This.First = file;
+        Else This.Last.Next = file;
+        This.Last = file;
+        int depth = 0;
+        string owner = "";
+        For (int i = 0; i < file.Tokens.Count(); i++)
+        {
+            TokenKind k = K(file.Tokens,i);
+            If (k == TokenKind.LeftBrace) depth++;
+            If (k == TokenKind.RightBrace) depth--;
+            If (k != TokenKind.KwClass && k != TokenKind.KwStruct && k != TokenKind.KwInterface &&
+                k != TokenKind.KwFunction && k != TokenKind.KwDelegate) Continue;
+            If (depth == 0 && (k == TokenKind.KwClass || k == TokenKind.KwStruct || k == TokenKind.KwInterface)
+                && IsName(K(file.Tokens,i+1))) owner = At(file.Tokens,i+1).Text;
+            TemplateHeader h = Header(file.Tokens,i,depth);
+            If (h == null) Continue;
+            string name = At(file.Tokens,h.Name).Text;
+            For (int a = 0; a < h.Parameters.Count(); a++)
+                For (int b = 0; b < a; b++)
+                    If ([string](h.Parameters.Fetch(a)) == [string](h.Parameters.Fetch(b)))
+                        This.Error(source, At(file.Tokens,h.Name + 2 + a * 2), "Duplicate type parameter");
+            If (h.Nominal)
+            {
+                This.Nominals.Set(name,h.Parameters.Count());
+                This.TypeArities.Set(syntax.UnitName + "." + name,h.Parameters.Count());
+            }
+            ElseIf (h.DelegateSlot)
+            {
+                For (int j = h.CloseAngle+1; j < h.End; j++)
+                    If (K(file.Tokens,j) == TokenKind.KwBy && At(file.Tokens,j+1).Text == "C")
+                        This.Error(source,At(file.Tokens,h.Name),"A C ABI delegate must have a concrete signature");
+                This.Slots.Set(name,h.Parameters.Count());
+            }
+            ElseIf (h.Free) This.Functions.Set(name,h.Parameters.Count());
+            Else
+            {
+                This.Methods.Set(name,h.Parameters.Count());
+                This.MethodOwners.Set(owner + "." + name,true);
+            }
+            i = h.CloseAngle;
+        }
+    }
+
+    // A function using a nominal application of one of its own parameters
+    // needs a concrete declaration before ordinary type binding can start.
+    Private Safe Function void IndexDependencies(list tokens)
+    {
+        int depth = 0;
+        For (int i = 0; i < tokens.Count(); i++)
+        {
+            TokenKind k = K(tokens,i);
+            If (k == TokenKind.LeftBrace) depth++;
+            If (k == TokenKind.RightBrace) depth--;
+            If (depth != 0 || k != TokenKind.KwFunction) Continue;
+            TemplateHeader h = Header(tokens,i,0);
+            If (h == null || !h.Free) Continue;
+            For (int j = i+1; j < h.End; j++)
+            {
+                If (j == h.Name || K(tokens,j+1) != TokenKind.Less) Continue;
+                string name = At(tokens,j).Text;
+                If (!This.Nominals.Contains(name) && !This.Slots.Contains(name) &&
+                    !(This.Methods.Contains(name) && K(tokens,j-1) == TokenKind.Dot)) Continue;
+                int close = Close(tokens,j+1,TokenKind.Less,TokenKind.Greater);
+                For (int q = j+2; q < close; q++)
+                    For (int a = 0; a < h.Parameters.Count(); a++)
+                        If (At(tokens,q).Text == [string](h.Parameters.Fetch(a)))
+                            This.Dependent.Set(At(tokens,h.Name).Text,true);
+            }
+            i = h.End-1;
+        }
+    }
+
+    Public Safe Function TemplateType ReadShape(list tokens, int start, int end)
+    {
+        If (start >= end) Return null;
+        list spelling = list.Create();
+        For (int i = start; i < end; i++) spelling.Add(tokens.Fetch(i));
+        TokenKind last = K(tokens,end-1);
+        If (last == TokenKind.RightBracket || last == TokenKind.Star || last == TokenKind.Question)
+        {
+            int suffix = end-1;
+            If (last == TokenKind.RightBracket)
+                While (suffix > start && K(tokens,suffix) != TokenKind.LeftBracket) suffix--;
+            TemplateType wrapped = New TemplateType(last == TokenKind.RightBracket ? "[]" :
+                At(tokens,end-1).Text, spelling);
+            wrapped.Children.Add(This.ReadShape(tokens,start,suffix));
+            Return wrapped;
+        }
+        int open = start;
+        string name = "";
+        While (open < end && K(tokens,open) != TokenKind.Less && K(tokens,open) != TokenKind.LeftParen)
+        {
+            string word = At(tokens,open).Text;
+            name = name + [string](This.OriginalNames.TryFetch(word,word));
+            open++;
+        }
+        TemplateType result = New TemplateType(name, spelling);
+        If (open == end)
+        {
+            string shortName = name;
+            int dot = IO.Text.LastIndexOf(name,".");
+            If (dot >= 0) shortName = IO.Text.Slice(name,dot+1,IO.Text.Length(name)-dot-1);
+            TypeRequest request = [TypeRequest](This.Seen.TryFetch(shortName,null));
+            If (request == null) Return result;
+            int mark = IO.Text.IndexOf(name,"__G_");
+            If (mark < 0) Return result;
+            result.Name = IO.Text.Slice(name,0,mark);
+            For (int j = 0; j < request.Arguments.Count(); j++)
+            {
+                list arg = [list](request.Arguments.Fetch(j));
+                result.Children.Add(This.ReadShape(arg,0,arg.Count()));
+            }
+            Return result;
+        }
+        int first = open+1;
+        int depth = 0;
+        For (int pos = first; pos < end; pos++)
+        {
+            TokenKind kind = K(tokens,pos);
+            If (depth == 0 && (kind == TokenKind.Comma || kind == TokenKind.Greater ||
+                kind == TokenKind.RightParen || kind == TokenKind.LeftParen))
+            {
+                If (pos > first) result.Children.Add(This.ReadShape(tokens,first,pos));
+                first = pos+1;
+                Continue;
+            }
+            If (kind == TokenKind.Less || kind == TokenKind.LeftBracket) depth++;
+            If (kind == TokenKind.Greater || kind == TokenKind.RightBracket) depth--;
+        }
+        Return result;
+    }
+
+    Public Safe Function TemplateType Shape(string identity)
+    {
+        list tokens = Angles(IO.Kinal.Compiler.Lex.Lexer.Tokenize(
+            New SourceFile("<type>",identity),list.Create()));
+        int end = tokens.Count();
+        If (K(tokens,end-1) == TokenKind.Eof) end--;
+        Return This.ReadShape(tokens,0,end);
+    }
+
+    Private Safe Function void IndexSignature(list tokens, TemplateHeader header, string owner)
+    {
+        Token name = At(tokens,header.Name);
+        string key = This.CurrentSyntax.UnitName + "|" + owner + "|" + name.Text;
+        string site = key + "|" + This.CurrentSyntax.Source.Path + "|" +
+            [string](name.Line) + "|" + [string](name.Column);
+        If (This.SignatureKeys.Contains(site)) Return;
+        This.SignatureKeys.Set(site,true);
+        TemplateSignature sig = New TemplateSignature();
+        sig.Definition = This.CurrentSyntax;
+        For (int attr = header.Start; attr + 2 < header.Name; attr++)
+        {
+            If (K(tokens,attr) == TokenKind.LeftBracket && At(tokens,attr+1).Text == "Variadic" &&
+                (K(tokens,attr+2) == TokenKind.RightBracket || K(tokens,attr+2) == TokenKind.LeftParen))
+                sig.IsVariadic = true;
+        }
+        sig.Owner = owner;
+        sig.Name = name;
+        sig.Parameters = header.Parameters;
+        sig.Variables = dict.Create();
+        For (int p = 0; p < header.Parameters.Count(); p++)
+            sig.Variables.Set([string](header.Parameters.Fetch(p)),p);
+        sig.Names = list.Create();
+        sig.Types = list.Create();
+        int start = header.CloseAngle+2;
+        int depth = 0;
+        int stop = -1;
+        For (int i = start; i < header.End; i++)
+        {
+            TokenKind kind = K(tokens,i);
+            If (depth == 0 && kind == TokenKind.Assign) stop = i;
+            If (depth == 0 && (kind == TokenKind.Comma || kind == TokenKind.RightParen))
+            {
+                int slot = (stop < 0 ? i : stop)-1;
+                If (slot > start)
+                {
+                    sig.Names.Add(At(tokens,slot).Text);
+                    sig.Types.Add(This.ReadShape(tokens,start,slot));
+                }
+                If (kind == TokenKind.RightParen) Break;
+                start = i+1;
+                stop = -1;
+            }
+            If (kind == TokenKind.Less || kind == TokenKind.LeftBracket || kind == TokenKind.LeftParen) depth++;
+            If (kind == TokenKind.Greater || kind == TokenKind.RightBracket || kind == TokenKind.RightParen) depth--;
+        }
+        sig.Next = [TemplateSignature](This.Signatures.TryFetch(key,null));
+        This.Signatures.Set(key,sig);
+    }
+
+    Public Safe Function TemplateSignature Lookup(string unit, string owner, string name)
+    {
+        If (This.Signatures.Count() == 0) Return null;
+        Return [TemplateSignature](This.Signatures.TryFetch(unit + "|" + owner + "|" + name,null));
+    }
+
+    Public Safe Function string Demand(TemplateSignature signature, SyntaxTree caller, list types)
+    {
+        This.CurrentSyntax = caller;
+        list args = list.Create();
+        For (int i = 0; i < types.Count(); i++)
+            args.Add(([TemplateType](types.Fetch(i))).Spelling);
+        string symbol = This.Request(caller.Source,signature.Name,args,signature.Owner,signature.Definition.UnitName);
+        This.Materialized.Set(symbol,signature.Name.Text);
+        Return symbol;
+    }
+
+    Private Safe Function string Request(SourceFile source, Token t, list args, string owner, string definitionUnit = null, string nominalUnit = null)
+    {
+        string key = t.Text + "__G";
+        string display = t.Text + "<";
+        int arity = args.Count();
+        If (nominalUnit != null && This.TypeArities.Contains(nominalUnit + "." + t.Text) &&
+            [int](This.TypeArities.Fetch(nominalUnit + "." + t.Text)) != arity)
+            This.Error(source,t,"Wrong number of type arguments for " + t.Text);
+        For (int i = 0; i < arity; i++)
+        {
+            list arg = This.CanonicalArgument([list](args.Fetch(i)));
+            args.Set(i,arg);
+            key = key + "_";
+            If (i > 0) display = display + ",";
+            For (int j = 0; j < arg.Count(); j++)
+            {
+                Token part = At(arg,j);
+                string code = [string](This.OriginalNames.TryFetch(part.Text,part.Text));
+                display = display + [string](This.DisplayNames.TryFetch(code,code));
+                If (!IsName(part.Kind) && part.Kind != TokenKind.Number &&
+                    !([int](part.Kind) >= [int](TokenKind.TypeVoid) && [int](part.Kind) <= [int](TokenKind.TypeAny)))
+                    code = "_" + [string]([int](part.Kind));
+                key = key + [string](IO.Text.Length(code)) + "_" + code;
+            }
+        }
+        string identity = definitionUnit == null ? key : definitionUnit + "|" + owner + "|" + key;
+        If (nominalUnit != null) identity = nominalUnit + "::" + key;
+        If (This.Seen.Contains(identity))
+        {
+            TypeRequest existing = [TypeRequest](This.Seen.Fetch(identity));
+            If (!existing.Owners.Contains("") && !existing.Owners.Contains(owner))
+            {
+                existing.Owners.Set(owner,true);
+                This.Revision++;
+            }
+            Return key;
+        }
+        If (This.Revision >= 4096 || IO.Text.Length(key) > 768)
+        {
+            This.Error(source,t,"Generic expansion limit exceeded");
+            Return key;
+        }
+        TypeRequest request = New TypeRequest();
+        request.Symbol = key;
+        request.Origin = This.CurrentSyntax;
+        request.Arguments = args;
+        request.Owners = dict.Create();
+        request.Owners.Set(owner,true);
+        request.DefinitionUnit = definitionUnit;
+        request.NominalUnit = nominalUnit;
+        If (nominalUnit != null) This.Seen.Set(key,request);
+        This.Seen.Set(identity,request);
+        This.DisplayNames.Set(key,display + ">");
+        If (!This.Requests.Contains(t.Text)) This.Requests.Set(t.Text,list.Create());
+        list uses = [list](This.Requests.Fetch(t.Text));
+        uses.Add(request);
+        This.Revision++;
+        Return key;
+    }
+
+    // Keep the caller's import scope on substituted names. Synthetic spellings
+    // cannot collide with source identifiers and never enter instance keys.
+    Private Safe Function string ScopeArgument(TypeRequest request, Token arg)
+    {
+        If (!IsName(arg.Kind) || request.Origin == This.CurrentSyntax ||
+            This.Origins.Contains(arg.Text)) Return arg.Text;
+        string key = request.Origin.Source.Path + "|" + arg.Text;
+        If (This.ScopedNames.Contains(key)) Return [string](This.ScopedNames.Fetch(key));
+        string id = "$type" + [string](This.Origins.Count());
+        This.ScopedNames.Set(key,id);
+        This.Origins.Set(id,request.Origin);
+        This.OriginalNames.Set(id,arg.Text);
+        Return id;
+    }
+
+    Private Safe Function int ReadBounds(list tokens, int i, TemplateHeader h, TypeRequest request)
+    {
+        dict seen = dict.Create();
+        While (i < h.End && !This.Failed)
+        {
+            Token id = At(tokens,i);
+            int index = 0;
+            While (index < h.Parameters.Count() && [string](h.Parameters.Fetch(index)) != id.Text) index++;
+            If (index == h.Parameters.Count() || seen.Contains(id.Text) || K(tokens,i+1) != TokenKind.Colon)
+            {
+                This.Error(This.CurrentSyntax.Source,id,"Unknown or repeated type parameter in Where");
+                Return h.End;
+            }
+            seen.Set(id.Text,true);
+            i = i+2;
+            TemplateBound bound = New TemplateBound();
+            bound.Caller = request.Origin;
+            bound.Definition = This.CurrentSyntax;
+            bound.Site = id;
+            bound.Argument = "";
+            list value = [list](request.Arguments.Fetch(index));
+            For (int q = 0; q < value.Count(); q++) bound.Argument = bound.Argument + At(value,q).Text;
+            bound.Required = "";
+            While (i < h.End && K(tokens,i) != TokenKind.LeftBrace &&
+                   K(tokens,i) != TokenKind.Semicolon && K(tokens,i) != TokenKind.Comma)
+            {
+                bound.Required = bound.Required + At(tokens,i).Text;
+                i++;
+            }
+            bound.Next = This.Bounds;
+            This.Bounds = bound;
+            If (K(tokens,i) != TokenKind.Comma) Return i-1;
+            i++;
+        }
+        Return i;
+    }
+
+    Private Safe Function list Substitute(list tokens, TemplateHeader h, TypeRequest request)
+    {
+        list result = list.Create();
+        bool inHeader = true;
+        For (int i = h.Start; i < h.End; i++)
+        {
+            Token t = At(tokens,i);
+            If (t.Kind == TokenKind.LeftBrace) inHeader = false;
+            If (i < h.Name && t.Kind == TokenKind.String && i >= 2 && At(tokens,i-2).Text == "SymbolName")
+            {
+                string symbol = IO.Text.Slice(t.Text,0,IO.Text.Length(t.Text)-1) + "_" + request.Symbol + "\"";
+                result.Add(New Token(TokenKind.String,symbol,t.Line,t.Column));
+                Continue;
+            }
+            If (inHeader && i > h.CloseAngle && t.Text == "Where" && IsName(K(tokens,i+1)))
+            {
+                i = This.ReadBounds(tokens,i+1,h,request);
+                Continue;
+            }
+            If (i == h.Name)
+            {
+                result.Add(New Token(TokenKind.Identifier,request.Symbol,t.Line,t.Column));
+                i = h.CloseAngle;
+                Continue;
+            }
+            bool matched = false;
+            If (IsName(t.Kind) && K(tokens,i-1) != TokenKind.Dot)
+            {
+                For (int j = 0; j < h.Parameters.Count(); j++)
+                {
+                    If ([string](h.Parameters.Fetch(j)) != t.Text) Continue;
+                    list value = [list](request.Arguments.Fetch(j));
+                    For (int q = 0; q < value.Count(); q++)
+                    {
+                        Token arg = At(value,q);
+                        string spelling = arg.Text;
+                        // IO is also a normal root for user and compiler units.
+                        // Keep caller visibility when a template lives in another unit.
+                        If (K(value,q-1) != TokenKind.Dot)
+                            spelling = This.ScopeArgument(request,arg);
+                        result.Add(New Token(arg.Kind,spelling,t.Line,t.Column));
+                    }
+                    matched = true;
+                    Break;
+                }
+            }
+            If (!matched) result.Add(t);
+        }
+        Return result;
+    }
+
+    Private Safe Function void Render(SourceFile source, list tokens, int start, int end,
+        list result, int depth, int nest)
+    {
+        If (nest > 48)
+        {
+            This.Error(source,At(tokens,start),"Generic expansion depth exceeded");
+            Return;
+        }
+        string owner = "";
+        For (int i = start; i < end && !This.Failed; i++)
+        {
+            Token t = At(tokens,i);
+            TokenKind k = t.Kind;
+            If (depth == 0 && (k == TokenKind.KwClass || k == TokenKind.KwStruct ||
+                k == TokenKind.KwInterface) && IsName(K(tokens,i+1))) owner = At(tokens,i+1).Text;
+            If (k == TokenKind.RightBrace && depth == 1) owner = "";
+            If (k == TokenKind.LeftBrace) depth++;
+            ElseIf (k == TokenKind.RightBrace) depth--;
+            If (k == TokenKind.LeftBracket || Modifier(k) || k == TokenKind.KwClass || k == TokenKind.KwInterface ||
+                k == TokenKind.KwStruct || k == TokenKind.KwFunction)
+            {
+                TemplateHeader h = Header(tokens,i,depth);
+                If (h != null && h.End <= end)
+                {
+                    string name = At(tokens,h.Name).Text;
+                    If (!h.Nominal && !h.DelegateSlot && (!h.Free || This.Dependent.Contains(name)))
+                        This.IndexSignature(tokens,h,h.Free ? "" : owner);
+                    list uses = [list](This.Requests.TryFetch(name,null));
+                    If (uses != null)
+                    {
+                        int count = uses.Count();
+                        For (int n = 0; n < count; n++)
+                        {
+                            TypeRequest use = [TypeRequest](uses.Fetch(n));
+                            If (use.Arguments.Count() != h.Parameters.Count()) Continue;
+                            If (use.NominalUnit != null && (!h.Nominal ||
+                                use.NominalUnit != This.CurrentSyntax.UnitName)) Continue;
+                            If (use.DefinitionUnit != null &&
+                                (use.DefinitionUnit != This.CurrentSyntax.UnitName ||
+                                !use.Owners.Contains(h.Free ? "" : owner))) Continue;
+                            If (!use.Owners.Contains("") && !use.Owners.Contains(owner)) Continue;
+                            list instance = This.Substitute(tokens,h,use);
+                            This.Render(source,instance,0,instance.Count(),result,depth,nest+1);
+                        }
+                    }
+                    If (h.Free && !This.Dependent.Contains(name))
+                    {
+                        // Retain the formal list for Sema while lowering concrete
+                        // nominal applications in the signature and body.
+                        int j = i;
+                        While (j < h.Name && K(tokens,j) != TokenKind.KwFunction)
+                        {
+                            result.Add(tokens.Fetch(j));
+                            j++;
+                        }
+                        result.Add(tokens.Fetch(j));
+                        This.Render(source,tokens,j+1,h.Name,result,depth,nest+1);
+                        For (int q = h.Name; q <= h.CloseAngle; q++) result.Add(tokens.Fetch(q));
+                        This.Render(source,tokens,h.CloseAngle+1,h.End,result,depth,nest+1);
+                    }
+                    i = h.End-1;
+                    Continue;
+                }
+            }
+            If (IsName(k) && K(tokens,i+1) == TokenKind.Less &&
+                (This.SyntaxOnly || This.Nominals.Contains(t.Text) || This.Slots.Contains(t.Text) ||
+                 This.Methods.Contains(t.Text) || This.Functions.Contains(t.Text)))
+            {
+                int close = Close(tokens,i+1,TokenKind.Less,TokenKind.Greater);
+                If (close > i+1 && close < end)
+                {
+                    TokenKind after = K(tokens,close+1);
+                    bool call = after == TokenKind.LeftParen;
+                    bool standalone = after == TokenKind.Semicolon || after == TokenKind.Comma ||
+                        after == TokenKind.RightParen || after == TokenKind.RightBrace;
+                    // Standalone parse/ast intentionally do not load imported definitions.
+                    // Retain the syntactic shape of external type applications.
+                    bool externalType = This.SyntaxOnly && t.Text != "Task" && t.Text != "Function" &&
+                        !This.Functions.Contains(t.Text) && !This.Methods.Contains(t.Text) &&
+                        (IsName(after) || after == TokenKind.Dot || after == TokenKind.LeftBracket ||
+                         K(tokens,i-1) == TokenKind.KwNew || close+1 == end);
+                    bool generic = externalType || This.Nominals.Contains(t.Text) || This.Slots.Contains(t.Text) ||
+                        (This.Functions.Contains(t.Text) && standalone);
+                    If (generic)
+                    {
+                        list args = list.Create();
+                        int from = i+2;
+                        int level = 0;
+                        For (int j = from; j <= close; j++)
+                        {
+                            TokenKind kind = K(tokens,j);
+                            If (j == close || (kind == TokenKind.Comma && level == 0))
+                            {
+                                If (from == j) { This.Error(source,t,"Expected a type argument"); Return; }
+                                list arg = list.Create();
+                                This.Render(source,tokens,from,j,arg,depth,nest+1);
+                                args.Add(arg);
+                                from = j+1;
+                            }
+                            ElseIf (kind == TokenKind.Less) level++;
+                            ElseIf (kind == TokenKind.Greater) level--;
+                        }
+                        string symbol = This.Request(source,t,args,"",null,This.NominalOwner(tokens,i));
+                        result.Add(New Token(TokenKind.Identifier,symbol,t.Line,t.Column));
+                        i = close;
+                        Continue;
+                    }
+                }
+            }
+            result.Add(t);
+        }
+    }
+
+    Public Safe Function void Expand()
+    {
+        TemplateFile indexed = This.First;
+        While (indexed != null)
+        {
+            This.IndexDependencies(indexed.Tokens);
+            indexed = indexed.Next;
+        }
+        int previous = -1;
+        int rounds = 0;
+        While (previous != This.Revision && !This.Failed)
+        {
+            previous = This.Revision;
+            This.Bounds = null;
+            TemplateFile file = This.First;
+            While (file != null && !This.Failed)
+            {
+                This.CurrentSyntax = file.HeaderSyntax;
+                file.Expanded = list.Create();
+                This.Render(file.Source,file.Tokens,0,file.Tokens.Count(),file.Expanded,0,0);
+                file = file.Next;
+            }
+            rounds++;
+            If (rounds > 48 && This.First != null)
+                This.Error(This.First.Source,At(This.First.Tokens,0),"Recursive type specialization");
+        }
+    }
+}

@@ -36,7 +36,7 @@ IO.Error error = New IO.Error("File Error", "File was not found");
 | `Inner` | `IO.Error` | 关联原因，可以为 null |
 | `Trace` | `string` | 运行时记录的追踪文本 |
 
-内建构造函数只接受 title／message，没有 `(title, message, inner)` 三参数重载。需要确定的原因链时显式设置 `Inner`。运行时也可在抛出处理中附加记录的原因／追踪；链结构重要时不应只依赖隐式行为。
+可以用 `New IO.Error("读取失败", "文件不可用", cause)` 显式指定 `Inner`。在 `Catch` 中直接抛出新错误时，如未指定原因，会关联正在处理的异常。离开 `Catch` 后，历史异常不会成为下一次错误的原因。
 
 ## 完整恢复与异常链示例
 
@@ -99,9 +99,9 @@ Division Error
 
 ## 捕获表示与后端边界
 
-`Catch (string message)` 可以取得错误消息文本，包括 IO.Error 抛出的 Message；它不是通用任意类型模式匹配。可移植代码中，抛出的字符串按 string 捕获，IO.Error 按 IO.Error 捕获。
+`Catch (string message)` 取得异常的 `Message`，也可以接收直接抛出的字符串。
 
-将原始字符串按 IO.Error 捕获存在已知后端差异：Native 将其规范化为错误对象，当前 VM 路径可能仍保留待处理异常并非零退出。不要依赖这种混用；需要结构化恢复时显式构造 IO.Error。当前也没有通用用户类异常继承分派契约。
+Native 和 KinalVM 都允许用 `Catch (IO.Error error)` 捕获 `Throw "bad"`。此时 `error.Message` 为 `"bad"`。当前只支持一个 `Catch`，类型限于 `string` 和 `IO.Error`。
 
 未捕获异常会终止执行。诊断颜色和追踪拼写是运行时／展示细节；测试应断言关键错误信息和退出状态，不应假定追踪中的文件路径跨平台完全相同。
 

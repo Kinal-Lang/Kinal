@@ -1,0 +1,10 @@
+Unit Tests.Negative;
+Get IO.Console;
+
+Static Function int Main()
+{
+    byte value = 0;
+    value = 300;
+    IO.Console.PrintLine([int](value));
+    Return 0;
+}

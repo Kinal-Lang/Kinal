@@ -1,0 +1,20 @@
+Unit Tests.GenericTasks;
+Get IO.Console;
+Get IO.Async;
+
+Function T Identity<T>(T x) { Return x; }
+Function IO.Async.Task<T> Forward<T>(IO.Async.Task<T> t) { Return t; }
+Async Function int Number() { Return 42; }
+Async Function string Text() { Return "hi"; }
+Async Function T ReadTask<T>(IO.Async.Task<T> t) { Return Await t; }
+
+Static Async Function int Main()
+{
+    IO.Async.Task<int> t = Identity<IO.Async.Task<int>>(Number());
+    IO.Async.Task<string> s = Identity<IO.Async.Task<string>>(Text());
+    int n = Await ReadTask<int>(t);
+    string v = Await Forward(s);
+    If (n != 42 || v != "hi" || (n >> 1) != 21) Return 1;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

@@ -1,6 +1,6 @@
 # Generics
 
-Kinal supports function-level generics, using type parameters to implement reusable algorithms.
+Kinal specializes functions, classes, structs, interfaces, methods and Kinal delegates for concrete type arguments at compile time.
 
 ## Generic Functions
 
@@ -13,11 +13,12 @@ Function T Identity<T>(T value)
 }
 ```
 
-Specify the concrete type at the call site:
+Supply type arguments explicitly or let the compiler infer them from ordinary function arguments.
 
 ```kinal
 int i = Identity<int>(42);
-string s = Identity<string>("hello");
+string s = Identity("hello");
+int nested = Identity<int>(Identity(42));
 ```
 
 The caller resolves explicit type arguments using its own imports. The
@@ -89,72 +90,84 @@ AreEqual<bool>(true, false);  // false
 
 `Swap<T>(T a, T b)` only swaps its parameter copies; it does not update caller scalar variables. Use a returned Package or an intentional mutable reference when caller state must change. Each instantiated body is checked normally: `AreEqual<int[]>(...)`, for example, is invalid because arrays do not support direct aggregate equality.
 
-The current parser rejects some nested explicit generic-call spellings, including `Print<string>(Describe<bool>(true))`. Store the inner result in a typed local before passing it to the outer call, as in the complete example. This is an implementation boundary, not a rule that generics implicitly infer all nested type arguments.
 
-## Current Limitations
+## Inference and overloads
 
-Kinal currently supports generics **at the function level only**. Not yet supported:
-- Generic classes (`Class Container<T>`)
-- Generic interfaces
-- Type constraints (e.g., `where T : IShape`)
+For a [variadic function](functions.md) declared as `[Variadic] Function int Count<T>(T[] items)`, each ordinary tail argument contributes its own type to inference. `Expand` contributes the array's element type. Given `int[] xs`, `Count(xs)` infers `T = int[]`, `Count(Expand xs)` and `Count(1, Expand xs)` infer `T = int`, and `Count<int>()` explicitly supplies the missing type.
 
-These features may be added as the language evolves.
+A typed empty array still supplies its element type. An empty literal supplies no type information. `Count(1, Expand {})` infers `int` from `1`, while `Count<int>(Expand {})` makes the choice explicit.
 
-## Complete Example
+Functions and methods infer types from the declared signature and supplied arguments. This includes nested `List<T>` and `Dict<K,V>` types, arrays, Packages, `IO.Async.Task<T>` and `Function<U(T)>` callbacks. Names bind arguments before inference. Repeated uses of a type variable must agree. A variable appearing only in the result needs an explicit type argument. Supply the entire list when writing type arguments.
+
+```kinal
+Function T First<T>(List<T> items) { Return items[0]; }
+Function V Lookup<K,V>(Dict<K,V> table, K key) { Return table[key]; }
+```
+
+With `Get IO.Collections;`, `First(numbers)` infers `int` from `List<int>`. Adding `List<T>` to the body of `Keep<T>(T value)` preserves `Keep(42)`. After checking constraints, the compiler specializes the declaration using the defining unit, owner and concrete types. Inferred and explicit calls can share the same instance. See [overload selection](functions.md#explicit-overloads).
+
+## Types, methods and constraints
+
+Generic type names use explicit arguments such as `Box<int>` and `Box<Box<int>>`. A method `Pick<U>(U value)` accepts both `box.Pick("ok")` and `box.Pick<string>("ok")`.
+
+```kinal
+Interface IValue { Function int Read(); }
+Class Number By IValue { Public Function int Read() { Return 42; } }
+Class Holder<T> Where T : IValue { Public T Item; }
+Function int Read<T>(T item) Where T : IValue { Return item.Read(); }
+Function Holder<T> Wrap<T>(T item) Where T : IValue
+{
+    Holder<T> box = New Holder<T>();
+    box.Item = item;
+    Return box;
+}
+```
+
+`Read(New Number())` returns 42. Both `Read<int>(1)` and `Holder<int>` fail at compile time. Write multiple bounds as `Where T : ILeft, U : IRight`. Each parameter supports one bound. The compiler checks operations such as member access on unconstrained values when specializing the body.
+
+## Function values and delegates
+
+`Identity<int>` denotes a concrete function that can be assigned to `Object.Function`. After declaring `Delegate Function T Forward<T>(T value) By Kinal;` at top level, `Forward<int> = Identity<int>;` binds the integer instance. String instances have independent bindings. C ABI delegates require concrete signatures.
+
+## Complete example
 
 ```kinal
 Unit App.Generics;
-
 Get IO.Console;
 
-// Generic maximum
-Function T Max<T>(T a, T b)
+Interface Reader<T> { Function T Read(); }
+Struct Pair<A,B> { A Left; B Right; }
+Class Box<T> By Reader<T>
 {
-    If (a > b)
-    {
-        Return a;
-    }
-    Return b;
+    Public T Value;
+    Public Constructor(T value) { This.Value = value; }
+    Public Function T Read() { Return This.Value; }
+    Public Function U Pick<U>(U item) { Return item; }
 }
-
-// Generic print
-Function void Print<T>(T value)
+Class Converter
 {
-    IO.Console.PrintLine([string](value));
+    Public Function T Keep<T>(T value) { Return value; }
 }
-
-// Generic container wrapper
-Function string Describe<T>(T value)
-{
-    Return "value: " + [string](value);
-}
+Function T Identity<T>(T value) { Return value; }
 
 Static Function int Main()
 {
-    int maxInt = Max<int>(3, 7);
-    float maxFloat = Max<float>(1.5, 2.7);
-
-    Print<int>(maxInt);
-    Print<float>(maxFloat);
-    string description = Describe<bool>(true);
-    Print<string>(description);
-
+    Box<int> number = New Box<int>(42);
+    Box<string> name = New Box<string>("ok");
+    Reader<int> reader = number;
+    If (reader.Read() != 42 || name.Read() != "ok") Return 1;
+    Pair<int,string> pair;
+    pair.Left = number.Value;
+    pair.Right = name.Value;
+    Box<Box<int>> nested = New Box<Box<int>>(number);
+    If (pair.Left != nested.Value.Read() || pair.Right != "ok") Return 2;
+    If (number.TypeOf() != "App.Generics.Box<int>") Return 4;
+    If (nested.TypeOf() != "App.Generics.Box<Box<int>>") Return 5;
+    Converter converter = New Converter();
+    If (converter.Keep<int>(3) != 3 || number.Pick<string>("yes") != "yes") Return 3;
+    IO.Console.PrintLine(Identity(Identity<int>(reader.Read())));
     Return 0;
 }
 ```
 
-Output:
-```
-7
-2.7000000000000002
-value: true
-```
-
-## Next Steps
-
-- [Functions](functions.md)
-- [Classes and Inheritance](classes.md)
-
-Generic body support depends on the backend; see [Backend Support](../advanced/backend-support.md).
-
-To adapt a generic function to a function object, call Identity<int>(value) inside an anonymous function with concrete parameter/return types. The current parser does not accept a standalone Identity<int> reference expression.
+This prints `42`. Repeated uses of the same template with the same type arguments reuse a specialization. Different types can increase binary size. Specialization requires no implicit conversion to `any`. Generated bodies must respect the [backend support matrix](../advanced/backend-support.md). See [typed collections](../stdlib/collections.md) and [functions](functions.md).

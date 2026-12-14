@@ -1,0 +1,52 @@
+Unit Tests.Growth;
+Get IO.Collections;
+Get IO.Console;
+Get IO.Error;
+Static Function int Main()
+{
+    List<int> data = New List<int>(3);
+    Dict<int,string> ids = New Dict<int,string>(1);
+    Set<int> seen = New Set<int>(4);
+    Dict<string,int> names = New Dict<string,int>();
+    If (data.Capacity() < 3 || ids.Capacity() < 1 || seen.Capacity() < 4) Return 1;
+    data.EnsureCapacity(65);
+    For (int i = 0; i < 513; i++)
+    {
+        data.Add(i);
+        data[i] = -i;
+        ids[-i] = "k" + [string](i);
+        names[ids[-i]] = i;
+        If (!seen.Add(i) || seen.Add(i)) Return 2;
+    }
+    For (int j = 0; j < 513; j = j + 3)
+    {
+        If (!names.Remove(ids[-j]) || !ids.Remove(-j) || !seen.Remove(j)) Return 3;
+    }
+    ids.EnsureCapacity(2049);
+    seen.EnsureCapacity(2049);
+    names.EnsureCapacity(2049);
+    int total = 0;
+    Foreach (Var key In ids)
+    {
+        If (names[ids[key]] != -key || !seen.Contains(-key)) Return 4;
+        total = total - key;
+    }
+    Foreach (Var item In seen) total = total - item;
+    If (total != 0 || ids.Count() != 342 || names.Length() != 342) Return 5;
+    int[] copy = data.ToArray();
+    data[0] = 9;
+    If (copy[0] != 0 || copy[512] != -512 || data[0] != 9) Return 6;
+    Foreach (Var value In data) total = total + value;
+    If (total != 9 - 131328) Return 7;
+    ids.Clear();
+    seen.Clear();
+    names.Clear();
+    data.Clear();
+    data.Add(7);
+    ids[7] = "abc";
+    If (ids[data[0]] != "abc" || ids.Contains(-8) || seen.Contains(4)) Return 8;
+    If (ids.TryAdd(7,"x") || ids[7] != "abc") Return 9;
+    Try { data[1] = 4; Return 10; } Catch(IO.Error error) {}
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

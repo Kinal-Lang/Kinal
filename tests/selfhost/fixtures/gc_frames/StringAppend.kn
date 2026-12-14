@@ -12,6 +12,8 @@ Function string AppendPiece(int step)
     Return "é";
 }
 
+Function string JoinedPiece(int step) { Return "é" + [string](step); }
+
 Function bool CheckCapturedAppend()
 {
     string held = "a";
@@ -30,9 +32,9 @@ Function bool CheckLiteralAppendBytes()
         text += [r]"\n";
     }
     If (text.Length() != 32 || text != "é\\né\\né\\né\\né\\né\\né\\né\\n") Return false;
-    string piece = "a\0hidden";
+    string piece = "a\\0hidden";
     string copies = "";
-    For (int repeat = 0; repeat < 8; repeat++) copies += "a\0hidden";
+    For (int repeat = 0; repeat < 8; repeat++) copies += "a\\0hidden";
     If (copies.Length() != 8 * piece.Length()) Return false;
     For (int j = 0; j < copies.Length(); j++)
         If (copies[j] != piece[j % piece.Length()]) Return false;
@@ -56,6 +58,10 @@ Function bool CheckAppendBlockEntry()
 Trusted Function bool CheckLocalAppends()
 {
     If (!CheckAppendBlockEntry() || !CheckLiteralAppendBytes()) Return false;
+    // CollectCallArgument disables conservative stack scanning. The earlier
+    // dynamic pieces must remain live through subsequent operands.
+    string joined = JoinedPiece(0) + "." + [string](CollectCallArgument()) + JoinedPiece(1) + [string](CollectCallArgument());
+    If (joined != "é0.0é10") Return false;
     string text = null;
     string alias = "";
     For (int i = 0; i < 6; i++)

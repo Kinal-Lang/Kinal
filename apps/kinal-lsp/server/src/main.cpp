@@ -507,6 +507,7 @@ struct Symbol {
     std::string name;
     std::string container;
     std::string type_text; // var/field/param type, if known
+    std::string generic_params;
     std::string ret_text;  // function/method return type, if known
     std::vector<std::pair<std::string, std::string>> params; // (type, name)
     std::string key;
@@ -552,7 +553,7 @@ static bool is_builtin_meta_attr(std::string_view s) {
 static bool is_builtin_compiler_attr(std::string_view s) {
     return s == "LinkName" || s == "LinkLib" || s == "LinkFile" ||
            s == "LinkLibTarget" || s == "LinkFileTarget" || s == "SymbolName" ||
-           s == "Cast" || s == "Overload";
+           s == "Cast" || s == "Overload" || s == "Variadic";
 }
 
 static bool is_string_prefix_name(std::string_view s) {
@@ -596,6 +597,7 @@ struct DeclInfo {
     std::string receiver_type;
     std::string base_class;
     bool is_private = false;
+    std::string generic_params;
     std::string ret_text;
     std::vector<std::pair<std::string, std::string>> params;
     SymKind kind = SymKind::Variable;
@@ -1149,7 +1151,7 @@ bool prev_allows_decl(const std::vector<Tok> &toks, int i) {
 
 bool typeish(TokenType t) {
     return t == TOK_ID || is_type_kw(t) || t == TOK_DOT || t == TOK_STAR || t == TOK_AMP ||
-           t == TOK_LT || t == TOK_GT || t == TOK_LBRACKET || t == TOK_RBRACKET || t == TOK_NUMBER;
+           t == TOK_LT || t == TOK_GT || t == TOK_SHR || t == TOK_SHL || t == TOK_LBRACKET || t == TOK_RBRACKET || t == TOK_NUMBER;
 }
 
 bool qual_segment_tok(TokenType t) {
@@ -1189,6 +1191,7 @@ std::string normalize_base_type(std::string t) {
     if (p != std::string::npos) t.resize(p);
     p = t.find('<');
     if (p != std::string::npos) t.resize(p);
+    if (!t.empty() && t.back() == '?') t.pop_back();
     while (!t.empty() && std::isspace((unsigned char)t.back())) t.pop_back();
     return t;
 }
@@ -1642,6 +1645,7 @@ struct KnprojProfileLite {
     std::string entry;
     std::string entry_symbol;
     bool freestanding = false;
+    bool strict_null = false;
     std::vector<std::string> sets;
     std::vector<std::string> package_roots;
     std::vector<std::string> official_package_roots;
@@ -1902,7 +1906,9 @@ bool knproj_parse_build_block(KnprojTokParserLite &p, KnprojProfileLite &profile
         Tok key = p.cur();
         p.next();
         if (!knproj_expect(p, TOK_ASSIGN)) return false;
-        if (knproj_tok_eq_ci(key, "EntrySymbol")) {
+        if (knproj_tok_eq_ci(key, "StrictNull")) {
+            if (!knproj_parse_bool(p, profile.strict_null)) return false;
+        } else if (knproj_tok_eq_ci(key, "EntrySymbol")) {
             if (!knproj_parse_name(p, profile.entry_symbol)) return false;
         } else {
             if (knproj_tok_eq_ci(key, "Environment"))
@@ -2897,8 +2903,9 @@ bool knproj_scope_has_explicit_local_rules(const KnprojScopeLite &scope) {
 
 std::optional<KnprojScopeLite> build_knproj_scope_for_source(const std::string &path,
                                                              const std::string &current_uri,
-                                                             const UnitDocIndex &current_idx) {
-    auto project_path = find_nearest_knproj_for_source(path);
+                                                             const UnitDocIndex &current_idx,
+                                                             std::optional<std::filesystem::path> project_path = std::nullopt) {
+    if (!project_path) project_path = find_nearest_knproj_for_source(path);
     if (!project_path) return std::nullopt;
 
     auto cfg = parse_knproj_file(*project_path);
@@ -3324,15 +3331,36 @@ struct ParsedPropertyDecl {
     bool is_static = false;
 };
 
+// Distinguish a callback type from a function returning a package.
+static bool function_type_at(const std::vector<Tok> &tokens, int i) {
+    if (i + 1 >= (int)tokens.size() || tokens[i].type != TOK_FUNCTION || tokens[i + 1].type != TOK_LT)
+        return false;
+    int depth = 1;
+    for (int j = i + 2; j < (int)tokens.size() && depth > 0; ++j) {
+        TokenType kind = tokens[j].type;
+        if (kind == TOK_LPAREN && depth == 1) return true;
+        if (kind == TOK_SEMI || kind == TOK_LBRACE || kind == TOK_RBRACE) break;
+        if (kind == TOK_LT || kind == TOK_SHL) depth += kind == TOK_LT ? 1 : 2;
+        if (kind == TOK_GT || kind == TOK_SHR) depth -= kind == TOK_GT ? 1 : 2;
+    }
+    return false;
+}
+
 bool parse_function_decl(const std::vector<Tok> &toks, int fn_idx, ParsedFunctionDecl &out) {
     if (fn_idx < 0 || fn_idx >= (int)toks.size()) return false;
-    if (toks[(size_t)fn_idx].type != TOK_FUNCTION) return false;
+    if (toks[(size_t)fn_idx].type != TOK_FUNCTION || function_type_at(toks, fn_idx)) return false;
 
     int name_idx = -1;
     int lpar_idx = -1;
     bool is_static = false;
+    int depth = 0;
     for (int i = fn_idx + 1; i < (int)toks.size(); ++i) {
         TokenType t = toks[(size_t)i].type;
+        if (t == TOK_LT || t == TOK_SHL) depth += t == TOK_LT ? 1 : 2;
+        if (depth > 0 && t != TOK_SEMI && t != TOK_LBRACE && t != TOK_RBRACE) {
+            if (t == TOK_GT || t == TOK_SHR) depth -= t == TOK_GT ? 1 : 2;
+            continue;
+        }
         if (t == TOK_STATIC) is_static = true;
         if (t == TOK_LPAREN) {
             lpar_idx = i;
@@ -3342,6 +3370,13 @@ bool parse_function_decl(const std::vector<Tok> &toks, int fn_idx, ParsedFunctio
         if (t == TOK_SEMI || t == TOK_LBRACE || t == TOK_RBRACE) break;
     }
     if (name_idx < 0 || lpar_idx < 0) return false;
+    // Keep the declaration and navigation range on the name, not the last type parameter.
+    if (lpar_idx > 0 && toks[(size_t)lpar_idx - 1].type == TOK_GT) {
+        int open = lpar_idx - 2;
+        while (open > fn_idx && (toks[(size_t)open].type == TOK_ID || toks[(size_t)open].type == TOK_COMMA)) --open;
+        if (open <= fn_idx || toks[(size_t)open].type != TOK_LT || toks[(size_t)open - 1].type != TOK_ID) return false;
+        name_idx = open - 1;
+    }
 
     int rpar_idx = find_matching(toks, lpar_idx, TOK_LPAREN, TOK_RPAREN);
     if (rpar_idx < 0) return false;
@@ -3484,6 +3519,8 @@ int find_decl_name_in_segment(const std::vector<Tok> &toks, int start, int end_e
         else if (t == TOK_RBRACE) brace_depth = std::max(0, brace_depth - 1);
         else if (t == TOK_LT) angle_depth++;
         else if (t == TOK_GT) angle_depth = std::max(0, angle_depth - 1);
+        else if (t == TOK_SHR) angle_depth = std::max(0, angle_depth - 2);
+        else if (t == TOK_SHL) angle_depth += 2;
     }
 
     for (int i = decl_end - 1; i >= start; --i) {
@@ -3529,6 +3566,8 @@ std::vector<int> collect_param_name_indices(const std::vector<Tok> &toks, int lp
         else if (t == TOK_RBRACE) brace_depth = std::max(0, brace_depth - 1);
         else if (t == TOK_LT) angle_depth++;
         else if (t == TOK_GT) angle_depth = std::max(0, angle_depth - 1);
+        else if (t == TOK_SHR) angle_depth = std::max(0, angle_depth - 2);
+        else if (t == TOK_SHL) angle_depth += 2;
     }
     int name_idx = find_decl_name_in_segment(toks, seg_start, rpar_idx);
     if (name_idx >= 0) out.push_back(name_idx);
@@ -3806,6 +3845,8 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
                     globals_by_name[id.text].push_back(sym_idx);
                 }
                 an.syms[(size_t)sym_idx].is_static = is_static_owner;
+            int close = find_matching(an.toks, i + 2, TOK_LT, TOK_GT);
+            if (close >= 0) an.syms[(size_t)sym_idx].generic_params = join_tok_text(an.toks, i + 2, close);
                 if (sk == SymKind::Enum) {
                     std::string underlying = "int";
                     int j = i + 2;
@@ -3822,7 +3863,7 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
             continue;
         }
 
-        if (t.type == TOK_FUNCTION || t.type == TOK_CONSTRUCTOR) {
+        if ((t.type == TOK_FUNCTION && !function_type_at(an.toks, i)) || t.type == TOK_CONSTRUCTOR) {
             ParsedFunctionDecl fn;
             if (!parse_callable_decl(an.toks, i, fn)) continue;
             const Tok &nm = an.toks[(size_t)fn.name_idx];
@@ -3847,6 +3888,7 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
             an.syms[(size_t)sym_idx].is_static = fn.is_static;
             an.syms[(size_t)sym_idx].name = fn.display_name.empty() ? nm.text : fn.display_name;
             an.syms[(size_t)sym_idx].ret_text = fn.is_constructor ? "void" : join_tok_text(an.toks, i + 1, fn.name_idx - 1);
+            an.syms[(size_t)sym_idx].generic_params = join_tok_text(an.toks, fn.name_idx + 1, fn.lpar_idx - 1);
             an.syms[(size_t)sym_idx].params.clear();
 
             std::vector<int> params;
@@ -3874,6 +3916,8 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
                     else if (kt == TOK_RBRACE) brace_depth = std::max(0, brace_depth - 1);
                     else if (kt == TOK_LT) angle_depth++;
                     else if (kt == TOK_GT) angle_depth = std::max(0, angle_depth - 1);
+                    else if (kt == TOK_SHR) angle_depth = std::max(0, angle_depth - 2);
+                    else if (kt == TOK_SHL) angle_depth += 2;
                 }
                 std::string ptype = decl_type_text_from_segment(an.toks, ts, pidx, te);
 
@@ -3951,7 +3995,7 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
         }
 
         if (prev_allows_decl(an.toks, i)) {
-            bool starts = t.type == TOK_CONST || t.type == TOK_VAR || is_type_kw(t.type) || t.type == TOK_ID || is_decl_modifier(t.type);
+            bool starts = function_type_at(an.toks, i) || t.type == TOK_CONST || t.type == TOK_VAR || is_type_kw(t.type) || t.type == TOK_ID || is_decl_modifier(t.type);
             if (starts) {
                 int j = i;
                 bool seen_var_or_const = false;
@@ -3969,10 +4013,16 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
 
                 int name_idx = -1;
                 int first_non_prefix = j;
+            int type_angles = 0;
                 for (; j < (int)an.toks.size(); ++j) {
                     const Tok &x = an.toks[(size_t)j];
-                    if (x.type == TOK_SEMI || x.type == TOK_LBRACE || x.type == TOK_RBRACE || x.type == TOK_RPAREN) break;
-                    if (x.type == TOK_ID && j + 1 < (int)an.toks.size()) {
+                    if (x.type == TOK_SEMI || x.type == TOK_LBRACE || x.type == TOK_RBRACE || (x.type == TOK_RPAREN && !type_angles)) break;
+                    if (x.type == TOK_LT || x.type == TOK_SHL) type_angles += x.type == TOK_LT ? 1 : 2;
+                if (type_angles > 0) {
+                    if (x.type == TOK_GT || x.type == TOK_SHR) type_angles -= x.type == TOK_GT ? 1 : 2;
+                    continue;
+                }
+                if (x.type == TOK_ID && j + 1 < (int)an.toks.size()) {
                         TokenType nx = an.toks[(size_t)(j + 1)].type;
                         bool legacy_array_name =
                             nx == TOK_LBRACKET &&
@@ -3989,6 +4039,9 @@ Analysis build_symbols(const std::string &path, const std::string &uri, const st
                             break;
                         }
                     }
+                    if (x.type == TOK_FUNCTION && j == first_non_prefix && function_type_at(an.toks, j)) continue;
+                    if (x.type == TOK_QUESTION && j + 1 < (int)an.toks.size() &&
+                        (an.toks[j+1].type == TOK_ID || an.toks[j+1].type == TOK_LBRACKET)) continue;
                     if (!typeish(x.type)) break;
                 }
 
@@ -4422,6 +4475,11 @@ void build_semantic_and_completion(Analysis &an, const std::string &text) {
             type = afi->second.first;
             mods |= afi->second.second;
         }
+        if (t.type == TOK_ID && t.text == "Expand" && (prev == TOK_LPAREN || prev == TOK_COMMA) &&
+            kn_starts_expansion_operand(next)) {
+            type = 12;
+            mods = 0;
+        }
         if (type < 0) continue;
         if (in_unnecessary(t)) mods |= 1 << 4; // deprecated
         int line0 = std::max(0, t.line - 1);
@@ -4459,7 +4517,7 @@ void build_semantic_and_completion(Analysis &an, const std::string &text) {
         "Function", "Constructor", "Property", "Class", "Struct", "Enum", "Interface",
         "If", "Else", "While", "For", "Switch", "Case", "Return", "Break", "Continue",
         "Throw", "Try", "Catch", "Set", "Block", "Record", "Jump", "Is",
-        "Safe", "Trusted", "Unsafe", "Static", "Async", "Await", "Extern", "Virtual", "Override", "Abstract", "Sealed",
+        "Safe", "Trusted", "Unsafe", "Static", "Async", "Await", "Expand", "Extern", "Virtual", "Override", "Abstract", "Sealed",
         "This", "Base", "Var", "Const", "default", "null", "true", "false",
         "Meta", "On", "Keep", "Repeatable",
         "@function", "@extern_function", "@delegate_function",
@@ -4562,19 +4620,21 @@ void diag_sink(const KnDiagEvent *ev, void *ud) {
 }
 
 std::string diag_msg(const CapDiag &d) {
+    const bool zh = g_cfg.diag_lang == "zh";
     std::string m;
     if (!d.title.empty() && !d.detail.empty()) {
         if (d.detail.rfind(d.title, 0) == 0) m = d.detail;
-        else m = d.title + ": " + d.detail;
+        else m = d.title + (zh ? "：" : ": ") + d.detail;
     } else if (!d.detail.empty()) {
         m = d.detail;
     } else if (!d.title.empty()) {
         m = d.title;
     } else {
-        m = "Diagnostic";
+        m = zh ? "诊断" : "Diagnostic";
     }
     if (!d.got.empty()) {
-        if (d.got == "<end-of-file>") m += " (found end of file)";
+        if (d.got == "<end-of-file>") m += zh ? "（已到达文件末尾）" : " (found end of file)";
+        else if (zh) m += "（遇到 '" + d.got + "'）";
         else m += " (found token '" + d.got + "')";
     }
     return m;
@@ -4795,6 +4855,7 @@ DeclDocIndex build_decl_doc_index(const std::string &uri, const Analysis &an) {
             }
         }
         d.ret_text = s.ret_text;
+    d.generic_params = s.generic_params;
         d.params = s.params;
         d.kind = s.kind;
         d.decl = s.decl;
@@ -4971,7 +5032,7 @@ std::string decl_completion_detail(const DeclInfo &d) {
     switch (d.kind) {
     case SymKind::Function:
     case SymKind::Method:
-        oss << (d.ret_text.empty() ? "unknown" : d.ret_text) << " " << d.name << "(";
+        oss << (d.ret_text.empty() ? "unknown" : d.ret_text) << " " << d.name << d.generic_params << "(";
         for (size_t i = 0; i < d.params.size(); ++i) {
             if (i) oss << ", ";
             oss << d.params[i].first << " " << d.params[i].second;
@@ -5263,9 +5324,15 @@ void apply_server_config(const Json *settings) {
     }
 }
 
-Analysis analyze_doc(const std::string &uri, const std::string &path, const std::string &text) {
-    Analysis an = build_symbols(path, uri, text);
-    an.comment_ranges = scan_comment_ranges(text);
+Analysis analyze_doc(const std::string &uri, const std::string &path, const std::string &text,
+                     std::vector<Doc> *project_diagnostics = nullptr,
+                     std::optional<std::filesystem::path> manifest = std::nullopt) {
+    Analysis an;
+    if (project_diagnostics) an.toks = lex_all(text);
+    else {
+        an = build_symbols(path, uri, text);
+        an.comment_ranges = scan_comment_ranges(text);
+    }
 
     // Virtual stdlib/klib documents are read-only library source.
     // Only provide semantic tokens and completions; skip full sema to avoid noisy diagnostics.
@@ -5286,11 +5353,17 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
     EnumList enums{};
     StmtList globals{};
     auto current_index = index_units_from_tokens(an.toks);
-    auto scope = build_knproj_scope_for_source(path, canonical_file_uri(uri), current_index);
+    auto scope = build_knproj_scope_for_source(path, canonical_file_uri(uri), current_index, manifest);
     std::vector<ProjectSource> sources = collect_project_sources(uri, path, text, current_index, scope ? &*scope : nullptr);
+    std::vector<const char *> library_units;
     for (const ProjectSource &source : sources) {
+        bool local = source.current || (scope && scope->source_order.count(source.uri));
+        if (!local && scope && !knproj_scope_has_explicit_local_rules(*scope))
+            local = path_is_within(scope->config.project_dir, source.path);
         for (const UnitIndexItem &item : source.idx.items) {
-            if (item.decl) an.resolved_units[item.unit].push_back(source.uri);
+            if (!item.decl) continue;
+            an.resolved_units[item.unit].push_back(source.uri);
+            if (!local) library_units.push_back(item.unit.c_str());
         }
     }
     std::vector<KnSource> parsed_sources;
@@ -5310,7 +5383,9 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
 
     configure_diag_capture(&cap);
 
+    KnTemplateBatch *pending_templates = nullptr;
     int current_parse_errors = 0;
+    bool parse_failed = false;
     for (const ProjectSource &ps : sources) {
         KnSource src{};
         kn_source_init(&src, ps.path.c_str(), ps.text.c_str(), ps.text.size());
@@ -5328,9 +5403,10 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
 
         size_t cap_before = cap.size();
         int errs_before = kn_diag_error_count();
-        parse_program(src_ptr, &file_metas, &file_funcs, &file_imports, &file_classes, &file_interfaces, &file_structs, &file_enums, &file_globals);
+        kn_parse_unit(&pending_templates, src_ptr, &file_metas, &file_funcs, &file_imports, &file_classes, &file_interfaces, &file_structs, &file_enums, &file_globals);
         int file_parse_errors = kn_diag_error_count() - errs_before;
 
+        parse_failed |= file_parse_errors > 0;
         if (ps.current) {
             current_parse_errors = file_parse_errors;
             merge_program_lists(file_metas, file_funcs, file_imports, file_classes, file_interfaces, file_structs, file_enums, file_globals,
@@ -5339,23 +5415,32 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
         }
 
         if (file_parse_errors > 0) {
-            cap.resize(cap_before);
+            if (!project_diagnostics) cap.resize(cap_before);
             continue;
         }
 
         merge_program_lists(file_metas, file_funcs, file_imports, file_classes, file_interfaces, file_structs, file_enums, file_globals,
                             &metas, &funcs, &imports, &classes, &interfaces, &structs, &enums, &globals);
     }
+    const int before_templates = kn_diag_error_count();
+    kn_parse_instances(pending_templates, &metas, &funcs, &classes, &interfaces, &structs, &enums, &globals);
+    if (kn_diag_error_count() > before_templates) {
+        parse_failed = true;
+        current_parse_errors += kn_diag_error_count() - before_templates;
+    }
     kn_diag_set_sink(nullptr, nullptr);
 
     int sema_crashed = 0;
-    if (current_parse_errors == 0) {
+    if (current_parse_errors == 0 && !(project_diagnostics && parse_failed)) {
         // Mirror the CLI driver: parser errors mean the AST is incomplete, so
         // sema on top of it is both noisy and crash-prone for in-progress edits.
         configure_diag_capture(&cap);
         kn_inject_builtins(&classes);
 
         KnSemaOptions sema_opts{};
+        sema_opts.known_standard_modules = library_units.data();
+        sema_opts.known_standard_module_count = (int)library_units.size();
+        sema_opts.strict_null = scope && scope->current_in_scope && scope->profile.strict_null;
         bool freestanding = scope && scope->current_in_scope && scope->profile.freestanding;
         sema_opts.env_kind = freestanding ? KN_ENV_FREESTANDING : KN_ENV_HOSTED;
         sema_opts.entry_name = scope && scope->current_in_scope && !scope->profile.entry_symbol.empty()
@@ -5410,8 +5495,9 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
     }
 
     const std::string current_norm_path = normalize_fs_path(path);
+    std::unordered_map<std::string, std::vector<Diag>> by_path;
     for (const CapDiag &d : cap) {
-        if (!d.path.empty() && d.path != current_norm_path) continue;
+        if (!project_diagnostics && !d.path.empty() && d.path != current_norm_path) continue;
         Diag di;
         di.code = d.code;
         di.message = diag_msg(d);
@@ -5421,6 +5507,10 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
         std::string lt = d.title;
         std::transform(lt.begin(), lt.end(), lt.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         di.unnecessary = (di.severity == 2) && (lt.find("unused") != std::string::npos || lt.find("unreachable") != std::string::npos);
+        if (project_diagnostics) {
+            by_path[d.path.empty() ? current_norm_path : d.path].push_back(std::move(di));
+            continue;
+        }
         if (di.unnecessary) {
             bool is_unreachable = (d.code == "W-LNT-00002") || (lt.find("unreachable") != std::string::npos);
             Range nr = is_unreachable ? expand_unreachable_range(an.toks, di.range) : di.range;
@@ -5429,8 +5519,24 @@ Analysis analyze_doc(const std::string &uri, const std::string &path, const std:
         an.diags.push_back(std::move(di));
     }
 
-    g_decl_doc_cache[canonical_file_uri(uri)] = build_decl_doc_index(uri, an);
-    build_semantic_and_completion(an, text);
+    if (project_diagnostics) {
+        for (const auto &source : sources) {
+            auto found = by_path.find(normalize_fs_path(source.path));
+            bool local = source.current || (scope && scope->source_order.count(source.uri));
+            if (!local && scope && !knproj_scope_has_explicit_local_rules(*scope))
+                local = path_is_within(scope->config.project_dir, source.path);
+            if (!local) continue;
+            Doc &doc = project_diagnostics->emplace_back();
+            doc.uri = source.uri;
+            if (found != by_path.end()) {
+                doc.text = source.text;
+                doc.an.diags = std::move(found->second);
+            }
+        }
+    } else {
+        g_decl_doc_cache[canonical_file_uri(uri)] = build_decl_doc_index(uri, an);
+        build_semantic_and_completion(an, text);
+    }
     for (KnSource &src : parsed_sources) kn_source_free(&src);
     kn_compile_session_leave(compile_session);
     kn_compile_session_destroy(compile_session);
@@ -5486,6 +5592,43 @@ std::string diag_params_json(const Doc &d) {
     }
     oss << "]}";
     return oss.str();
+}
+
+// Inspect the LSP profile's source graph in one pass without opening editor documents.
+std::string project_diagnostics_json(const std::string &manifest_uri) {
+    const auto manifest = std::filesystem::path(uri_to_path(manifest_uri));
+    auto cfg = parse_knproj_file(manifest);
+    auto profile = cfg ? select_knproj_profile(*cfg) : std::nullopt;
+    std::filesystem::path entry;
+    if (profile) {
+        if (!profile->entry.empty()) entry = resolve_knproj_path(*cfg, profile->entry);
+        else {
+            auto files = knproj_collect_local_files(*cfg, *profile, true);
+            if (!files.empty()) entry = files.front();
+        }
+    }
+    const std::string uri = path_to_uri(entry.string());
+    auto source = entry.empty() ? std::nullopt : load_doc_text_for_uri(uri);
+    std::vector<Doc> reports;
+    if (source) {
+        analyze_doc(uri, entry.string(), *source, &reports, manifest);
+    } else {
+        Doc &doc = reports.emplace_back();
+        doc.uri = manifest_uri;
+        Diag d{};
+        d.code = "E-LSP-PROJECT";
+        d.source = "Kinal";
+        d.severity = 1;
+        d.range = mk_range(1, 1, 1);
+        d.message = g_cfg.diag_lang == "zh" ? "无法读取语言服务配置的项目入口。" : "Cannot read the project entry for the language server profile.";
+        doc.an.diags.push_back(std::move(d));
+    }
+    std::string result = "[";
+    for (const auto &doc : reports) {
+        if (result.size() > 1) result += ',';
+        result += diag_params_json(doc);
+    }
+    return result + ']';
 }
 
 void publish_diags(const Doc &d) { notify("textDocument/publishDiagnostics", diag_params_json(d)); }
@@ -6250,16 +6393,25 @@ std::string tok_prefix_at(const Tok &t, int line0, int ch0) {
 
 static bool receiver_segment(TokenType type);
 
+static int previous_receiver(const std::vector<Tok> &tokens, int dot) {
+    return dot - (dot > 1 && tokens[dot - 1].type == TOK_QUESTION ? 2 : 1);
+}
+
+static int next_member(const std::vector<Tok> &tokens, int i) {
+    return i + (i + 1 < (int)tokens.size() && tokens[i + 1].type == TOK_QUESTION ? 3 : 2);
+}
+
 std::string qualifier_before_dot(const std::vector<Tok> &toks, int dot_i) {
     if (dot_i <= 0 || dot_i >= (int)toks.size()) return {};
     std::vector<std::string> segs;
-    int i = dot_i - 1;
+    int i = previous_receiver(toks, dot_i);
     if (!receiver_segment(toks[(size_t)i].type)) return {};
     segs.push_back(toks[(size_t)i].text);
     i--;
-    while (i >= 1 && toks[(size_t)i].type == TOK_DOT && receiver_segment(toks[(size_t)(i - 1)].type)) {
-        segs.push_back(toks[(size_t)(i - 1)].text);
-        i -= 2;
+    while (i >= 1 && toks[(size_t)i].type == TOK_DOT) {
+        i = previous_receiver(toks, i);
+        if (!receiver_segment(toks[i].type)) break;
+        segs.push_back(toks[i--].text);
     }
     std::reverse(segs.begin(), segs.end());
     std::string out;
@@ -6373,30 +6525,32 @@ static std::optional<DeclInfo> enclosing_type(const Doc &doc, int pos) {
     return owner ? project_visible_top_level_decl(doc, owner->name) : std::nullopt;
 }
 
-// Name expressions bind in order: lexical value, visible unit variable, instance
-// member. An unqualified method call also considers inherited methods before
-// the unit's free functions. The per-document occurrence table cannot see all
-// class bases and also contains best-effort matches from unrelated classes.
-static std::optional<DeclInfo> implicit_member(const Doc &doc, const Symbol *symbol, int pos) {
+// Locals win. A field and a visible Unit variable require qualification.
+static bool static_context(const Analysis &an, int pos) {
+    for (const auto &s : an.syms)
+        if (s.kind == SymKind::Method && s.is_static && s.decl_tok_idx < pos && pos < s.scope_end) return true;
+    return false;
+}
+
+static std::optional<DeclInfo> implicit_member(const Doc &doc, const Symbol *symbol, int pos,
+                                                bool *ambiguous = nullptr) {
     const auto &tokens = doc.an.toks;
     if (lexical_value(symbol) || (symbol && symbol->decl_tok_idx == pos)) return std::nullopt;
     auto owner = enclosing_type(doc, pos);
     if (!owner) return std::nullopt;
     const auto &name = tokens[pos].text;
     bool call = pos + 1 < (int)tokens.size() && tokens[pos+1].type == TOK_LPAREN;
-    if (!call) {
-        if (auto visible = project_visible_top_level_decl(doc, name); visible && visible->kind == SymKind::Variable)
-            return visible;
-        if (symbol && kind_is_type(symbol->kind)) return std::nullopt;
-    }
     auto member = project_member_decl(owner->qname, name, &doc.an);
-    if (member && call && member->kind != SymKind::Method) return std::nullopt;
-    if (member && !member->is_static) {
-        for (const auto &s : doc.an.syms) {
-            if (s.kind == SymKind::Method && s.is_static && s.decl_tok_idx < pos && pos < s.scope_end)
-                return std::nullopt;
+    if (member && !member->is_static && static_context(doc.an, pos)) member.reset();
+    if (call) return member && member->kind == SymKind::Method ? member : std::nullopt;
+    if (auto visible = project_visible_top_level_decl(doc, name); visible && visible->kind == SymKind::Variable) {
+        if (member && (member->kind == SymKind::Field || member->kind == SymKind::Property)) {
+            if (ambiguous) *ambiguous = true;
+            return std::nullopt;
         }
+        return visible;
     }
+    if (symbol && kind_is_type(symbol->kind)) return std::nullopt;
     return member;
 }
 
@@ -6432,8 +6586,23 @@ static bool receiver_segment(TokenType type) {
 }
 
 static int receiver_start(const std::vector<Tok> &tokens, int last) {
-    while (last >= 2 && tokens[last-1].type == TOK_DOT && receiver_segment(tokens[last-2].type)) last -= 2;
+    while (last >= 2 && tokens[last-1].type == TOK_DOT) {
+        int prev = previous_receiver(tokens, last - 1);
+        if (!receiver_segment(tokens[prev].type)) break;
+        last = prev;
+    }
     return last;
+}
+
+static bool ambiguous_at(const Doc &doc, int line, int ch) {
+    const auto &tokens = doc.an.toks;
+    int end = tok_at_pos(tokens, line, ch);
+    if (end < 0 || tokens[end].type != TOK_ID) return false;
+    int start = receiver_start(tokens, end);
+    if (tokens[start].type != TOK_ID) return false;
+    bool ambiguous = false;
+    implicit_member(doc, sym_for_token(doc.an, tokens[start].idx), start, &ambiguous);
+    return ambiguous;
 }
 
 static std::optional<DeclInfo> project_receiver_member_at(const Doc &doc, int line, int ch) {
@@ -6443,13 +6612,124 @@ static std::optional<DeclInfo> project_receiver_member_at(const Doc &doc, int li
     int start = receiver_start(tokens, end);
     const auto *symbol = sym_for_token(doc.an, tokens[start].idx);
     if (end == start) return implicit_member(doc, symbol, start);
+    std::string unit = first_declared_unit_name(index_units_from_tokens(tokens));
+    if (!unit.empty() && tokens[start].type == TOK_ID) {
+        std::string prefix = tokens[start].text;
+        for (int i = start + 2; i <= end; i += 2) {
+            if (prefix == unit) {
+                auto member = project_top_level_decl(unit, tokens[i].text, &doc.an);
+                if (member && member->kind == SymKind::Variable) {
+                    for (int j = i + 2; member && j <= end; j += 2) {
+                        auto type = indexed_type_owner(*member, member->receiver_type, &doc.an);
+                        member = project_member_decl(type, tokens[j].text, &doc.an);
+                    }
+                    return member;
+                }
+            }
+            prefix += "." + tokens[i].text;
+        }
+    }
     auto owner = receiver_owner(doc, symbol, tokens[start].text, start);
-    for (int i = start + 2; !owner.empty() && i <= end; i += 2) {
+    for (int i = next_member(tokens, start); !owner.empty() && i <= end; i = next_member(tokens, i)) {
         auto member = project_member_decl(owner, tokens[i].text, &doc.an);
         if (!member || i == end) return member;
         owner = indexed_type_owner(*member, member->receiver_type, &doc.an);
     }
     return std::nullopt;
+}
+
+// Reference and rename operations compare declaration locations. Text-only
+// matching would rewrite unrelated namesakes in the same Unit or base class.
+static bool same_location(const Loc &a, const Loc &b) {
+    return a.range.sl == b.range.sl && a.range.sc == b.range.sc &&
+           canonical_file_uri(a.uri) == canonical_file_uri(b.uri);
+}
+
+static std::optional<Loc> value_location(const Doc &d, int pos) {
+    const auto &tokens = d.an.toks;
+    if (pos < 0 || pos >= (int)tokens.size() || tokens[pos].type != TOK_ID) return std::nullopt;
+    auto r = tok_range(tokens[pos]);
+    if (ambiguous_at(d, r.sl, r.sc)) return std::nullopt;
+    auto value = [](SymKind k) {
+        return k == SymKind::Variable || k == SymKind::Parameter || k == SymKind::Field || k == SymKind::Property;
+    };
+    const auto *sym = sym_for_token(d.an, tokens[pos].idx);
+    if (sym && value(sym->kind) && sym->decl_tok_idx == pos) return Loc{d.uri, sym->decl};
+    if (auto member = project_receiver_member_at(d, r.sl, r.sc)) {
+        if (value(member->kind)) return Loc{member->uri, member->decl};
+        return std::nullopt;
+    }
+    if (pos && tokens[pos - 1].type == TOK_DOT) return std::nullopt;
+    if (lexical_value(sym) && value(sym->kind)) return Loc{d.uri, sym->decl};
+    if (auto top = project_visible_top_level_decl(d, tokens[pos].text); top && top->kind == SymKind::Variable)
+        return Loc{top->uri, top->decl};
+    return std::nullopt;
+}
+
+static std::vector<Loc> value_references(const Doc &d, int pos, const Loc &target, bool include_decl) {
+    std::vector<Loc> result;
+    const auto &name = d.an.toks[pos].text;
+    auto scan = [&](const Doc &source) {
+        for (const auto &token : source.an.toks) {
+            if (token.type != TOK_ID || token.text != name) continue;
+            Loc here{source.uri, tok_range(token)};
+            if (same_location(target, here)) {
+                if (include_decl) result.push_back(here);
+            } else if (auto loc = value_location(source, token.idx); loc && same_location(target, *loc)) {
+                result.push_back(here);
+            }
+        }
+    };
+    scan(d);
+    const Symbol *symbol = sym_for_token(d.an, d.an.toks[pos].idx);
+    if (lexical_value(symbol) && same_location(target, Loc{d.uri, symbol->decl})) return result;
+    auto unit = index_units_from_tokens(d.an.toks);
+    auto scope = build_knproj_scope_for_source(d.path, canonical_file_uri(d.uri), unit, std::nullopt);
+    for (const auto &source : collect_project_sources(d.uri, d.path, d.text, unit, scope ? &*scope : nullptr)) {
+        if (source.current || source.text.find(name) == std::string::npos ||
+            !file_uri_to_klib_virtual_uri(source.uri).empty()) continue;
+        Doc other;
+        other.uri = source.uri;
+        other.path = source.path;
+        other.text = source.text;
+        other.an = build_symbols(source.path, source.uri, source.text);
+        scan(other);
+    }
+    return result;
+}
+
+static std::string rename_value(const Doc &d, int line, int ch, const std::string &replacement) {
+    auto check = lex_all_raw(replacement);
+    if (check.size() != 1 || check[0].type != TOK_ID || check[0].text != replacement) return "null";
+    int pos = tok_at_pos(d.an.toks, line, ch);
+    auto target = value_location(d, pos);
+    if (!target || target->uri.rfind("file:", 0) != 0 || !file_uri_to_klib_virtual_uri(target->uri).empty()) return "null";
+    auto refs = value_references(d, pos, *target, true);
+    bool has_decl = false;
+    std::unordered_map<std::string, std::vector<Range>> grouped;
+    for (const auto &loc : refs) {
+        if (same_location(loc, *target)) has_decl = true;
+        grouped[loc.uri].push_back(loc.range);
+    }
+    if (!has_decl) return "null";
+    std::ostringstream out;
+    out << "{\"changes\":{";
+    bool first = true;
+    for (const auto &entry : grouped) {
+        auto text = load_doc_text_for_uri(entry.first);
+        if (!text) return "null";
+        if (!first) out << ",";
+        first = false;
+        out << "\"" << esc(entry.first) << "\":[";
+        for (size_t i = 0; i < entry.second.size(); ++i) {
+            if (i) out << ",";
+            out << "{\"range\":" << lsp_range_json_for_text(*text, entry.second[i])
+                << ",\"newText\":\"" << esc(replacement) << "\"}";
+        }
+        out << "]";
+    }
+    out << "}}";
+    return out.str();
 }
 
 std::string typekind_text(TypeKind k) {
@@ -6814,7 +7094,10 @@ static void emit_format_string_interpolation_tokens(const Analysis &an,
             int mods = 0;
 
             if (tok.type == TOK_ID) {
-                if (prev != TOK_DOT &&
+                if (tok.text == "Expand" && (prev == TOK_LPAREN || prev == TOK_COMMA) &&
+                    kn_starts_expansion_operand(next)) {
+                    sem_type = 12;
+                } else if (prev != TOK_DOT &&
                     (tok.text == "Meta" || tok.text == "On" || tok.text == "Keep" || tok.text == "Repeatable" ||
                      is_builtin_meta_attr(tok.text) || is_builtin_compiler_attr(tok.text) || is_string_prefix_name(tok.text))) {
                     sem_type = 12;
@@ -6963,10 +7246,12 @@ static void add_global_completion_items(const Analysis &an,
                                         std::set<std::pair<std::string, int>> &seen,
                                         std::string_view label_prefix, int pos) {
     const Symbol *owner = enclosing_class(an, pos);
+    std::set<std::string> shadowed;
     // Rank in-scope locals and parameters ahead of unit names and snippets.
     for (auto it = an.syms.rbegin(); it != an.syms.rend(); ++it) {
         if (it->key.rfind("l|", 0) != 0 || it->decl_tok_idx > pos || pos >= it->scope_end) continue;
         if (!starts_with(it->name, label_prefix) || is_hidden_internal_name(it->name)) continue;
+        if (!shadowed.insert(it->name).second) continue;
         Completion c; c.label = it->name; c.detail = it->type_text; c.kind = completion_kind_for(it->kind);
         add_unique(out, seen, std::move(c));
     }
@@ -6974,7 +7259,20 @@ static void add_global_completion_items(const Analysis &an,
     if (owner) {
         for (const auto &member : project_member_decls_for_owner(cur_unit + "." + owner->name, &an)) {
             if (is_hidden_internal_name(member.name) || !starts_with(member.name, label_prefix)) continue;
+            if (shadowed.count(member.name) || (!member.is_static && static_context(an, pos))) continue;
             Completion c; c.label = member.name; c.kind = completion_kind_for(member.kind); c.detail = decl_completion_detail(member);
+            if (member.kind == SymKind::Field || member.kind == SymKind::Property) {
+                auto global = project_visible_top_level_decl_in_analysis(an, cur_unit, member.name);
+                if (global && global->kind == SymKind::Variable) {
+                    shadowed.insert(member.name);
+                    c.label = (member.is_static ? owner->name + "." : "This.") + member.name;
+                    Completion unit;
+                    unit.label = global->qname;
+                    unit.kind = completion_kind_for(global->kind);
+                    unit.detail = decl_completion_detail(*global);
+                    add_unique(out, seen, std::move(unit));
+                }
+            }
             add_unique(out, seen, std::move(c));
         }
     }
@@ -6983,7 +7281,7 @@ static void add_global_completion_items(const Analysis &an,
             const auto &s = an.syms[c0.symbol_index];
             if (s.key.rfind("l|", 0) == 0 || !s.container.empty()) continue;
         }
-        if (!starts_with(c0.label, label_prefix)) continue;
+        if (shadowed.count(c0.label) || !starts_with(c0.label, label_prefix)) continue;
         add_unique(out, seen, c0);
     }
 
@@ -7011,7 +7309,7 @@ static void add_global_completion_items(const Analysis &an,
     }
 
     for (const DeclInfo &dcl : project_top_level_decls_for_module(cur_unit, &an)) {
-        if (is_hidden_internal_name(dcl.name)) continue;
+        if (shadowed.count(dcl.name) || is_hidden_internal_name(dcl.name)) continue;
         if (!starts_with(dcl.name, label_prefix)) continue;
         Completion c;
         c.label = dcl.name;
@@ -7171,7 +7469,7 @@ static void add_attribute_completion_items(std::vector<Completion> &out,
         "Docs", "Deprecated", "Since", "Example", "Experimental"
     };
     static const char *compiler_attrs[] = {
-        "LinkName", "LinkLib", "LinkFile", "LinkLibTarget", "LinkFileTarget", "SymbolName", "Cast", "Overload"
+        "LinkName", "LinkLib", "LinkFile", "LinkLibTarget", "LinkFileTarget", "SymbolName", "Cast", "Overload", "Variadic"
     };
 
     for (const char *kw : meta_attrs) {
@@ -7339,6 +7637,42 @@ static bool is_cast_type_context(const Analysis &an, int line, int ch, std::stri
     }
     if (rb < 0 || rb + 1 >= (int)an.toks.size() || an.toks[(size_t)(rb + 1)].type != TOK_LPAREN) return false;
     return idx >= lb && idx <= rb;
+}
+
+// Type text is joined from tokens without whitespace. Preserve inner applications and packages.
+std::vector<std::string> applied_types(std::string_view text) {
+    std::vector<std::string> result;
+    auto start = text.find('<');
+    if (start == std::string_view::npos) return result;
+    int depth = 1;
+    for (size_t i = ++start; i < text.size(); ++i) {
+        if (text[i] == '<') ++depth;
+        if (text[i] == '>') --depth;
+        if ((text[i] == ',' && depth == 1) || !depth) {
+            result.emplace_back(text.substr(start, i - start));
+            if (!depth) return result;
+            start = i + 1;
+        }
+    }
+    return {};
+}
+
+std::string bind_member_types(std::string detail, const std::vector<std::string> &params,
+                              const std::vector<std::string> &args) {
+    if (params.empty() || params.size() != args.size()) return detail;
+    auto word = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
+    for (size_t i = 0; i < detail.size();) {
+        if (!word(detail[i])) { ++i; continue; }
+        size_t start = i++;
+        while (i < detail.size() && word(detail[i])) ++i;
+        for (size_t j = 0; j < params.size(); ++j) {
+            if (detail.compare(start, i - start, params[j]) != 0) continue;
+            detail.replace(start, i - start, args[j]);
+            i = start + args[j].size();
+            break;
+        }
+    }
+    return detail;
 }
 
 std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
@@ -7510,14 +7844,15 @@ std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
         }
         if (!out.empty()) return out;
 
-        const Tok &recv_tok = an.toks[(size_t)std::max(0, dot_i - 1)];
+        int receiver = previous_receiver(an.toks, dot_i);
+        const Tok &recv_tok = an.toks[receiver];
         const Symbol *recv_sym = sym_for_token(an, recv_tok.idx);
-        std::string base = receiver_owner(d, recv_sym, qual, dot_i - 1);
+        std::string base = receiver_owner(d, recv_sym, qual, receiver);
         // Follow instance properties across aliased/sibling files, e.g. Input1.Owner.Palette.
         if (qual.find('.') != std::string::npos) {
-            int start = receiver_start(an.toks, dot_i - 1);
+            int start = receiver_start(an.toks, receiver);
             auto chain = receiver_owner(d, sym_for_token(an, an.toks[start].idx), an.toks[start].text, start);
-            for (int i = start + 2; !chain.empty() && i < dot_i; i += 2) {
+            for (int i = next_member(an.toks, start); !chain.empty() && i < dot_i; i = next_member(an.toks, i)) {
                 auto member = project_member_decl(chain, an.toks[i].text, &an);
                 chain = member ? indexed_type_owner(*member, member->receiver_type, &an) : std::string{};
             }
@@ -7534,6 +7869,20 @@ std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
             return out;
         }
 
+        std::vector<std::string> params, args;
+        if (recv_sym && recv_sym->type_text.find('<') != std::string::npos) {
+            args = applied_types(recv_sym->type_text);
+            if (auto decl = project_visible_top_level_decl(d, last_segment(base)))
+                params = applied_types(decl->generic_params);
+            if (params.empty()) {
+                for (const auto &symbol : an.syms) {
+                    if (kind_is_type(symbol.kind) && symbol.name == last_segment(base)) {
+                        params = applied_types(symbol.generic_params);
+                        break;
+                    }
+                }
+            }
+        }
         for (const DeclInfo &member : project_member_decls_for_owner(base, &an)) {
             if (is_hidden_internal_name(member.name)) continue;
             if (member.is_private && canonical_file_uri(member.uri) != canonical_file_uri(d.uri)) continue;
@@ -7542,6 +7891,7 @@ std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
             c.label = member.name;
             c.kind = completion_kind_for(member.kind);
             c.detail = decl_completion_detail(member);
+            c.detail = bind_member_types(c.detail, params, args);
             add_unique(out, seen, std::move(c));
         }
         if (!out.empty()) return out;
@@ -7557,7 +7907,7 @@ std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
             c.kind = completion_kind_for(s.kind);
             if (s.kind == SymKind::Method) {
                 std::ostringstream det;
-                det << (s.ret_text.empty() ? "unknown" : s.ret_text) << " " << s.name << "(";
+                det << (s.ret_text.empty() ? "unknown" : s.ret_text) << " " << s.name << s.generic_params << "(";
                 for (size_t i = 0; i < s.params.size(); ++i) {
                     if (i) det << ", ";
                     det << s.params[i].first;
@@ -7567,6 +7917,7 @@ std::vector<Completion> completion_items_at(const Doc &d, int line, int ch) {
             } else if (!s.type_text.empty()) {
                 c.detail = s.type_text;
             }
+            c.detail = bind_member_types(c.detail, params, args);
             add_unique(out, seen, std::move(c));
         }
         return out;
@@ -7596,7 +7947,7 @@ std::string sym_sig(const Symbol &s) {
     auto ty = [&](std::string_view t) { return t.empty() ? std::string("unknown") : std::string(t); };
     switch (s.kind) {
     case SymKind::Function:
-        oss << ty(s.ret_text) << " " << s.name << "(";
+        oss << ty(s.ret_text) << " " << s.name << s.generic_params << "(";
         for (size_t i = 0; i < s.params.size(); ++i) {
             if (i) oss << ", ";
             oss << s.params[i].first << " " << s.params[i].second;
@@ -7604,7 +7955,7 @@ std::string sym_sig(const Symbol &s) {
         oss << ")";
         return oss.str();
     case SymKind::Method:
-        oss << ty(s.ret_text) << " " << (s.container.empty() ? "" : (s.container + ".")) << s.name << "(";
+        oss << ty(s.ret_text) << " " << (s.container.empty() ? "" : (s.container + ".")) << s.name << s.generic_params << "(";
         for (size_t i = 0; i < s.params.size(); ++i) {
             if (i) oss << ", ";
             oss << s.params[i].first << " " << s.params[i].second;
@@ -7619,9 +7970,9 @@ std::string sym_sig(const Symbol &s) {
     case SymKind::Parameter:
         oss << ty(s.type_text) << " " << (s.container.empty() ? "" : (s.container + ".")) << s.name;
         return oss.str();
-    case SymKind::Class: return "Class " + s.name;
-    case SymKind::Struct: return "Struct " + s.name;
-    case SymKind::Interface: return "Interface " + s.name;
+    case SymKind::Class: return "Class " + s.name + s.generic_params;
+    case SymKind::Struct: return "Struct " + s.name + s.generic_params;
+    case SymKind::Interface: return "Interface " + s.name + s.generic_params;
     case SymKind::Enum:
         return s.type_text.empty() ? ("Enum " + s.name) : ("Enum " + s.name + " By " + s.type_text);
     case SymKind::EnumMember:
@@ -7645,7 +7996,7 @@ std::string decl_sig(const DeclInfo &d) {
     switch (d.kind) {
     case SymKind::Function:
     case SymKind::Method:
-        oss << ty(d.ret_text) << " " << d.name << "(";
+        oss << ty(d.ret_text) << " " << d.name << d.generic_params << "(";
         for (size_t i = 0; i < d.params.size(); ++i) {
             if (i) oss << ", ";
             oss << d.params[i].first << " " << d.params[i].second;
@@ -7660,9 +8011,9 @@ std::string decl_sig(const DeclInfo &d) {
     case SymKind::Parameter:
         oss << ty(d.type_text) << " " << d.name;
         return oss.str();
-    case SymKind::Class: return "Class " + d.name;
-    case SymKind::Struct: return "Struct " + d.name;
-    case SymKind::Interface: return "Interface " + d.name;
+    case SymKind::Class: return "Class " + d.name + d.generic_params;
+    case SymKind::Struct: return "Struct " + d.name + d.generic_params;
+    case SymKind::Interface: return "Interface " + d.name + d.generic_params;
     case SymKind::Enum:
         return d.type_text.empty() ? ("Enum " + d.name) : ("Enum " + d.name + " By " + d.type_text);
     case SymKind::EnumMember:
@@ -7687,6 +8038,7 @@ static std::string hover_markdown_codeblock(std::string_view code) {
 }
 
 std::string hover_json_at(const Doc &d, int line, int ch) {
+    if (ambiguous_at(d, line, ch)) return "null";
     if (auto member = project_receiver_member_at(d, line, ch))
         return hover_markdown_codeblock(decl_sig(*member));
     if (auto h = hit_at(d, line, ch)) {
@@ -7801,8 +8153,9 @@ std::string init_json() {
     oss << "\"hoverProvider\":true,";
     oss << "\"definitionProvider\":true,";
     oss << "\"referencesProvider\":true,";
+    oss << "\"renameProvider\":true,";
     oss << "\"documentSymbolProvider\":true,";
-    oss << "\"experimental\":{\"kinalDeferredDiagnostics\":true},";
+    oss << "\"experimental\":{\"kinalDeferredDiagnostics\":true,\"kinalProjectDiagnostics\":true},";
     oss << "\"semanticTokensProvider\":{";
     oss << "\"legend\":{";
     oss << "\"tokenTypes\":[";
@@ -8068,6 +8421,11 @@ int main() {
             continue;
         }
 
+        if (method == "kinal/projectDiagnostics") {
+            const Json *uri = params ? params->find("uri") : nullptr;
+            write_message(response(id, uri && uri->str().rfind("file://", 0) == 0 ? project_diagnostics_json(uri->str()) : "[]"));
+            continue;
+        }
         if (method == "kinal/stdlibText") {
             std::string rs = "\"\"";
             if (params && params->kind == Json::Kind::Object) {
@@ -8342,7 +8700,9 @@ int main() {
                         int ch = utf8_byte_col_from_utf16_col(
                             it->second.text, line, pv->find("character") ? pv->find("character")->i32(0) : 0);
                         auto h = hit_at(it->second, line, ch);
-                        if (auto member = project_receiver_member_at(it->second, line, ch)) {
+                        if (ambiguous_at(it->second, line, ch)) {
+                            rs = "[]";
+                        } else if (auto member = project_receiver_member_at(it->second, line, ch)) {
                             rs = locs_json({Loc{member->uri, member->decl}});
                         } else if (h) {
                             if (is_unit_key(h->key)) rs = locs_json(unit_defs_for_name(unit_name_from_key(h->key), it->second.an));
@@ -8382,7 +8742,7 @@ int main() {
             continue;
         }
 
-        if (method == "textDocument/references") {
+        if (method == "textDocument/references" || method == "textDocument/rename") {
             std::string rs = "[]";
             if (params && params->kind == Json::Kind::Object) {
                 const Json *td = params->find("textDocument");
@@ -8401,7 +8761,15 @@ int main() {
                         int ch = utf8_byte_col_from_utf16_col(
                             it->second.text, line, pv->find("character") ? pv->find("character")->i32(0) : 0);
                         auto h = hit_at(it->second, line, ch);
-                        if (h) {
+                        int pos = tok_at_pos(it->second.an.toks, line, ch);
+                        if (method == "textDocument/rename") {
+                            const Json *new_name = params->find("newName");
+                            rs = new_name ? rename_value(it->second, line, ch, new_name->str()) : "null";
+                        } else if (ambiguous_at(it->second, line, ch)) {
+                            rs = "[]";
+                        } else if (auto loc = value_location(it->second, pos)) {
+                            rs = locs_json(value_references(it->second, pos, *loc, inc_decl));
+                        } else if (h) {
                             if (is_unit_key(h->key)) rs = locs_json(unit_refs_for_name(unit_name_from_key(h->key), inc_decl));
                             else rs = locs_json(refs_for(h->key, inc_decl));
                         }

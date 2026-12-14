@@ -39,10 +39,53 @@ Function bool CheckBufferedWriter()
     Return !inconsistent.IsValid() && inconsistent.Count == 1 && inconsistent.Data.Length() == 1;
 }
 
+Trusted Function bool CheckBufferedConstants()
+{
+    KncProgram table = New KncProgram();
+    table.BeginConstantBuild();
+    i64 minimum = [i64](-9223372036854775807) - [i64](1);
+    If (table.InternInt(minimum) != 0 || table.InternInt([i64](9223372036854775807)) != 1) Return false;
+    i64 bits = [i64](0x7FF8000000000001);
+    If (table.InternFloat(([float*](&bits))[0]) != 0) Return false;
+    bits++;
+    If (table.InternFloat(([float*](&bits))[0]) != 1) Return false;
+    If (table.InternFloat(0.0) != 2 || table.InternFloat(-0.0) != 3) Return false;
+    If (table.InternString(null) != 0 || table.InternString("") != 1) Return false;
+    For (int i = 0; i < 384; i++)
+    {
+        string value = "key-" + [string](i);
+        If (table.InternInt([i64](i)) != i + 2 || table.InternString(value) != i + 2) Return false;
+    }
+    If (table.InternString("key-383") != 385 || table.InternString(null) != 0 ||
+        table.InternFloat(([float*](&bits))[0]) != 1 || table.InternInt(minimum) != 0) Return false;
+    GC.Collect();
+    table.FinishConstantBuild();
+    GC.Collect();
+    If (!table.IsValid() || table.IntConstants.Length() != 386 || table.FloatConstants.Length() != 4 ||
+        table.StringConstants.Length() != 386 || table.StringConstants[0] != null ||
+        table.StringConstants[1] != "" || table.IntConstants[0] != minimum ||
+        table.IntConstants[1] != [i64](9223372036854775807)) Return false;
+    float first = table.FloatConstants[0];
+    float second = table.FloatConstants[1];
+    float negativeZero = table.FloatConstants[3];
+    If (([i64*](&first))[0] != bits - 1 || ([i64*](&second))[0] != bits ||
+        ([i64*](&negativeZero))[0] != minimum) Return false;
+    For (int j = 0; j < 384; j++)
+    {
+        If (table.IntConstants[j+2] != [i64](j) || table.StringConstants[j+2] != "key-" + [string](j))
+            Return false;
+    }
+    string[] snapshot = table.StringConstants;
+    If (table.InternString("later") != 386 || snapshot.Length() != 386) Return false;
+    snapshot[5] = "detached";
+    Return table.StringConstants[5] == "key-3" && table.InternString("key-3") == 5;
+}
+
 Trusted Static Function int Main(string[] args)
 {
     If (args.Length() != 1) Return 1;
     If (!CheckBufferedWriter()) Return 35;
+    If (!CheckBufferedConstants()) Return 36;
     KncByteBuffer bytes = New KncByteBuffer();
     bytes.WriteU8(171);
     bytes.WriteU16(4660);
@@ -148,7 +191,7 @@ Trusted Static Function int Main(string[] args)
     all.RegisterCount = 4;
     all.SetRegisterName(1, "operand");
     int instruction = 0;
-    While (instruction <= 140)
+    While (instruction <= [int](KncOpCode.ConcatRange))
     {
         all.Code.WriteU8(instruction);
         int width = KncProgram.InstructionSize(instruction);
@@ -180,12 +223,12 @@ Trusted Static Function int Main(string[] args)
 
     KncByteBuffer sizes = New KncByteBuffer();
     int opcode = 0;
-    While (opcode <= 140)
+    While (opcode <= [int](KncOpCode.ConcatRange))
     {
         sizes.WriteU8(KncProgram.InstructionSize(opcode));
         opcode = opcode + 1;
     }
-    If (KncProgram.InstructionSize(-1) != 0 || KncProgram.InstructionSize(141) != 0) Return 16;
+    If (KncProgram.InstructionSize(-1) != 0 || KncProgram.InstructionSize([int](KncOpCode.ConcatRange) + 1) != 0) Return 16;
     If (!sizes.Emit(args[0] + ".sizes")) Return 17;
 
     KncProgram malformed = New KncProgram();

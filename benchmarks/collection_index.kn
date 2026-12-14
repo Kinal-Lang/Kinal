@@ -1,0 +1,95 @@
+Unit Benchmarks.CollectionIndex;
+Get IO.Time;
+Get IO.Collections;
+Get IO.Console;
+
+Class Token
+{
+    Public int Kind;
+    Public string Text;
+    Public int Line;
+    Public int Column;
+    Public Safe Constructor(int i) { Kind = 1; Text = "x"; Line = i; Column = 1; }
+}
+
+Safe Function int ReadDynamic(list tokens, int n, int repeat)
+{
+    int sum = 0;
+    For (int r = 0; r < repeat; r++)
+    {
+        For (int i = 0; i < n; i++)
+        {
+            Token t = [Token](tokens.Fetch(i));
+            sum = sum + t.Line;
+        }
+    }
+    Return sum;
+}
+
+Safe Function int ReadTyped(List<Token> tokens, int n, int repeat)
+{
+    int sum = 0;
+    For (int r = 0; r < repeat; r++)
+    {
+        For (int i = 0; i < n; i++)
+        {
+            Token t = tokens.Fetch(i);
+            sum = sum + t.Line;
+        }
+    }
+    Return sum;
+}
+
+Safe Function int ReadArray(Token[] tokens, int n, int repeat)
+{
+    int sum = 0;
+    For (int r = 0; r < repeat; r++)
+    {
+        For (int i = 0; i < n; i++)
+        {
+            Token t = tokens[i];
+            sum = sum + t.Line;
+        }
+    }
+    Return sum;
+}
+
+Trusted Function int Compare(int n, int repeat)
+{
+    list dynamicItems = list.Create();
+    List<Token> typedItems = New List<Token>();
+    // Use a fixed bound and Fetch so the same input builds with pre-growth compilers.
+    Token[32768] plain;
+    int expected = 0;
+    For (int j = 0; j < n; j++)
+    {
+        Token token = New Token(j % 21);
+        expected = expected + token.Line;
+        dynamicItems.Add(token);
+        typedItems.Add(token);
+        plain[j] = token;
+    }
+    For (int turn = 0; turn < 10; turn++)
+    {
+        For (int variant = 0; variant < 3; variant++)
+        {
+            int test = (variant + turn) % 3;
+            int x = 0;
+            int t = IO.Time.GetNanoTick();
+            If (test == 0) x = ReadDynamic(dynamicItems, n, repeat);
+            If (test == 1) x = ReadTyped(typedItems, n, repeat);
+            If (test == 2) x = ReadArray(plain, n, repeat);
+            int elapsed = IO.Time.GetNanoTick() - t;
+            If (x != expected * repeat) Return 1;
+            IO.Console.PrintLine(n, repeat, turn, test, elapsed, x);
+        }
+    }
+    Return 0;
+}
+Trusted Static Function int Main()
+{
+    If (Compare(128, 512) != 0) Return 1;
+    If (Compare(4096, 16) != 0) Return 2;
+    If (Compare(32768, 2) != 0) Return 3;
+    Return 0;
+}

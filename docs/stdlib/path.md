@@ -2,6 +2,10 @@
 
 `IO.Path` provides cross-platform tools for joining, decomposing, and checking file paths. Most helpers process path text; CurrentDirectory/Cwd query the host working directory. Normalizing text does not verify that a path exists.
 
+## Roots and dotfiles
+
+Parent and Directory retain a direct child’s root. The parent of /a is /, and on Windows the parent of C:\a is C:\. A leading dot alone does not mark an extension. ChangeExtension(".env","bak") returns ".env.bak".
+
 ## Import
 
 ```kinal

@@ -1,0 +1,36 @@
+Unit Benchmark.HttpClient;
+Get IO.Request;
+Get IO.Time;
+Get IO.Console;
+
+Static Function int Main(string[] args)
+{
+    If (args.Length() != 5) Return 2;
+    string url = args[0];
+    string method = args[1];
+    int size = [int](args[2]);
+    int warm = [int](args[3]);
+    int count = [int](args[4]);
+    If (count < 1 || count > 4096 || size < 1 || warm < 0) Return 2;
+    string expected = "x";
+    While (expected.Length() < size) expected += expected;
+    If (expected.Length() != size) Return 2;
+
+    int[4096] durations;
+    int start = 0;
+    For (int i = -warm; i < count; i++)
+    {
+        If (i == 0) start = IO.Time.GetNanoTick();
+        int before = IO.Time.GetNanoTick();
+        IO.Request.Response response;
+        If (method == "POST") response = IO.Request.Post(url, expected);
+        Else response = IO.Request.Fetch(url);
+        int elapsed = IO.Time.GetNanoTick() - before;
+        If (response.StatusCode != 200 || response.BodyLength != size || response.BodyText != expected) Return 1;
+        If (i >= 0) durations[i] = elapsed;
+    }
+    int wall = IO.Time.GetNanoTick() - start;
+    IO.Console.PrintLine(wall);
+    For (int i = 0; i < count; i++) IO.Console.PrintLine(durations[i]);
+    Return 0;
+}

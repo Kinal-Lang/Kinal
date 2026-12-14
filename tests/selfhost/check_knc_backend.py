@@ -162,6 +162,14 @@ EXTENDED_MANIFEST_CASES = (
     "block_features", "block_hierarchy", "ctor_named_function", "is_pattern_if",
     "any_cast", "custom_cast_simple", "array_contextual",
     "array_const_len", "knc_f32_rounding", "float_literal_rounding", "stdlib_json_complete",
+    "stdlib_integrity", "stdlib_core_tools", "stdlib_algorithms", "implicit_any", "value_contracts", "array_bounds",
+    "scope_binding", "overload_ranking", "argument_order",
+    "generic_inference",
+    "typed_functions", "typed_collections",
+    "runtime_arrays", "string_constants", "collection_growth", "collection_protocol",
+    "nullable_refs",
+    "variadic_expand", "variadic_members",
+    "generic_types", "generic_resolution", "generic_collections", "generic_callable", "generic_constraint",
 )
 
 AGGREGATE_CASES = {

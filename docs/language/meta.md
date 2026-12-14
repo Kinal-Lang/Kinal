@@ -111,6 +111,7 @@ Kinal provides a set of standard library built-in Meta attributes (use directly 
 | `[LinkName(name)]` | `string name` | Symbol name at link time (used with `Extern` functions) |
 | `[SymbolName(name)]` | `string name` | Symbol name (used with `Delegate ... By C` or explicit overloads) |
 | `[Overload]` | none | Marks a function or method as part of an explicit overload set |
+| `[Variadic]` | none | Collects trailing arguments in the final `T[]` of a function, method or constructor. See [Expand](functions.md). |
 | `[LinkLib(lib)]` | `string lib` | Automatically link the specified library |
 
 ### Example: Built-in Attributes
@@ -262,4 +263,4 @@ See [FFI](ffi.md) for details.
 - [FFI External Function Interface](ffi.md)
 - [IO.Meta Standard Library](../stdlib/meta.md)
 
-The current query contract is Query(attributeName) -> list, Of(owner) -> list, Has(owner, attributeName) -> bool, Find(owner, attributeName) -> dict. A declaration reference may be resolved to an owner string; an instance method value is not universally a supported query target. Custom compile-only attributes do not automatically add compiler behavior. See the [complete IO.Meta reference](../stdlib/meta.md) for record fields and a tested Repeatable example. Compiler attributes also include `[Cast]` for explicit class conversion methods and `[Variadic]` for supported final-array parameter packing; this is not C varargs support.
+The current query contract is Query(attributeName) -> list, Of(owner) -> list, Has(owner, attributeName) -> bool, Find(owner, attributeName) -> dict. A declaration reference may be resolved to an owner string; an instance method value is not universally a supported query target. Custom compile-only attributes do not automatically add compiler behavior. See the [complete IO.Meta reference](../stdlib/meta.md) for record fields and a tested Repeatable example. Use `[Cast]` for explicit class conversion methods.

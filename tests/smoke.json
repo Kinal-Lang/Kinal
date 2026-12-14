@@ -76,6 +76,143 @@
     "auto_link": true
   },
   {
+    "name": "typed_async_task",
+    "file": "tests/common/typed_async_task.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "array_bounds",
+    "file": "tests/common/array_bounds.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "scope_binding",
+    "file": "tests/common/scope_binding.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "overload_ranking",
+    "file": "tests/common/overload_ranking.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "argument_order",
+    "file": "tests/common/argument_order.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_inference",
+    "file": "tests/common/generic_inference.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "typed_functions",
+    "file": "tests/common/typed_functions.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "runtime_arrays",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/runtime_arrays.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "collection_growth",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/collection_growth.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "collection_protocol",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/collection_protocol.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "string_constants",
+    "file": "tests/common/string_constants.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "typed_collections",
+    "file": "tests/common/typed_collections.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "nullable_refs",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/nullable_refs.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "variadic_expand",
+    "file": "tests/common/variadic_expand.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "variadic_members",
+    "file": "tests/common/variadic_members.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_types",
+    "file": "tests/common/generic_types.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_resolution",
+    "file": "tests/common/generic_resolution.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_collections",
+    "file": "tests/common/generic_collections.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_callable",
+    "file": "tests/common/generic_callable.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_constraint",
+    "file": "tests/common/generic_constraint.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_tasks",
+    "file": "tests/common/generic_tasks.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "implicit_any",
+    "file": "tests/common/implicit_any.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "value_contracts",
+    "file": "tests/common/value_contracts.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "stdlib_integrity",
+    "file": "tests/common/stdlib_integrity.kn",
+    "expected": "",
+    "auto_link": true
+  },
+  {
+    "name": "stdlib_core_tools",
+    "file": "tests/common/stdlib_core_tools.kn",
+    "expected": "ok\n",
+    "auto_link": true
+  },
+  {
+    "name": "stdlib_algorithms",
+    "file": "tests/common/stdlib_algorithms.kn",
+    "expected": "ok\n",
+    "auto_link": true
+  },
+  {
     "name": "stdlib_collections_roundtrip",
     "file": "tests/common/stdlib_collections_roundtrip.kn",
     "expected": "3\nblue\ntrue\ncyan\n3\nfalse\n2\n2\n7\n2\ntrue\nfalse\n1\ntrue\ntrue\n"

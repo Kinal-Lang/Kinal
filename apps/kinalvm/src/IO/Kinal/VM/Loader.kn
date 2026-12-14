@@ -78,9 +78,14 @@ Public Class KNCLoader
             program.FloatConstants = program.FloatConstants.Add(reader.ReadF64());
         }
 
-        For (int stringIndex = 0; stringIndex < stringCount; stringIndex = stringIndex + 1)
+        // Each entry needs at least its size field. Check before allocating.
+        If (stringCount > reader.Remaining() / 4) Throw "Invalid KNC2 string count";
+        program.StringConstants = New string[stringCount];
+        program.StringLengths = New int[stringCount];
+        For (int slot = 0; slot < stringCount; slot++)
         {
-            program.StringConstants = program.StringConstants.Add(reader.ReadString());
+            program.StringConstants[slot] = reader.ReadString();
+            program.StringLengths[slot] = reader.LastStringLength;
         }
 
         For (int typeIndex = 0; typeIndex < typeCount; typeIndex = typeIndex + 1)

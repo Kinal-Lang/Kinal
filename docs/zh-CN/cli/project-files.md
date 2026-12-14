@@ -134,14 +134,41 @@ Mode 从已收集候选中选择参与者，不会绕过 SourceSet 边界。`All
 | `EntrySymbol` | 入口符号覆盖；通常为 `Main` 或 freestanding 的 `KMain` |
 | `Linker` | `LLD`、`Zig`、`MSVC` |
 | `LinkerPath` | 链接器可执行文件选择；同时指定 `Linker` |
+| `Optimization` | `O0`、`O1`、`O2`、`O3`、`Os`、`Oz`。省略时沿用编译器默认策略。 |
+| `LTO` | `Off`（默认）、`Thin` 或 `Full`。 |
+| `CPU` | `"generic"`、`"native"` 或 LLVM 目标 CPU 名称。 |
+| `FastMath`、`Strip`、`OptReport` | 布尔值，默认关闭。分别控制快速浮点、符号裁剪和优化报告。 |
+| `PgoGenerate`、`PgoUse` | 前者为布尔值，后者为相对项目目录或绝对的 `.profdata` 路径。两者互斥。 |
 | `Superloop` | VM superloop 布尔开关 |
+| `StrictNull` | 布尔值，默认 `false`。为选中的 Profile 启用[严格空值检查](../language/variables.md)，也影响 LSP 诊断。命令行可用 `--strict-null`。 |
 | `HideConsole` | 布尔值，默认 `false`。在 Windows 上设为 `true`，原生和 VM 打包的 EXE 启动时只打开应用窗体。 |
 
 `Source.Entry` 指定源码发现的起点，`Build.EntrySymbol` 从本次构建的源码中选择执行入口。例如，两个 Unit 都有 `Main` 时，可设置 `EntrySymbol = "App.Desktop.Main";`。Native 的构建和运行、VM 的构建、运行及打包都会执行所选入口。单独做语义检查时，可以同时检查有各自入口的多个 Unit。
 
 字段省略时沿用命令的正常默认行为。`kinal build`／`run` 要求兼容 Native 的配置；`kinal vm build`／`run`／`pack` 要求兼容 VM 的配置。命令不会因为 Profile 选择了另一后端就静默切换。
 
-`Runtime`、`Panic` 是 freestanding 选项，不是 hosted GC 调优项；`Backend = VM` 也不表示具备裸机 VM。当前 C `.knproj` 语法没有 `Emit`、`LTO`、`CRT`、优化等级或警告字段，应使用相应命令行选项。
+`Runtime`、`Panic` 用于 freestanding。VM 需要 hosted 环境。下面是 Native 配置示例。配置名由项目选择，名为 Release 的配置不会自动启用优化。命令行按字段覆盖，`--pgo-use` 的相对路径以当前工作目录为准。参见[原生编译优化](compiler.md#原生编译优化)。
+
+```kinal
+Profile "Release"
+{
+    Source { Entry = "src/Main.kn"; Sets = ["app"]; }
+    Build
+    {
+        Backend = Native;
+        Optimization = O2;
+        LTO = Thin;
+        CPU = "generic";
+        FastMath = false;
+        Strip = true;
+        OptReport = false;
+    }
+}
+```
+
+```sh
+kinal build --project . --profile Release -O3 --lto=off --no-strip
+```
 
 ## Packages 与 Link 字段
 

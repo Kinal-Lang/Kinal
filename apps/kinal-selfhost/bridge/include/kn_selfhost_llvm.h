@@ -187,6 +187,8 @@ void *kn_sh_llvm_build_cond_branch(void *module_handle, void *condition,
 void *kn_sh_llvm_build_phi(void *module_handle, void *type,
                            const char *name);
 int kn_sh_llvm_phi_add_incoming(void *phi, void *value, void *block);
+void kn_sh_llvm_ir_options(void *module_handle, const char *cpu, int fast_math);
+int kn_sh_llvm_prepare_unoptimized_lto(void *module_handle);
 int kn_sh_llvm_verify_module(void *module_handle);
 
 #ifdef __cplusplus

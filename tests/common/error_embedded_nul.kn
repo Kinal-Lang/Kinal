@@ -1,0 +1,10 @@
+Unit Tests.Negative;
+Get IO.Console;
+
+Static Function int Main()
+{
+    string s = "a\0b";
+    IO.Console.PrintLine(s);
+    IO.Console.PrintLine(s.Length());
+    Return 0;
+}

@@ -62,6 +62,18 @@ Static Function int Main() {
             assert result.returncode == 0, result
             checks += 1
 
+        main.write_text("""Unit App;
+Alias Selected By App.Owner.First;
+Class Owner { Public Static int First; Public Static int Hidden; }
+Static Function int Main() { Return Hidden; }
+""", encoding="utf-8")
+        for command, ext in [(["build"], ".exe"), (["vm", "build"], ".knc")]:
+            artifact = project / ("leaked" + ext)
+            result = execute([*command, "--project", project, "--profile", "all", "-o", artifact], out)
+            assert result.returncode == 1 and "Unknown Variable" in result.stdout + result.stderr, result
+            assert not artifact.exists()
+            checks += 1
+
         for directives, diagnostic in [
             ("Alias Missing By Models.Box;", "E-SEM-00051"),
             ("Get M By Models; Alias Missing By Models.Next;", "E-SEM-00051"),

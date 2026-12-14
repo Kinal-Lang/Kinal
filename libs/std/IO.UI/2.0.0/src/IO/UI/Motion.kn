@@ -60,7 +60,7 @@ Safe Function u32 __UI_Channel(u32 a, u32 b, int shift, int step)
 {
     int first = [int]((a >> shift) & 255);
     int last = [int]((b >> shift) & 255);
-    Return [u32]((first*(255-step)+last*step+127)/255) << shift;
+    Return [u32]([u32]((first*(255-step)+last*step+127)/255) << shift);
 }
 Safe Function u32 BlendColor(u32 a, u32 b, float amount)
 {

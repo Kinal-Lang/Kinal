@@ -380,7 +380,8 @@ Class LocalValue { Public int Value; }
 LocalValue Control;
 Function int Evaluate() { Return 7; }
 Class MemberScope By MemberBase {
-    Public Function int FromGlobal() { Return Control.Value; }
+    Public Function int FromGlobal() { Return Stress.Main.Control.Value; }
+    Public Function int Ambiguous() { Return Control.Value; }
     Public Function int FromParam(LocalValue Control) { Return Control.Value; }
     Public Function int FromMethod() { Return Evaluate(); }
     Public Function int Explicit() { Return This.Control.Value; }
@@ -873,6 +874,86 @@ def check_duplicate_definition(client: LspClient, workspace: Path) -> None:
         client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
 
 
+def check_variadic_expansion(client: LspClient, workspace: Path) -> None:
+    path = workspace / "variadic" / "Main.kn"
+    source = """Unit Editor.Expansion;
+[Variadic]
+Function int Count(int[] values) { Return values.Length(); }
+Function int Expand(int n) { Return n; }
+Static Function int Main()
+{
+    int[] values = {1, 2};
+    Return Count(Expand values, Expand(5));
+}
+"""
+    write_text(path, source)
+    uri = path_to_uri(path)
+    doc = {"textDocument": {"uri": uri}}
+    client.notify("textDocument/didOpen", {"textDocument": text_document(path)})
+    try:
+        errors = [d for d in client.wait_for_diagnostics(uri) if d.get("severity") == 1]
+        assert not errors, errors
+        data = client.request("textDocument/semanticTokens/full", doc)[0]["data"]
+        row = col = 0
+        by_position = {}
+        for i in range(0, len(data), 5):
+            row += data[i]
+            col = (0 if data[i] else col) + data[i + 1]
+            by_position[row, col] = data[i + 3]
+        assert by_position.get(line_col(source, "Expand values")) == 12, by_position
+        assert by_position.get(line_col(source, "Expand(5)")) == 7, by_position
+        seq = client.diag_seq[uri]
+        did_change_full(client, path, source.replace("Expand values", "Expand 42"), 2)
+        errors = [d for d in client.wait_for_diagnostics(uri, seq) if d.get("severity") == 1]
+        assert any(d.get("code") == "E-ARG-00007" for d in errors), errors
+    finally:
+        client.notify("textDocument/didClose", doc)
+
+
+def check_reference_contracts(client: LspClient, workspace: Path) -> None:
+    root = workspace / "reference-contracts"
+    path = root / "Main.kn"
+    write_text(root / "kinal.knproj",
+               'Project Contracts { SourceSet "s" { Files=["Main.kn"]; } '
+               'Profile "debug" { Source { Entry="Main.kn"; Sets=["s"]; Mode=AllSources; } '
+               'Build { StrictNull=true; } } }')
+    source = """Unit Editor.Contracts;
+Class User { Public int Age; }
+Function int Next(int value) { Return value + 1; }
+Function Function<int(int)> Factory() { Return Next; }
+Static Function int Main()
+{
+    User? user = null;
+    Function<int(int)> op = Factory();
+    Return op(user.Age);
+}
+"""
+    write_text(path, source)
+    uri = path_to_uri(path)
+    client.notify("textDocument/didOpen", {"textDocument": text_document(path)})
+    try:
+        errors = [d for d in client.wait_for_diagnostics(uri) if d.get("severity") == 1]
+        assert any(e.get("code") == "E-NUL-00002" for e in errors), errors
+        seq = client.diag_seq[uri]
+        source = source.replace("user.Age", "user?.Age ?? 0")
+        did_change_full(client, path, source, 2)
+        errors = [d for d in client.wait_for_diagnostics(uri, seq) if d.get("severity") == 1]
+        assert not errors, errors
+
+        def at(needle: str, offset: int) -> dict:
+            row, col = line_col(source, needle, offset)
+            return {"textDocument": {"uri": uri}, "position": {"line": row, "character": col}}
+
+        result, _ = client.request("textDocument/completion", at("user?.Age", len("user?.")))
+        assert any(item["label"] == "Age" for item in result["items"]), result
+        result, _ = client.request("textDocument/definition", at("user?.Age", len("user?.A")))
+        assert result and result[0]["range"]["start"]["line"] == 1, result
+        result, _ = client.request("textDocument/hover", at("op(user", 1))
+        assert "Function<int(int)>" in str(result), result
+    finally:
+        client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+
 def check_property_updates(client: LspClient, workspace: Path) -> None:
     root = workspace / "property-updates"
     path = root / "Main.kn"
@@ -985,6 +1066,17 @@ def run_interactive_scenario(server: Path, repo_root: Path, out_dir: Path, profi
             metrics.check("semantic_delta_edit_validate_reopen", False, repr(exc))
 
         try:
+            check_variadic_expansion(client, paths["root"])
+            metrics.check("variadic_expansion", True)
+        except Exception as exc:
+            metrics.check("variadic_expansion", False, repr(exc))
+        try:
+            check_reference_contracts(client, paths["root"])
+            metrics.check("nullable_access_and_typed_callback", True)
+        except Exception as exc:
+            metrics.check("nullable_access_and_typed_callback", False, repr(exc))
+
+        try:
             check_property_updates(client, paths["root"])
             metrics.check("property_updates_follow_unsaved_accessors", True)
         except Exception as exc:
@@ -1022,6 +1114,28 @@ def run_interactive_scenario(server: Path, repo_root: Path, out_dir: Path, profi
                 metrics.check(f"request_{label}", ok, detail, elapsed)
             except Exception as exc:
                 metrics.check(f"request_{label}", False, str(exc))
+
+        generic_path = paths["root"] / "src/GenericEditor.kn"
+        generic_code = """Unit Stress.GenericEditor;
+Class Cell<T> { Public T Value; Public Function T Read() { Return This.Value; } }
+Function T Pick<T>(T x) { Return x; }
+Function int ReadCell(Cell<int> cell) { Return Pick<int>(cell.Read()); }
+"""
+        generic_doc = {"uri": path_to_uri(generic_path)}
+        client.notify("textDocument/didOpen", {"textDocument": text_document(generic_path, generic_code, 1)})
+        try:
+            row, col = line_col(generic_code, "cell.Read", len("cell."))
+            result, elapsed = client.request("textDocument/completion", {
+                "textDocument": generic_doc, "position": {"line": row, "character": col}})
+            details = {item["label"]: item.get("detail", "") for item in result["items"]}
+            metrics.check("generic_member_completion", "int Read(" in details.get("Read", ""),
+                          str(details)[:300], elapsed)
+            row, col = line_col(generic_code, "Pick<int>", 1)
+            result, elapsed = client.request("textDocument/hover", {
+                "textDocument": generic_doc, "position": {"line": row, "character": col}})
+            metrics.check("generic_function_hover", "Pick<T>" in str(result), str(result), elapsed)
+        finally:
+            client.notify("textDocument/didClose", {"textDocument": generic_doc})
 
         package_user = paths["root"] / "src/UsePackage.kn"
         package_code = package_user.read_text(encoding="utf-8")
@@ -1093,6 +1207,24 @@ def run_interactive_scenario(server: Path, repo_root: Path, out_dir: Path, profi
                 metrics.check(label, ok, f"expected {declared_in.name}:{decl_line+1}, got {result}", elapsed)
             except Exception as exc:
                 metrics.check(label, False, str(exc))
+        def member_at(name):
+            row = next(i for i, line in enumerate(member_text.splitlines()) if f"int {name}(" in line)
+            return {"textDocument": member_doc, "position": {
+                "line": row, "character": member_text.splitlines()[row].rindex("Control") + 1}}
+        for op in ["definition", "rename"]:
+            result, elapsed = client.request("textDocument/" + op, {
+                **member_at("Ambiguous"), "newName": "Renamed"})
+            metrics.check("ambiguous_" + op, not result, str(result), elapsed)
+        result, elapsed = client.request("textDocument/completion", member_at("Ambiguous"))
+        labels = {x["label"] for x in result["items"]}
+        metrics.check("qualified_name_completion", "Control" not in labels and
+                      {"This.Control", "Stress.Main.Control"} <= labels, str(labels), elapsed)
+        for name, count in [("FromGlobal", 2), ("FromParam", 2), ("Explicit", 3)]:
+            result, elapsed = client.request("textDocument/rename", {
+                **member_at(name), "newName": "Renamed"})
+            changes = (result or {}).get("changes", {})
+            metrics.check("rename_" + name, sum(map(len, changes.values())) == count,
+                          str(changes), elapsed)
         client.notify("textDocument/didClose", {"textDocument": member_doc})
 
         unicode_path = paths["unicode"]

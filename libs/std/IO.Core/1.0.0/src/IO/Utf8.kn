@@ -1,0 +1,226 @@
+Unit IO.Utf8;
+Get IO.Error;
+Get IO.Text;
+Get IO.Kinal.Runtime;
+Get IO.File;
+Get Native By IO.Kinal.Runtime.Native;
+
+// A single scalar excludes surrogates, overlong encodings and out-of-range values.
+Safe Function int __Scalar(string text, int i, int n)
+{
+    If (i < 0 || i >= n) Return -1;
+    int lead = [int](text[i]);
+    If (lead < 128) Return lead;
+    If (lead < 194 || lead > 244) Return -1;
+    int width = lead < 224 ? 2 : (lead < 240 ? 3 : 4);
+    If (width > n - i) Return -1;
+    int cp = lead & (127 >> width);
+    For (int j = 1; j < width; j++)
+    {
+        int b = [int](text[i+j]);
+        If ((b & 192) != 128) Return -1;
+        cp = (cp << 6) | (b & 63);
+    }
+    If ((width == 3 && cp < 2048) || (width == 4 && cp < 65536) ||
+        cp > 1114111 || (cp >= 55296 && cp <= 57343)) Return -1;
+    Return cp;
+}
+
+Safe Function int __Width(int cp)
+{
+    If (cp < 128) Return 1;
+    If (cp < 2048) Return 2;
+    Return cp < 65536 ? 3 : 4;
+}
+
+Safe Function int Count(string text)
+{
+    If (text == null) Return -1;
+    int n = IO.Text.Length(text);
+    int count = 0;
+    int i = 0;
+    While (i < n)
+    {
+        int cp = __Scalar(text, i, n);
+        If (cp < 0) Return -1;
+        count++;
+        i += __Width(cp);
+    }
+    Return count;
+}
+
+Safe Function bool IsValid(string text) { Return Count(text) >= 0; }
+
+Safe Function int Decode(string text, int offset = 0)
+{
+    Return __Scalar(text, offset, IO.Text.Length(text));
+}
+
+Safe Function bool IsBoundary(string text, int offset)
+{
+    int n = IO.Text.Length(text);
+    Return text != null && offset >= 0 && offset <= n &&
+        (offset == n || ([int](text[offset]) & 192) != 128);
+}
+
+Safe Function int Next(string text, int offset)
+{
+    int n = IO.Text.Length(text);
+    If (offset == n) Return n;
+    int cp = __Scalar(text, offset, n);
+    Return cp < 0 ? -1 : offset + __Width(cp);
+}
+
+Safe Function int Previous(string text, int offset)
+{
+    If (offset == 0) Return 0;
+    If (!IsBoundary(text, offset)) Return -1;
+    int i = offset - 1;
+    While (i > 0 && ([int](text[i]) & 192) == 128 && offset - i < 4) i--;
+    Return Next(text, i) == offset ? i : -1;
+}
+
+Safe Function void __Append(IO.Text.Builder output, int cp)
+{
+    If (cp < 1 || cp > 1114111 || (cp >= 55296 && cp <= 57343))
+        Throw New IO.Error("IO.Utf8", "Invalid scalar or embedded NUL");
+    If (cp < 128) { output.AppendChar([char](cp)); Return; }
+    If (cp < 2048) output.AppendChar([char](192 | (cp >> 6)));
+    Else
+    {
+        If (cp < 65536) output.AppendChar([char](224 | (cp >> 12)));
+        Else
+        {
+            output.AppendChar([char](240 | (cp >> 18)));
+            output.AppendChar([char](128 | ((cp >> 12) & 63)));
+        }
+        output.AppendChar([char](128 | ((cp >> 6) & 63)));
+    }
+    output.AppendChar([char](128 | (cp & 63)));
+}
+
+Safe Function string Encode(int codePoint)
+{
+    IO.Text.Builder output = New IO.Text.Builder();
+    __Append(output, codePoint);
+    Return output.Build();
+}
+
+Safe Function int Utf16Column(string text, int bytes)
+{
+    int n = IO.Text.Length(text);
+    int i = 0;
+    int units = 0;
+    While (i < n && i < bytes)
+    {
+        int cp = __Scalar(text, i, n);
+        If (cp < 0) Return -1;
+        i += __Width(cp);
+        If (i > bytes) Break;
+        units += cp >= 65536 ? 2 : 1;
+    }
+    Return units;
+}
+
+Safe Function int Utf8Column(string text, int units)
+{
+    int n = IO.Text.Length(text);
+    int i = 0;
+    While (i < n && units > 0)
+    {
+        int cp = __Scalar(text, i, n);
+        If (cp < 0) Return -1;
+        units -= cp >= 65536 ? 2 : 1;
+        If (units < 0) Break;
+        i += __Width(cp);
+    }
+    Return i;
+}
+
+Struct __UnitSpan { u16* Data; i64 Length; }
+Struct __UnitArray { u16[] Data; }
+
+[IO.Kinal.Runtime.KncIntrinsic(321)]
+Trusted Function u16[] __Units(int size)
+{
+    If (size == 0) Return {};
+    If (size < 0 || size > 1073741823) Throw New IO.Error("IO.Utf8", "Invalid UTF-16 length");
+    __UnitArray array;
+    __UnitSpan* span = [__UnitSpan*](&array);
+    byte* p = Native.HeapAllocate([u64](size * 2));
+    If (p == null) Throw New IO.Error("IO.Utf8", "Cannot allocate UTF-16 buffer");
+    Native.MemoryFill(p, [byte](0), [u64](size * 2));
+    span[0].Data = [u16*](p);
+    span[0].Length = [i64](size - 1);
+    u16[] result = array.Data.Add([u16](0));
+    Native.HeapFree(p);
+    Return result;
+}
+
+Safe Function u16[] ToUtf16(string text)
+{
+    int n = IO.Text.Length(text);
+    int size = Utf16Column(text, n);
+    If (size < 0) Throw New IO.Error("IO.Utf8", "Invalid UTF-8");
+    u16[] result = __Units(size);
+    int pos = 0;
+    int i = 0;
+    While (i < n)
+    {
+        int cp = __Scalar(text, i, n);
+        i += __Width(cp);
+        If (cp >= 65536)
+        {
+            cp -= 65536;
+            result[pos] = [u16](55296 + (cp >> 10));
+            pos++;
+            cp = 56320 + (cp & 1023);
+        }
+        result[pos] = [u16](cp);
+        pos++;
+    }
+    Return result;
+}
+
+Safe Function string FromUtf16(u16[] data)
+{
+    IO.Text.Builder output = New IO.Text.Builder();
+    For (int i = 0; i < data.Length(); i++)
+    {
+        int cp = [int](data[i]);
+        If (cp >= 55296 && cp <= 56319)
+        {
+            i++;
+            If (i >= data.Length() || data[i] < 56320 || data[i] > 57343)
+                Throw New IO.Error("IO.Utf8", "Incomplete UTF-16 pair");
+            cp = 65536 + ((cp - 55296) << 10) + [int](data[i]) - 56320;
+        }
+        __Append(output, cp);
+    }
+    Return output.Build();
+}
+
+// No terminator in the public array. A text conversion never drops a suffix.
+[IO.Kinal.Runtime.KncIntrinsic(327)]
+Trusted Function byte[] ToBytes(string text)
+{
+    If (!IsValid(text)) Throw New IO.Error("IO.Utf8", "Invalid UTF-8");
+    int size = IO.Text.Length(text);
+    If (size == 0) Return {};
+    byte* p = [byte*](text);
+    IO.File.__ByteArray array;
+    IO.File.__ByteSpan* span = [IO.File.__ByteSpan*](&array);
+    span[0].Data = p;
+    span[0].Length = [i64](size - 1);
+    Return array.Data.Add(p[size - 1]);
+}
+
+Safe Function string FromBytes(byte[] data)
+{
+    IO.Text.Builder buffer = New IO.Text.Builder();
+    buffer.EnsureCapacity(data.Length());
+    For (int i = 0; i < data.Length(); i++) buffer.AppendChar([char](data[i]));
+    string text = buffer.Build();
+    If (!IsValid(text)) Throw New IO.Error("IO.Utf8", "Invalid UTF-8");
+    Return text;
+}

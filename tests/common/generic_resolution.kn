@@ -1,0 +1,37 @@
+Unit Tests.GenericResolution;
+Get IO.Console;
+
+Function T Identity<T>(T x) { Return x; }
+Function T First<T>(T[] items) { Return items[0]; }
+Function <T,U> Pair<T,U>(T a, U b) { Return <a,b>; }
+[Overload]
+[SymbolName("SelectGeneric")]
+Static Function T Select<T>(T x) { Return x; }
+[Overload]
+[SymbolName("SelectInt")]
+Static Function int Select(int x) { Return x + 1; }
+[Overload]
+[SymbolName("ChooseNumber")]
+Static Function int Choose<T>(T value, int tag) { Return 1; }
+[Overload]
+[SymbolName("ChooseText")]
+Static Function int Choose<T>(T value, string tag) { Return 2; }
+[Variadic]
+Static Function T Tail<T>(T a, T[] rest) { Return rest[rest.Length() - 1]; }
+
+Static Function int Main()
+{
+    int[] a = {42};
+    int n = Identity<int>(Identity<int>(42));
+    If (n != 42 || Identity(n) != n || First(a) != n) Return 1;
+    <int,string> p = Pair(n, "hello");
+    If (p[0] != n || p[1] != "hello") Return 2;
+    If (Select<int>(42) != 42 || Select(42) != 43 || Select("hi") != "hi") Return 3;
+    If (Tail<int>(1,2,42) != n) Return 4;
+    <int,string> second = Identity<<int,string>>(p);
+    If (second[1] != "hello") Return 5;
+    If ((n << 2 >> 2) != n) Return 6;
+    If (Choose<int>(0, 1) != 1 || Choose(0, "two") != 2) Return 7;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

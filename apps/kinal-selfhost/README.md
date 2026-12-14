@@ -1,8 +1,9 @@
 # Kinal self-hosting compiler
 
-This application is the pure-Kinal bootstrap compiler. The C compiler in
-`apps/kinal` builds stage1; stage1 and every later stage use this compiler's
-own frontend, typed HIR, LLVM backend, and linker path.
+This application is the self-hosted compiler. The pinned Kinal SDK builds
+stage1 from the current sources. Stage1 rebuilds the compiler twice through
+stage2 and stage3. The C compiler in `apps/kinal` is a separate reference
+toolchain. See the [release process](../../dev/releasing.md).
 
 ## Architecture
 
@@ -206,6 +207,11 @@ The linker driver supports `--linker lld|zig|msvc`, `--linker-path`, `--crt`,
 `--show-link`, and `--show-link-search`; raw CLI link arguments retain their
 ordering around archives and other link files. Hosted POSIX links prefer an
 installed Zig toolchain and otherwise use Clang/LLD; explicit selection wins.
+Native build and run accept [optimization levels, CPU selection, PGO, fast math,
+stripping and optimization reports](../../docs/cli/compiler.md#native-optimization).
+Explicit optimization passes use the matching Clang on Kinal-generated IR.
+The unconfigured driver still emits ordinary objects directly.
+
 `--lto[=off|full|thin]` produces LLVM bitcode for linking where the selected
 linker/toolchain supports it. Toolchain limitations remain real errors, not
 silently ignored options. `--trace` and `--time` report actual compilation work.
@@ -338,8 +344,13 @@ owns the `string[]` passed to one-parameter entry points. Freestanding entry
 points do not acquire hosted argument initialization.
 
 ```powershell
-python x.py selfhost --test
-python x.py selfhost-bootstrap --clean
+python x.py selfhost-bootstrap --stage0-bundle <extracted-sdk> --max-stage 3
+python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --stage0 out/selfhost/stage1/kinal.exe --compiler out/selfhost/stage3/kinal.exe --out-dir out/selfhost/tests
+```
+
+The following development checks that use a C reference require a current, separately built C toolchain.
+
+```powershell
 python tests/check_project_packages.py --compiler out/selfhost/stage1/kinal.exe --out-dir out/selfhost/package-checks
 python tests/selfhost/check_targets.py --compiler out/selfhost/stage1/kinal.exe --stage0 out/selfhost/stage0-host/kinal.exe --out-dir out/selfhost/target-checks
 python tests/selfhost/check_freestanding.py --compiler out/selfhost/stage1/kinal.exe --stage0 out/stage/host-release/kinal.exe --out-dir out/selfhost/freestanding-checks

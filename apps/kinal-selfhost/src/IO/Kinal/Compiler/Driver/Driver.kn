@@ -63,6 +63,8 @@ Class ProjectBuildRequest
     Public string VmPath;
     Public string VmExecutable;
     Public string Listing;
+    Public bool ReloadInfo;
+    Public string ReloadDesigner;
     Public bool EnableSuperloop;
     Public bool SuperloopExplicit;
     Public bool FreestandingShortcut;
@@ -96,6 +98,8 @@ Class ProjectBuildRequest
         This.VmPath = "";
         This.VmExecutable = "";
         This.Listing = "";
+        This.ReloadInfo = false;
+        This.ReloadDesigner = "";
         This.EnableSuperloop = true;
         This.SuperloopExplicit = false;
         This.FreestandingShortcut = false;
@@ -235,7 +239,7 @@ Safe Function bool VmAllowsValueOption(string action, string option)
     If (option == "--project" || option == "--profile" ||
         option == "--pkg-root" || option == "--stdpkg-root") Return true;
     If (option == "-o" || option == "--output") Return action == "build" || action == "pack";
-    If (option == "--listing") Return action == "build";
+    If (option == "--listing" || option == "--reload-designer") Return action == "build";
     Return option == "--target" && action == "pack";
 }
 
@@ -278,6 +282,50 @@ Safe Function ProjectBuildRequest ParseProjectBuildRequest(string[] args, string
             }
             Break;
         }
+        If (request.Backend == "Native" && (command == "build" || command == "run") &&
+            (IO.Text.StartsWith(argument, "-O") || argument == "--cpu" || IO.Text.StartsWith(argument, "--cpu=") ||
+             argument == "--pgo-use" || IO.Text.StartsWith(argument, "--pgo-use=") ||
+             argument == "--pgo-generate" || argument == "--no-pgo" ||
+             argument == "--fast-math" || argument == "--no-fast-math" ||
+             argument == "--strip" || argument == "--no-strip" ||
+             argument == "--opt-report" || argument == "--no-opt-report"))
+        {
+            ProjectProfileConfig options = request.Overrides;
+            If (IO.Text.StartsWith(argument, "-O"))
+            {
+                If (argument != "-O0" && argument != "-O1" && argument != "-O2" &&
+                    argument != "-O3" && argument != "-Os" && argument != "-Oz")
+                { request.Error = "unknown optimization level: " + argument; Return request; }
+                options.Optimization = IO.Text.ToLower(IO.Text.Slice(argument, 1, 2));
+            }
+            ElseIf (argument == "--fast-math" || argument == "--no-fast-math")
+            { options.FastMath = argument == "--fast-math"; options.FastMathExplicit = true; }
+            ElseIf (argument == "--strip" || argument == "--no-strip")
+            { options.Strip = argument == "--strip"; options.StripExplicit = true; }
+            ElseIf (argument == "--opt-report" || argument == "--no-opt-report")
+            { options.OptReport = argument == "--opt-report"; options.OptReportExplicit = true; }
+            ElseIf (argument == "--no-pgo")
+            { options.PgoExplicit = true; options.PgoGenerate = false; options.PgoUse = ""; }
+            ElseIf (argument == "--pgo-generate")
+            { options.PgoExplicit = true; options.PgoGenerate = true; }
+            Else
+            {
+                bool cpuOption = IO.Text.StartsWith(argument, "--cpu");
+                int start = cpuOption ? 6 : 10;
+                string optionValue = "";
+                If (argument == "--cpu" || argument == "--pgo-use")
+                {
+                    If (index + 1 < args.Length() && !IO.Text.StartsWith(args[index + 1], "-"))
+                    { index = index + 1; optionValue = args[index]; }
+                }
+                Else optionValue = IO.Text.Slice(argument, start, IO.Text.Length(argument) - start);
+                If (IO.Text.IsEmpty(optionValue)) { request.Error = "missing value: " + argument; Return request; }
+                If (cpuOption) options.CPU = IO.Text.ToLower(optionValue);
+                Else { options.PgoExplicit = true; options.PgoUse = optionValue; }
+            }
+            index = index + 1;
+            Continue;
+        }
         If (argument == "--superloop" || argument == "--no-superloop")
         {
             If (request.Backend != "VM" || request.VmAction == "disasm")
@@ -301,7 +349,7 @@ Safe Function ProjectBuildRequest ParseProjectBuildRequest(string[] args, string
             argument == "--no-default-libs" || argument == "--freestanding" ||
             argument == "--lto" || IO.Text.StartsWith(argument, "--lto="))
         {
-            If (request.Backend != "Native" || request.RunAfterBuild)
+            If (request.Backend != "Native" || (request.RunAfterBuild && argument != "--lto" && !IO.Text.StartsWith(argument, "--lto=")))
             { request.ErrorCode = 2; request.Error = "unknown option: " + argument; Return request; }
             If (argument == "--trace") request.Trace = true;
             ElseIf (argument == "--time") request.Timing = true;
@@ -321,12 +369,27 @@ Safe Function ProjectBuildRequest ParseProjectBuildRequest(string[] args, string
             }
             Else
             {
+                request.Overrides.LTOExplicit = true;
                 request.Overrides.LTO = argument == "--lto" ? "full" : IO.Text.ToLower(IO.Text.Slice(argument, 6, IO.Text.Length(argument) - 6));
                 If (request.Overrides.LTO == "on" || IO.Text.IsEmpty(request.Overrides.LTO)) request.Overrides.LTO = "full";
                 If (request.Overrides.LTO == "none") request.Overrides.LTO = "off";
                 If (request.Overrides.LTO != "off" && request.Overrides.LTO != "full" && request.Overrides.LTO != "thin")
                 { request.Error = "unknown lto mode: " + request.Overrides.LTO; Return request; }
             }
+            index = index + 1;
+            Continue;
+        }
+        If (argument == "--reload-info")
+        {
+            If (request.VmAction != "build")
+            { request.ErrorCode = 2; request.Error = "unknown option: " + argument; Return request; }
+            request.ReloadInfo = true;
+            index = index + 1;
+            Continue;
+        }
+        If (argument == "--strict-null" && request.VmAction != "disasm")
+        {
+            request.Overrides.StrictNull = true;
             index = index + 1;
             Continue;
         }
@@ -343,32 +406,31 @@ Safe Function ProjectBuildRequest ParseProjectBuildRequest(string[] args, string
             index = index + 1;
             Continue;
         }
+        bool diagnosticOption = argument == "--color" || argument == "--lang" ||
+            argument == "--locale-file" || argument == "--warn-level" || argument == "--dump-locale-en";
         If (argument == "--project" || argument == "--profile" ||
             argument == "-o" || argument == "--output" || argument == "--emit" ||
             argument == "--target" || argument == "--pkg-root" ||
             argument == "--stdpkg-root" || argument == "-L" ||
             argument == "--lib-dir" || argument == "-l" || argument == "--lib" ||
             argument == "--link-file" || argument == "--link-root" || argument == "--link-arg" ||
-            argument == "--vm-path" || argument == "--listing" ||
+            argument == "--vm-path" || argument == "--listing" || argument == "--reload-designer" ||
             argument == "--kind" || argument == "--env" || argument == "--runtime" ||
             argument == "--panic" || argument == "--entry" || argument == "--crt" ||
             argument == "--link-script" || argument == "--linker" || argument == "--linker-path" ||
-            argument == "--color" || argument == "--lang" || argument == "--locale-file" ||
-            argument == "--warn-level" || argument == "--dump-locale-en")
+            diagnosticOption)
         {
             If ((request.VmAction == "disasm" && argument != "--vm-path") ||
                 ((request.VmAction == "build" || request.VmAction == "pack") &&
                     (argument == "--warn-level" || argument == "--dump-locale-en")) ||
                 ((request.RunAfterBuild || request.Backend == "VM") && argument == "--dump-locale-en"))
             { request.ErrorCode = 2; request.Error = "unknown option: " + argument; Return request; }
-            bool diagnosticOption = argument == "--color" || argument == "--lang" ||
-                argument == "--locale-file" || argument == "--warn-level" || argument == "--dump-locale-en";
             If (request.Backend == "VM" && !diagnosticOption && !VmAllowsValueOption(request.VmAction, argument))
             {
                 request.ErrorCode = 2; request.Error = "unknown option: " + argument;
                 Return request;
             }
-            If (request.Backend != "VM" && (argument == "--vm-path" || argument == "--listing"))
+            If (request.Backend != "VM" && (argument == "--vm-path" || argument == "--listing" || argument == "--reload-designer"))
             {
                 request.ErrorCode = 2; request.Error = "unknown option: " + argument;
                 Return request;
@@ -392,6 +454,7 @@ Safe Function ProjectBuildRequest ParseProjectBuildRequest(string[] args, string
             ElseIf (argument == "--target") request.Target = value;
             ElseIf (argument == "--vm-path") request.VmPath = value;
             ElseIf (argument == "--listing") request.Listing = value;
+            ElseIf (argument == "--reload-designer") request.ReloadDesigner = value;
             ElseIf (argument == "--color")
             {
                 request.Color = IO.Text.ToLower(value);
@@ -587,7 +650,7 @@ Safe Function ProjectBuildRequest ParseMetricsRequest(string[] args)
         bool valueOption = argument == "--project" || argument == "--profile" || argument == "--target" ||
             argument == "-o" || argument == "--output" || argument == "--pkg-root" || argument == "--stdpkg-root" ||
             argument == "--color" || argument == "--lang" || argument == "--locale-file" || argument == "--warn-level";
-        bool flag = argument == "--time" || argument == "--no-module-discovery" || argument == "--Werror";
+        bool flag = argument == "--time" || argument == "--strict-null" || argument == "--no-module-discovery" || argument == "--Werror";
         If (valueOption)
         {
             If (index + 1 >= args.Length()) { options.Error = "missing value for " + argument; options.ErrorCode = 2; Return options; }
@@ -625,6 +688,7 @@ Safe Function void AppendOverrides(list destination, list source, bool paths)
 Safe Function void ApplyBuildOverrides(CompileSession session, ProjectBuildRequest request)
 {
     If (!request.AutoDiscovery) session.Profile.AutoDiscovery = false;
+    If (request.Overrides.StrictNull) session.Profile.StrictNull = true;
     ProjectProfileConfig profile = session.Profile;
     ProjectProfileConfig value = request.Overrides;
     If (value.EnvironmentExplicit) { profile.Environment = value.Environment; profile.EnvironmentExplicit = true; }
@@ -638,7 +702,18 @@ Safe Function void ApplyBuildOverrides(CompileSession session, ProjectBuildReque
     If (!IO.Text.IsEmpty(value.LinkScript)) profile.LinkScript = IO.Kinal.Compiler.Source.SourcePath.Canonical(value.LinkScript);
     If (value.NoCRT) profile.NoCRT = true;
     If (value.NoDefaultLibs) profile.NoDefaultLibs = true;
-    profile.LTO = value.LTO;
+    If (value.LTOExplicit) profile.LTO = value.LTO;
+    If (value.Optimization != "") profile.Optimization = value.Optimization;
+    If (value.CPU != "") profile.CPU = value.CPU;
+    If (value.FastMathExplicit) profile.FastMath = value.FastMath;
+    If (value.StripExplicit) profile.Strip = value.Strip;
+    If (value.OptReportExplicit) profile.OptReport = value.OptReport;
+    If (value.PgoExplicit)
+    {
+        profile.PgoGenerate = value.PgoGenerate;
+        profile.PgoUse = value.PgoUse == "" ? "" : IO.Kinal.Compiler.Source.SourcePath.Canonical(value.PgoUse);
+    }
+    ElseIf (profile.PgoUse != "") profile.PgoUse = session.Project.ResolvePath(profile.PgoUse);
     profile.ShowLink = value.ShowLink || request.Trace;
     profile.ShowLinkSearch = value.ShowLinkSearch;
     If (!request.SuperloopExplicit && profile.SuperloopExplicit) request.EnableSuperloop = profile.Superloop;
@@ -718,14 +793,16 @@ Safe Function void LoadSourceBuildRequest(CompileSession session, ProjectBuildRe
             }
         }
         ProjectSourceProbe first = session.BuildProjectProbes();
+        ProjectReachability reachable = New ProjectReachability(first);
         index = 0;
         While (index < request.Sources.Count())
         {
             ProjectSourceProbe selected = session.FindProjectProbe(first,
                 [string](request.Sources.Fetch(index)));
-            If (selected != null) session.SelectReachableProjectSources(first, selected);
+            reachable.SelectEntry(selected);
             index = index + 1;
         }
+        reachable.FollowImports();
         ProjectSourceProbe probe = first;
         While (probe != null)
         {
@@ -823,6 +900,13 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         IO.Kinal.Compiler.Driver.CliOutput.Line("bytecode and listing output paths must differ");
         Return 1;
     }
+    If (request.ReloadInfo && request.Listing != "" &&
+        IO.Kinal.Compiler.Source.SourcePath.Canonical(output + ".abi") ==
+            IO.Kinal.Compiler.Source.SourcePath.Canonical(request.Listing))
+    {
+        IO.Kinal.Compiler.Driver.CliOutput.Line("hot reload metadata and listing output paths must differ");
+        Return 1;
+    }
     string directory = IO.Path.Directory(output);
     If (!IO.Text.IsEmpty(directory) && !IO.Directory.Ensure(directory))
     {
@@ -848,6 +932,7 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         int codegenStarted = IO.Time.GetTick();
         KncBackend knc = New KncBackend(semantics);
         knc.EnableSuperloop = request.EnableSuperloop;
+        knc.IncludeStudioLayout = request.ReloadDesigner != "";
         If (!knc.Emit(output))
         {
             IO.Kinal.Compiler.Driver.CliOutput.Line("bytecode backend failed: " + knc.Error);
@@ -858,6 +943,11 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         If (!IO.Text.IsEmpty(request.Listing) && !knc.EmitListing(request.Listing))
         {
             IO.Kinal.Compiler.Driver.CliOutput.Line("bytecode listing failed: " + knc.Error);
+            Return 1;
+        }
+        If (request.ReloadInfo && !IO.File.WriteAllText(output + ".abi", knc.ReloadMetadata()))
+        {
+            IO.Kinal.Compiler.Driver.CliOutput.Line("failed to write hot reload metadata");
             Return 1;
         }
         Return 0;
@@ -888,6 +978,7 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         Return IO.File.WriteAllText(output, IO.Text.Join(lines, "\n")) ? 0 : 1;
     }
     NativeLinker linker = New NativeLinker(session, semantics, request.KeepTemps);
+    linker.ReportOutput = request.RunAfterBuild ? "kinal-run" : output;
     list objects = list.Create();
     int result = 0;
     If (semantics != null)
@@ -911,20 +1002,22 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         bool emitted = false;
         string backendOutput = request.Mode == "build" ? output + session.Target.ObjectSuffix() : output;
         If (request.Mode == "build") linker.TemporaryFiles.Add(backendOutput);
+        bool optimize = session.Profile.UsesOptimizer();
         bool viaIr = session.Profile.LTO != "off" || session.Profile.ArtifactKind == "shared" ||
             (session.Profile.ArtifactKind == "static" && session.IsFreestanding());
         // Native link inputs may need the complete runtime symbol set, but the
         // linker can consume the same optimized bitcode in either case.
-        If (request.Mode == "build" && !request.KeepTemps && !session.IsFreestanding() &&
+        If (!optimize && request.Mode == "build" && !request.KeepTemps && !session.IsFreestanding() &&
             session.Profile.ArtifactKind == "exe" && session.Profile.LTO == "full" &&
             session.Target.OS == 1 && session.Target.IsHost() && session.Target.Architecture == IO.Host.Arch.X64)
             emitted = backend.EmitFullLtoBitcode(backendOutput);
-        ElseIf (viaIr && (request.Mode == "build" || request.Mode == "build-object"))
+        ElseIf (optimize || (viaIr && (request.Mode == "build" || request.Mode == "build-object")))
         {
             string ir = output + ".backend.ll";
             linker.TemporaryFiles.Add(ir);
             If (backend.EmitIr(ir))
-                emitted = linker.CompileIntermediate(ir, backendOutput, "build-object") == 0;
+                emitted = linker.CompileIntermediate(ir, backendOutput,
+                    request.Mode == "build" ? "build-object" : request.Mode) == 0;
         }
         ElseIf (request.Mode == "build-object" || request.Mode == "build") emitted = backend.EmitObject(backendOutput);
         ElseIf (request.Mode == "build-asm") emitted = backend.EmitAssembly(output);
@@ -958,6 +1051,7 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         If (request.Trace) IO.Kinal.Compiler.Driver.CliOutput.Line("[Trace] link:start");
         int linkStarted = IO.Time.GetTick();
         result = linker.Link(output, objects);
+        If (result == 0 && session.Profile.Strip) result = linker.StripBinary(output);
         request.LinkMillis = IO.Time.GetTick() - linkStarted;
         If (result == 0 && request.Trace) IO.Kinal.Compiler.Driver.CliOutput.Line("[Trace] link:ok");
         If (result != 0) IO.Kinal.Compiler.Driver.CliOutput.Line("native link failed");
@@ -992,6 +1086,11 @@ Trusted Function int CompileProject(ProjectBuildRequest request)
     session.FrontendMode = request.Mode;
     session.RequestedTarget = request.Target;
     session.RequestedBackend = request.Backend;
+    If (request.ReloadDesigner != "" && (!request.ReloadInfo || IO.Text.IsEmpty(request.Manifest)))
+    {
+        IO.Kinal.Compiler.Driver.CliOutput.Line("--reload-designer requires a project and --reload-info");
+        Return 1;
+    }
     If (IO.Text.IsEmpty(request.Manifest)) LoadSourceBuildRequest(session, request);
     Else
     {
@@ -1028,7 +1127,23 @@ Trusted Function int CompileProject(ProjectBuildRequest request)
                 If (!session.SourcePaths.Contains(session.Profile.Entry))
                     session.ReportProject("Entry source not selected", session.Profile.Entry);
             }
-            If (!session.HasErrors() && session.ValidateProfile()) session.ParseProject();
+            If (!session.HasErrors() && session.ValidateProfile())
+            {
+                If (request.ReloadDesigner != "")
+                {
+                    string designer = session.Project.ResolvePath("src/MainForm.Designer.kn");
+                    string snapshot = IO.File.ReadAllText(request.ReloadDesigner);
+                    If (snapshot == null || !session.SourcePaths.Contains(designer))
+                    {
+                        IO.Kinal.Compiler.Driver.CliOutput.Line("Cannot load the Studio designer snapshot");
+                        Return 1;
+                    }
+                    session.Sources.Remember(IO.Kinal.Compiler.Source.SourceFile.FromText(designer, snapshot));
+                    // RequireUnit may already have probed the original disk source.
+                    session.ProjectProbeCache.Remove(designer);
+                }
+                session.ParseProject();
+            }
             int explicitIndex = 0;
             While (!session.HasErrors() && explicitIndex < request.Sources.Count())
             {
@@ -1036,6 +1151,25 @@ Trusted Function int CompileProject(ProjectBuildRequest request)
                 If (!SessionContainsSource(session, path)) session.ParseFile(path);
                 explicitIndex = explicitIndex + 1;
             }
+        }
+    }
+    If (!session.HasErrors() && request.Mode != "metrics")
+    {
+        If (session.Profile.PgoUse != "" && !IO.File.Exists(session.Profile.PgoUse))
+            session.ReportProject("Profile data not found", session.Profile.PgoUse);
+        If (request.Mode != "build" && request.Mode != "build-check" &&
+            (session.Profile.Strip || session.Profile.PgoGenerate))
+            session.ReportProject("Unsupported project option", "strip and PGO generation require a linked output");
+        If (request.Intermediates.Count() > 0 && session.Profile.UsesOptimizer())
+        {
+            bool hasIR = false;
+            For (int item = 0; item < request.Intermediates.Count(); item++)
+                If (IO.Text.ToLower(IO.Path.Extension([string](request.Intermediates.Fetch(item)))) == "ll")
+                    hasIR = true;
+            If (!hasIR && request.Sources.Count() == 0 && request.Manifest == "")
+                session.ReportProject("Unsupported project option", "optimization requires Kinal or LLVM IR input");
+            If (hasIR && session.Profile.FastMath)
+                session.ReportProject("Unsupported project option", "fast math requires Kinal source inputs");
         }
     }
     If (!session.HasErrors() && request.RunAfterBuild &&
@@ -1057,6 +1191,7 @@ Trusted Function int CompileProject(ProjectBuildRequest request)
         string entryPath = session.Project.ResolvePath(session.Profile.Entry);
         If (!session.HasErrors()) PrepareProjectDependencies(session, entryPath);
     }
+    If (!session.HasErrors()) session.ExpandTemplates();
     int parseMillis = IO.Time.GetTick() - started;
     int semaStarted = IO.Time.GetTick();
     MetricReport metrics = null;
@@ -1482,9 +1617,14 @@ Safe Function int Run(string[] args)
         CompileSession session = New CompileSession();
         ProjectBuildRequest request = New ProjectBuildRequest("build-check");
         request.AutoDiscovery = command == "check-source-auto";
-        For (int index = 1; index < args.Length(); index++) request.Sources.Add(args[index]);
+        For (int index = 1; index < args.Length(); index++)
+        {
+            If (args[index] == "--strict-null") request.Overrides.StrictNull = true;
+            Else request.Sources.Add(args[index]);
+        }
+        If (request.Sources.Count() == 0) Return 2;
         LoadSourceBuildRequest(session, request);
-        If (!session.HasErrors()) PrepareProjectDependencies(session, args[1]);
+        If (!session.HasErrors()) PrepareProjectDependencies(session, [string](request.Sources.Fetch(0)));
         SemanticCompilation semantics = null;
         If (!session.HasErrors())
         {
@@ -1522,6 +1662,7 @@ Safe Function int Run(string[] args)
         If (command == "project-ast" || command == "check" || command == "symbols")
         {
             session.ParseProject();
+            If (command == "project-ast" && !session.HasErrors()) session.ExpandTemplates(true);
             IO.Kinal.Compiler.Core.Diagnostics.PrintAll(session.Diagnostics);
             If (session.HasErrors()) Return 1;
             If (command == "check" || command == "symbols")
@@ -1571,14 +1712,18 @@ Safe Function int Run(string[] args)
             If (command == "tokens") IO.Kinal.Compiler.Driver.CliOutput.Line(IO.Kinal.Compiler.Lex.Token.MachineDump(token));
             i = i + 1;
         }
-        If (!IO.Kinal.Compiler.Core.Diagnostics.HasAny(diagnostics) && command == "parse")
+        If (!IO.Kinal.Compiler.Core.Diagnostics.HasAny(diagnostics) && (command == "parse" || command == "ast"))
         {
-            IO.Kinal.Compiler.Syntax.Parser.Validate(source, tokens, diagnostics);
-        }
-        If (!IO.Kinal.Compiler.Core.Diagnostics.HasAny(diagnostics) && command == "ast")
-        {
-            SyntaxTree tree = IO.Kinal.Compiler.Syntax.Parser.Build(source, tokens, diagnostics);
-            If (tree != null) IO.Kinal.Compiler.Driver.CliOutput.Line(tree.Summary());
+            SyntaxTree tree = IO.Kinal.Compiler.Syntax.Parser.Build(source,tokens,diagnostics,false,true);
+            If (tree != null && tree.DeferredTemplates)
+            {
+                CompileSession single = New CompileSession();
+                single.Diagnostics = diagnostics;
+                single.AddUnit(New CompilationUnit(source,tokens,tree));
+                single.ExpandTemplates(true);
+                tree = single.FirstUnit.Syntax;
+            }
+            If (command == "ast" && tree != null) IO.Kinal.Compiler.Driver.CliOutput.Line(tree.Summary());
         }
         IO.Kinal.Compiler.Core.Diagnostics.PrintAll(diagnostics);
         Return IO.Kinal.Compiler.Core.Diagnostics.HasAny(diagnostics) ? 1 : 0;

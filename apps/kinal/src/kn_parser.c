@@ -901,23 +901,20 @@ static void parser_leave_stmt(Parser *p)
 }
 
 
+static bool match_contextual(Parser *p, const char *text);
+
 #include "parser/kn_parser_type_expr.inc"
 #include "parser/kn_parser_stmt.inc"
 #include "parser/kn_parser_decl.inc"
 
-void parse_program(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
-                   InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals)
+#include "parser/kn_parser_generics.inc"
+
+static const char *parse_tokens(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
+                         InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals,
+                         GenTokens stream, int headers_only)
 {
-    Lexer l;
-    lex_init(&l, src ? src->text : "");
-    Token *toks = 0;
-    int count = 0, cap = 0;
-    for (;;)
-    {
-        Token t = lex_next(&l);
-        tok_push(&toks, &count, &cap, t);
-        if (t.type == TOK_EOF) break;
-    }
+    Token *toks=stream.p;
+    int count=stream.n, cap=stream.cap;
     int has_unsafe_alias = 0;
     preprocess_unsafe_aliases(src, &toks, &count, &cap, &has_unsafe_alias);
     Parser p;
@@ -963,6 +960,7 @@ void parse_program(const KnSource *src, MetaList *metas, FuncList *funcs, Import
         else
             parse_alias(&p, imports);
     }
+    if (headers_only) return p.unit_name;
 
     while (cur(&p)->type != TOK_EOF)
     {
@@ -1104,7 +1102,66 @@ void parse_program(const KnSource *src, MetaList *metas, FuncList *funcs, Import
         f.attrs = attrs;
         funclist_push(funcs, f);
     }
+    return p.unit_name;
 }
 
+void kn_parse_unit(KnTemplateBatch **pending, const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports,
+                   ClassList *classes, InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals)
+{
+    Lexer l;
+    lex_init(&l, src ? src->text : "");
+    GenTokens tokens={0};
+    for (;;)
+    {
+        Token t=lex_next(&l);
+        gen_push(&tokens,t);
+        if (t.type==TOK_EOF) break;
+    }
+    // Once a file is delayed, keep later declarations in source order too.
+    // In particular, global initialization follows the original unit order.
+    int candidate=gen_candidate(tokens);
+    // Keep the source set intact for semantic specialization rounds.
+    int defer=1;
+    if (defer)
+    {
+        if (!*pending)
+        {
+            *pending=(KnTemplateBatch *)kn_malloc(sizeof(KnTemplateBatch));
+            kn_memset(*pending,0,sizeof(KnTemplateBatch));
+        }
+        gen_include(*pending,src,tokens,candidate);
+    }
+    int before = imports ? imports->count : 0;
+    const char *unit=parse_tokens(src,metas,funcs,imports,classes,interfaces,structs,enums,globals,tokens,defer);
+    GenFile *file = (*pending)->last;
+    file->unit = unit;
+    for (int i = before; imports && i < imports->count; ++i)
+        importlist_push(&file->imports, imports->items[i]);
+}
 
+void kn_parse_instances(KnTemplateBatch *pending, MetaList *metas, FuncList *funcs, ClassList *classes,
+                        InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals)
+{
+    if (!pending) return;
+    gen_expand(pending);
+    if (metas)
+    {
+        metas->bounds=pending->bounds;
+        metas->templates=pending;
+    }
+    for (GenFile *file=pending->first; file && !pending->failed; file=file->next)
+    {
+        ImportList prologue={0};
+        GenTokens stream=file->candidate ? file->output : file->input;
+        parse_tokens(file->src,metas,funcs,&prologue,classes,interfaces,structs,enums,globals,stream,0);
+        kn_free(prologue.items);
+    }
+}
 
+void parse_program(const KnSource *src, MetaList *metas, FuncList *funcs, ImportList *imports, ClassList *classes,
+                   InterfaceList *interfaces, StructList *structs, EnumList *enums, StmtList *globals)
+{
+    KnTemplateBatch *pending=0;
+    kn_parse_unit(&pending,src,metas,funcs,imports,classes,interfaces,structs,enums,globals);
+    kn_parse_instances(pending,metas,funcs,classes,interfaces,structs,enums,globals);
+}

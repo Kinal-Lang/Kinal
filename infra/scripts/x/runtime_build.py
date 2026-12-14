@@ -752,7 +752,15 @@ def sync_io_json_native_assets(stdpkg_dir: Path, targets: list[str] | None = Non
 def copy_host_linker_tools(stage_linker: Path, llvm_bin: Path) -> None:
     stage_linker.mkdir(parents=True, exist_ok=True)
     host = host_tag()
+    for name in ("clang", "llvm-strip", "llvm-profdata"):
+        tool = llvm_bin / (name + ".exe" if host.startswith("win-") else name)
+        if tool.is_file():
+            shutil.copy2(tool, stage_linker / tool.name)
     if host.startswith("win-"):
+        for lib in (llvm_bin.parent / "lib" / "clang").glob("*/lib/windows/clang_rt.profile-*.lib"):
+            runtime = stage_linker.parent / "runtime" / host
+            runtime.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(lib, runtime / lib.name)
         for name in ("llc.exe", "llvm-mc.exe", "llvm-as.exe", "lld-link.exe", "ld.lld.exe", "lld.exe", "llvm-lib.exe"):
             src = llvm_bin / name
             if src.exists():

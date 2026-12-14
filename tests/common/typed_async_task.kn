@@ -1,0 +1,34 @@
+Unit Tests.TypedAsyncTask;
+Get IO.Async;
+Get IO.Console;
+Get IO.Error;
+
+Async Function int Fail() { Throw "recover"; }
+Async Function int Work(int n) { Return n + 1; }
+Function IO.Async.Task<int> Start() { Return Work(40); }
+Async Function int Consume(IO.Async.Task<int> task)
+{
+    int result = Await task;
+    Return result + 1;
+}
+
+Static Async Function int Main()
+{
+    IO.Async.Task<int> task = Start();
+    int result = Await Consume(task);
+    If (result != 42) Return 1;
+    IO.Async.Task inferred = Work(2);
+    inferred = Work(3);
+    int next = Await inferred;
+    If (next != 4) Return 2;
+    int selected = Await (next == 4 ? Work(7) : Work(3));
+    If (selected != 8) Return 5;
+    Try { int ignored = Await Fail(); Return 3; }
+    Catch (IO.Error error)
+    {
+        Await IO.Async.Yield();
+        If (error.Message != "recover") Return 4;
+    }
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

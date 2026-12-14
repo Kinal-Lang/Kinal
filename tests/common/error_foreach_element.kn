@@ -1,0 +1,7 @@
+Unit Tests.CollectionErrors;
+Static Function int Main()
+{
+    int[] a = {1};
+    Foreach (string s In a) {}
+    Return 0;
+}

@@ -61,6 +61,8 @@ Choose target-appropriate filenames on other platforms. A filename extension alo
 
 ## LTO
 
+Choose link-time optimization with `Build.LTO` or the CLI. Set the [compile-time optimization level](../cli/compiler.md#native-optimization) independently with `Build.Optimization` or a flag such as `-O2`.
+
 `--lto` means full LTO. Explicit modes are `--lto=off` (default), `--lto=full`, and `--lto=thin`.
 
 ```bash

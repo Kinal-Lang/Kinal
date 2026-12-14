@@ -68,6 +68,7 @@ Safe Function void PrepareProjectDependencies(CompileSession session,
         session.ReportProject("Package resolution failed", catalog.Error);
         Return;
     }
+    session.OfficialSources = catalog.OfficialSources;
     If (!session.IsFreestanding()) LoadCatalogRuntimeSources(session, catalog);
     If (!session.HasErrors())
     {

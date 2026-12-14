@@ -15,14 +15,16 @@ Trusted Function bool CheckTextPages(Ctx.ExecutionContext ctx)
     int texts = ctx.NewArray(130, [int](BC.ValueKind.String));
     ctx.ArraySetValue(texts, 63, Ctx.VMValue.FromString(null));
     ctx.ArraySetValue(texts, 64, Ctx.VMValue.FromString("kept"));
+    ctx.ArraySetValue(texts, 65, Ctx.VMValue.FromString(""));
     int copy = ctx.ArrayAddValue(texts, Ctx.VMValue.FromString("last"));
     ctx.ArraySetValue(texts, 63, Ctx.VMValue.FromString(""));
     ctx.ArraySetValue(copy, 64, Ctx.VMValue.FromString(null));
     int root = ctx.Heap.Pin(Ctx.VMValue.FromArray(copy));
     ctx.Heap.Collect(ctx);
-    bool valid = ctx.ArrayGetValue(copy, 62).StringValue == "" &&
+    bool valid = ctx.ArrayGetValue(copy, 62).StringValue == null &&
         ctx.ArrayGetValue(copy, 63).StringValue == null &&
         ctx.ArrayGetValue(copy, 64).StringValue == null &&
+        ctx.ArrayGetValue(copy, 65).StringValue == "" &&
         ctx.ArrayGetValue(copy, 130).StringValue == "last";
     ctx.Heap.Unpin(root);
     Return valid;

@@ -14,6 +14,7 @@ This page records the registered templates. Corrected examples show the supporte
 | `E-SYN-00002` | Unexpected Token | Unexpected token in expression |
 | `W-SYN-00001` | Legacy Array Syntax | Use 'Type[] name' instead of 'Type name[]' |
 | `W-SYN-00002` | Legacy Constructor Syntax | Use 'Constructor(...)' instead of 'Function ClassName(...)' |
+| `W-SYN-00003` | Legacy Default Argument | Omit the argument to use the parameter default or pass default(Type) for the type default |
 | `E-SYN-00003` | Expected '(' | Missing '(' |
 | `E-SYN-00004` | Expected '(' | Missing '(' after Align |
 | `E-SYN-00005` | Expected '(' | Missing '(' after Constructor |
@@ -236,6 +237,12 @@ Class Counter
 Reason: The `Constructor(...)` keyword form is clearer and less likely to be confused with ordinary functions.
 
 Fix: Change the old-style function constructor of the same name to `Constructor`.
+
+---
+
+## W-SYN-00003 — Legacy Default Argument
+
+For `Function int Add(int a, int b = 5)`, the legacy `Add(1, default)` selects `5` and warns. Use `Add(1)` to keep that behavior. `Add(1, default(int))` explicitly passes zero. See [Functions](../../language/functions.md).
 
 ---
 

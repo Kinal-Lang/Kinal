@@ -1,0 +1,36 @@
+Unit Tests.GenericTypes;
+Get IO.Console;
+
+Interface Reader<T> { Function T Read(); }
+Struct Pair<A,B> { A Left; B Right; }
+Class Box<T> By Reader<T>
+{
+    Public T Value;
+    Public Constructor(T value) { This.Value = value; }
+    Public Function T Read() { Return This.Value; }
+    Public Function U Pick<U>(U item) { Return item; }
+}
+Class Converter
+{
+    Public Function T Keep<T>(T value) { Return value; }
+}
+Function T Identity<T>(T value) { Return value; }
+
+Static Function int Main()
+{
+    Box<int> number = New Box<int>(42);
+    Box<string> name = New Box<string>("ok");
+    Reader<int> reader = number;
+    If (reader.Read() != 42 || name.Read() != "ok") Return 1;
+    Pair<int,string> pair;
+    pair.Left = number.Value;
+    pair.Right = name.Value;
+    Box<Box<int>> nested = New Box<Box<int>>(number);
+    If (pair.Left != nested.Value.Read() || pair.Right != "ok") Return 2;
+    If (number.TypeOf() != "Tests.GenericTypes.Box<int>") Return 4;
+    If (nested.TypeOf() != "Tests.GenericTypes.Box<Box<int>>") Return 5;
+    Converter converter = New Converter();
+    If (converter.Keep<int>(3) != 3 || number.Pick<string>("yes") != "yes") Return 3;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

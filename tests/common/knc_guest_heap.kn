@@ -81,7 +81,7 @@ Function bool CheckArrayCopies()
         left[63] != "before" || right[63] != "before" || text[63] != "updated" ||
         text[64] != "middle" || right[64] != "middle" || left[64] != "detached" ||
         left[129] != "end" || text[129] != "end" || right[129] != "last" ||
-        left[130] != "left" || right[130] != "right" || right[128] != "") Return false;
+        left[130] != "left" || right[130] != "right" || right[128] != null) Return false;
 
     bool[65] flags;
     flags[63] = true;

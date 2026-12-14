@@ -76,6 +76,15 @@ Trusted Function u64* ListPayloads(u64* header)
         [u64*]([usize](header[3]));
 }
 
+Trusted Function i32 ListEnsureCapacity(byte* values, int minimum)
+{
+    // Keep a rounded power-of-two allocation within the target address space.
+    If (values == null || minimum < 0 || minimum > 134217728) Return 0;
+    u64* header = ListHeader(values);
+    ListReserve(header, [u64](minimum));
+    Return header[1] >= [u64](minimum) ? [i32](1) : [i32](0);
+}
+
 Trusted Function void ListReserve(u64* header, u64 wanted)
 {
     If (header == null || header[1] >= wanted)
@@ -511,6 +520,14 @@ Trusted Function i32 DictionaryContains(byte* dictionary, string key)
     i32 found = [i32](0);
     DictionaryFindSlot([u64*]([usize](header[2])), header[1], key, &found);
     Return found;
+}
+
+Trusted Function void DictionaryClear(byte* dictionary)
+{
+    u64* header = [u64*](dictionary);
+    If (header == null || header[0] == 0) Return;
+    CollectionMemoryZero([byte*]([usize](header[2])), [usize](header[1]) * 4 * CollectionWordBytes());
+    header[0] = 0;
 }
 
 Trusted Function u64 DictionaryCount(byte* dictionary)

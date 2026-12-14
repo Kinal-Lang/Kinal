@@ -1,0 +1,11 @@
+Unit Tests.CollectionErrors;
+Class BadLength
+{
+    Public Function string Length() { Return "three"; }
+    Public Function int ItemAt(int index) { Return index; }
+}
+Static Function int Main()
+{
+    Foreach (Var value In New BadLength()) {}
+    Return 0;
+}

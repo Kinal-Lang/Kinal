@@ -4,7 +4,23 @@
 not invoke the C compiler, Native backend, LLVM, or an external compiler process.
 `KncModel` owns the bytecode tables, wire-format validation, serialization, and
 readable compiler listing. The emitted revision is KNC2 version 4, including the producer compiler version,
-signed 64-bit integer constants and numeric opcodes 130–138 and register-range calls at 139.
+signed 64-bit integer constants, numeric opcodes 130–138, register-range calls at 139,
+unsigned conversion at 140, `LoadChars` at 141 and `ConcatRange` at 142.
+
+`LoadChars` occupies four bytes (opcode, destination u8, little-endian string index u16).
+The loader records the decoded UTF-8 byte count next to each string, including in
+pools retained across reloads. Each evaluation creates a distinct array handle.
+Reads share immutable bytes. The first write materializes the buffer on that
+handle so aliases see the same edit. Dynamic `ToChars` still uses builtin 22.
+
+`ConcatRange` occupies four bytes (opcode, destination u8, first register u8, count u8).
+The contiguous source range contains at least two string, null, signed integer or
+character registers. Null and NUL characters contribute zero bytes. Conversions
+for other types run before the instruction. The destination may alias a source.
+The native runner measures the pieces and writes into one result buffer. A VM
+running inside another VM uses a text builder. The emitter splits large joins
+to leave registers for operand evaluation. Use a matching runner, embedded VM
+package or pack template for images using opcodes 141 or 142.
 
 ## Pipeline and API
 
@@ -33,9 +49,14 @@ The acceptance corpus exercises:
 
 - Signed and unsigned integer widths, f32/f64 arithmetic and coercions, booleans,
   characters, strings, globals, direct calls, recursion, named/default arguments,
-  and the VM-compatible variadic calling convention
+  and `[Variadic]` functions, methods and constructors. The emitter evaluates
+  `Expand` sources once, packs the trailing array with existing array and loop
+  instructions, then evaluates omitted defaults. The VM receives one array.
 - If, While, For, Foreach, Switch, short circuit, break/continue, and typed
   conditional/Switch expression joins
+- Hosted `New T[count]` checks its length once with 64-bit `ULtInt` and
+  uses `NewArray` plus the existing aggregate default loop. Class indexing
+  and collection traversal arrive as bound method calls and ordinary loops.
 - Arrays, indexed updates, ordinary Package-to-array values, structures and their
   copy semantics, classes, inheritance, interfaces, properties and virtual calls
 - Checked casts and Is patterns, scalar dynamic values, shared captured cells,

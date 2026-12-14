@@ -53,6 +53,11 @@ def check_source_discovery(compiler: Path, stage0: Path, root: Path, out: Path,
             project(explicit)
             invoke("explicit" if explicit else "implicit",
                    ["--project", str(manifest), "--emit", "check", "-o", str(out / f"{label}.kcheck")])
+        project(explicit=True)
+        escaped = manifest.read_text(encoding="utf-8").replace('"test"', r'"test\b\f\0\t\\\""')
+        manifest.write_text(escaped, encoding="utf-8")
+        invoke("escaped-profile", ["--project", str(manifest), "--profile", 'test\b\f0\t\\"',
+                                   "--emit", "check", "-o", str(out / f"{label}.kcheck")])
         invoke("direct", [str(source / "Main.kn"), "--emit", "check", "-o", str(out / f"{label}.kcheck")])
         project()
         binary = out / (label + (".exe" if os.name == "nt" else ""))
@@ -70,6 +75,68 @@ def check_source_discovery(compiler: Path, stage0: Path, root: Path, out: Path,
                                              "-o", str(out / f"{label}.kcheck")], False)
         assert "[Parser]" in failure.stdout + failure.stderr, (label, failure.stdout, failure.stderr)
         broken.unlink()
+    # A dotted import can select several open Units. One sibling closes a cycle,
+    # another brings in its own dependency. A second, unitless entry adds a new branch.
+    # A project syntax error can precede lexical errors later in the stream.
+    malformed = out / "bad-lex.knproj"
+    malformed.write_text("BadProject { Unknown =; } 'ab' 'xy'", encoding="utf-8")
+    failed = subprocess.run([compiler, "project", malformed], cwd=root, capture_output=True, timeout=30)
+    diagnostics = failed.stdout + failed.stderr
+    assert failed.returncode == 1 and diagnostics.count(b"E-SEM-00051") == 2, diagnostics
+    assert b"Expected Project" not in diagnostics, diagnostics
+    checks += 1
+    graph = out / "graph"
+    graph.mkdir(exist_ok=True)
+    for filename, header in {
+        "Main": "Unit App; Get Tree.Leaf.Member;",
+        "Sibling": "Unit App; Get Side;",
+        "Parent": "Unit Tree; Get App;",
+        "Leaf": "Unit Tree.Leaf;",
+        "Side": "Unit Side;",
+        "Second": "Get Extra;",
+        "Extra": "Unit Extra;",
+        "Unrelated": "Unit Tree.Leaflet; Function void Broken( {",
+    }.items():
+        (graph / f"{filename}.kn").write_text(header, encoding="utf-8")
+    graph_project = graph / "kinal.knproj"
+    graph_project.write_text(
+        'Project Graph { DefaultProfile="test"; SourceSet "all" { Roots=["."]; RequireUnit=false; } '
+        'Profile "test" { Source { Entry="Main.kn"; Sets=["all"]; Mode=ReachableUnits; } } }',
+        encoding="utf-8")
+    project_ast = subprocess.run([compiler, "project-ast", graph_project, "test"], cwd=root,
+                                 capture_output=True, text=True, check=True, timeout=60)
+    assert "sources=5" in project_ast.stdout.splitlines(), project_ast.stdout
+    direct_ast = graph / "direct.kast"
+    subprocess.run([compiler, "build", graph / "Main.kn", graph / "Second.kn",
+                    "--emit", "ast", "-o", direct_ast], cwd=root, capture_output=True,
+                   check=True, timeout=60)
+    assert "sources=7" in direct_ast.read_text(encoding="utf-8").splitlines()
+    # An entry with a parser error has still been selected. Its diagnostics belong to the source.
+    (graph / "Main.kn").write_text("Unit App; Function int Main(){ int x = ; Return 0; }", encoding="utf-8")
+    manifest_text = graph_project.read_text(encoding="utf-8")
+    for mode in ("FileOnly", "AllSources", "EntryUnit", "ReachableUnits"):
+        graph_project.write_text(manifest_text.replace("Mode=ReachableUnits", f"Mode={mode}"), encoding="utf-8")
+        failure = subprocess.run([compiler, "build", "--project", graph_project,
+                                  "--emit", "ast", "-o", graph / "error.kast"],
+                                 cwd=root, capture_output=True, timeout=60)
+        message = failure.stdout + failure.stderr
+        assert failure.returncode != 0 and b"[Parser]" in message and b"E-ENT-00006" not in message, (mode, message)
+        checks += 1
+    # Different active profiles can own the same unitless file under different rules.
+    (graph / "Second.kn").write_text("Function int Main(){ Return 0; }", encoding="utf-8")
+    graph_project.write_text(
+        'Project Rules { SourceSet "optional" { Files=["./Second.kn"]; RequireUnit=false; } '
+        'SourceSet "required" { Roots=["."]; Include=["Second.kn"]; RequireUnit=true; } '
+        'Profile "first" { Source { Entry="Second.kn"; Sets=["optional","required"]; Mode=FileOnly; } } '
+        'Profile "second" { Source { Entry="Second.kn"; Sets=["required","optional"]; Mode=FileOnly; } } }',
+        encoding="utf-8")
+    for profile, required in (("first", False), ("second", True)):
+        result = subprocess.run([compiler, "build", "--project", graph_project, "--profile", profile,
+                                 "--emit", "ast", "-o", graph / "profile.kast"],
+                                cwd=root, capture_output=True, timeout=60)
+        assert (result.returncode != 0) == required and (b"Unit required" in result.stderr + result.stdout) == required
+        checks += 1
+    checks += 2
     return {"name": "source_discovery", "ok": True, "checks": checks,
             "bom": True, "same_unit_class": True, "transitive_import": True,
             "unreachable_error_isolated": True, "reachable_error_reported": True}

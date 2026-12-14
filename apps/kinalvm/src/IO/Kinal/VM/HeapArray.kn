@@ -2,6 +2,7 @@ Unit IO.Kinal.VM.Context;
 
 Get Binary By IO.Kinal.VM.Binary;
 Get Bytecode By IO.Kinal.VM.Bytecode;
+Get IO.Runtime;
 
 Function T[] NewPageSlots<T>(int length)
 {
@@ -20,7 +21,6 @@ Class HeapArrayPage
     Public string[] Strings;
     Public VMValue[] Values;
     // Unwritten strings read as "". A set bit distinguishes an explicit null.
-    Public u64 NullStrings;
 
     Public Constructor(bool strings, int length=64)
     {
@@ -34,7 +34,6 @@ Class HeapArrayPage
     {
         int previous = strings ? Strings.Length() : Values.Length();
         HeapArrayPage result = New HeapArrayPage(strings, length < previous ? previous : length);
-        result.NullStrings = NullStrings;
         If (strings)
             For (int i = 0; i < Strings.Length(); i++) result.Strings[i] = Strings[i];
         Else
@@ -48,12 +47,75 @@ Public Class HeapArray
     Public int ElementKind;
     Public int Length;
     Public byte* RawBuffer;
+    Public string LiteralBytes;
     Public bool CaptureEnvironment;
     Private GuestHeap Owner;
     Private HeapArrayPage FirstPage;
     Private list MorePages;
 
     Public Constructor(GuestHeap heap) { Owner = heap; }
+
+    Public Unsafe Function void AllocateBuffer(int width, bool clear)
+    {
+        int length = Length;
+        int kind = ElementKind;
+        If (width > 0 && length > 0)
+        {
+            If ([u64](length) > [u64]([usize](-1)) / [u64](width)) Throw "Invalid primitive VM array size";
+            If (IO.Runtime.IsVM)
+            {
+                int storageKind = kind == [int](Bytecode.ValueKind.Char) ? [int](Bytecode.ValueKind.Int) : kind;
+                any storage = Binary.PrimitiveArray(length, storageKind);
+                If (storageKind == [int](Bytecode.ValueKind.Float))
+                {
+                    float[] elements = [float[]](storage);
+                    RawBuffer = [byte*](&elements[0]);
+                }
+                ElseIf (storageKind == [int](Bytecode.ValueKind.Bool))
+                {
+                    bool[] elements = [bool[]](storage);
+                    RawBuffer = [byte*](&elements[0]);
+                }
+                Else
+                {
+                    int[] elements = [int[]](storage);
+                    RawBuffer = [byte*](&elements[0]);
+                }
+            }
+            Else
+            {
+                usize bytes = [usize](length) * [usize](width);
+                RawBuffer = clear ? Binary.calloc([usize](length), [usize](width)) : Binary.malloc(bytes);
+            }
+            If (RawBuffer == null) Throw "Out of memory while allocating a primitive VM array";
+        }
+    }
+
+    // A literal has an independent guest identity, even while it borrows
+    // immutable UTF-8 bytes. Aliases share the handle and the first write.
+    Public Unsafe Function char ReadCharacter(int index)
+    {
+        If (LiteralBytes != null)
+        {
+            // The caller has already checked the guest index against Length.
+            If (IO.Runtime.IsVM) Return LiteralBytes[index];
+            Return ([char*](LiteralBytes))[index];
+        }
+        Return [char](([int*](RawBuffer))[index]);
+    }
+
+    Public Unsafe Function void WriteCharacter(int index, int value)
+    {
+        If (LiteralBytes != null)
+        {
+            AllocateBuffer(8, false);
+            int* target = [int*](RawBuffer);
+            For (int i = 0; i < Length; i++) target[i] = [int](ReadCharacter(i));
+            LiteralBytes = null;
+            Owner.RecordAllocation(Length * 8);
+        }
+        ([int*](RawBuffer))[index] = value;
+    }
 
     Public Property int PageCount
     {
@@ -95,11 +157,8 @@ Public Class HeapArray
     Public Function string ReadString(int index)
     {
         HeapArrayPage page = PageAt(index >> 6);
-        If (page == null) Return "";
-        int slot = index & 63;
-        string value = page.Strings[slot];
-        If (value != null || (page.NullStrings & ([u64](1) << slot)) != [u64](0)) Return value;
-        Return "";
+        If (page == null) Return null;
+        Return page.Strings[index & 63];
     }
 
     Private Function VMValue StoredValue(int index)
@@ -118,9 +177,6 @@ Public Class HeapArray
     {
         HeapArrayPage page = WritablePage(index);
         int slot = index & 63;
-        u64 mask = [u64](1) << slot;
-        If (value == null) page.NullStrings = page.NullStrings | mask;
-        Else page.NullStrings = page.NullStrings & ~mask;
         page.Strings[slot] = value;
     }
     Public Function void WriteValue(int index, VMValue value)
@@ -152,7 +208,7 @@ Public Class HeapArray
         Switch(ElementKind)
         {
             Case([int](Bytecode.ValueKind.Int))    { frame.SetInt(dst, ([int*](RawBuffer))[index]); }
-            Case([int](Bytecode.ValueKind.Char))   { frame.SetChar(dst, [char](([int*](RawBuffer))[index])); }
+            Case([int](Bytecode.ValueKind.Char))   { frame.SetChar(dst, ReadCharacter(index)); }
             Case([int](Bytecode.ValueKind.Float))  { frame.SetFloat(dst, ([float*](RawBuffer))[index]); }
             Case([int](Bytecode.ValueKind.Bool))   { frame.SetBool(dst, ([bool*](RawBuffer))[index]); }
             Case([int](Bytecode.ValueKind.String)) { frame.SetString(dst, ReadString(index)); }
@@ -175,10 +231,10 @@ Public Class HeapArray
         Switch(ElementKind)
         {
             Case([int](Bytecode.ValueKind.Int))    { ([int*](RawBuffer))[index] = frame.GetInt(src); }
-            Case([int](Bytecode.ValueKind.Char))   { ([int*](RawBuffer))[index] = [int](frame.GetChar(src)); }
+            Case([int](Bytecode.ValueKind.Char))   { WriteCharacter(index, [int](frame.GetChar(src))); }
             Case([int](Bytecode.ValueKind.Float))  { ([float*](RawBuffer))[index] = frame.GetFloat(src); }
             Case([int](Bytecode.ValueKind.Bool))   { ([bool*](RawBuffer))[index] = frame.GetBool(src); }
-            Case([int](Bytecode.ValueKind.String)) { WriteString(index, frame.GetString(src)); }
+            Case([int](Bytecode.ValueKind.String)) { WriteString(index, frame.GetNullableString(src)); }
             Case(default)                          { WriteValue(index, frame.ExportValue(src)); }
         }
     }
@@ -186,7 +242,7 @@ Public Class HeapArray
     Public Trusted Function void ReleaseBuffer()
     {
         If (RawBuffer == null) Return;
-        Binary.free(RawBuffer);
+        If (IO.Runtime.IsNative) Binary.free(RawBuffer);
         RawBuffer = null;
         Length = 0;
     }

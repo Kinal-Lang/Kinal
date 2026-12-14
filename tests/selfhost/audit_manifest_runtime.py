@@ -22,7 +22,7 @@ from audit_manifest_native import (
 )
 
 
-EXPECTED_HOST_RUNTIME_CASES = {"windows": 198, "linux": 196, "macos": 194}
+EXPECTED_HOST_RUNTIME_CASES = {"windows": 225, "linux": 223, "macos": 221}
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 

@@ -1,0 +1,59 @@
+Unit IO.Tests.CollectionProtocol;
+Get IO.Console;
+Get IO.Collections;
+
+Class Entry { Public int Value; }
+
+Class Table
+{
+    Public int Offset;
+    Public Function int Length() { Return 4; }
+    Public Function int ItemAt(int i) { Return This.Offset + i; }
+    Public Function int Fetch(string key) { Return This.Offset + key.Length(); }
+    Public Function void Store(string key, int value) { This.Offset = value + key.Length(); }
+}
+
+int Calls;
+Function Table Source(Table table) { Calls = Calls + 1; Return table; }
+Function string Key() { Calls = Calls + 1; Return "x"; }
+Function int Value() { Calls = Calls + 1; Return 4; }
+
+Static Function int Main()
+{
+    Table table = New Table();
+    Source(table)[Key()] = Value();
+    If (Calls != 3 || table.Offset != 5) Return 1;
+    int n = Source(table)[Key()];
+    If (Calls != 5 || n != 6) Return 2;
+    int sum = 0;
+    Foreach (Var v In Source(table))
+    {
+        If (v == 6) Continue;
+        If (v == 8) Break;
+        sum = sum + v;
+    }
+    If (Calls != 6 || sum != 12) Return 3;
+
+    List<Entry> entries = New List<Entry>();
+    Dict<Entry,int> byIdentity = New Dict<Entry,int>();
+    For (int i = 0; i < 40; i++)
+    {
+        Entry item = New Entry();
+        item.Value = i;
+        entries.Add(item);
+        byIdentity[item] = i;
+    }
+    For (int i = 1; i < 40; i = i + 2)
+        If (!byIdentity.Remove(entries[i])) Return 4;
+    Foreach (Var key In byIdentity)
+        If (key.Value % 2 != 0 || byIdentity[key] != key.Value) Return 5;
+    If (byIdentity.Count() != 20) Return 6;
+
+    List<int[]> jagged = New List<int[]>();
+    int[] first = New int[2];
+    first[1] = 42;
+    jagged.Add(first);
+    If (jagged[0][1] != 42) Return 7;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

@@ -22,7 +22,7 @@ Standard escape sequences:
 | `\\` | Backslash |
 | `\"` | Double quote |
 | `\'` | Single quote |
-| `\0` | Null character |
+| `\0` | Character literals only. Use `byte[]` for binary data. |
 
 ## String Prefixes
 
@@ -67,33 +67,41 @@ Equivalent alias: `[format]`
 
 ### `[c]`/`[chars]` — Char Array
 
-Converts a string literal to a `char[]` array:
+A literal with known contents produces a writable `char[N]`. The bound is the UTF-8 byte count after escape decoding and interpolation. It excludes the terminating NUL. An empty literal has type `char[0]`. A declaration with a larger bound fills the remaining slots with zero. A smaller bound is an error.
 
 ```kinal
-char[] chars = [c]"abc";
-Console.PrintLine(chars.Length());  // 3
-Console.PrintLine(chars[0]);        // a
-Console.PrintLine(chars[2]);        // c
+Var bytes = [c]"abc";                // char[3]
+char[3] snow = [chars]"雪";          // E9 9B AA
+char[5] padded = [c]"abc";           // a b c 0 0
+char[] view = bytes;                 // shares storage with bytes
+view[0] = 'X';
+Var fresh = [c]"abc";                // fresh[0] is still 'a'
 ```
 
-Equivalent alias: `[chars]`
+Strings are immutable. To edit a byte, use a character array. `text.ToChars()` and `IO.Type.string.ToChars(text)` always have type `char[]`, even for a literal. A `Const` array binding still allows element writes.
 
 ### Combining Prefixes
 
-Prefixes combine feature flags; raw decoding, interpolation and char-array materialization are not a general left-to-right transformation pipeline:
+Prefix order is interchangeable. Raw mode controls backslash handling, formatted mode evaluates placeholders, and the character prefix uses the resulting bytes.
 
 ```kinal
-int val = 7;
-// First format, then convert to char array
-Var chars = [f][c]"z={val}";
-// Equivalent to [f]"z={val}" → "z=7", then [c]"z=7" → ['z','=','7']
-Console.PrintLine(chars.Length());  // 3
-
-// First apply raw, then convert to char array
-Var rawChars = [chars][raw]"\n";
-// [raw]"\n" → "\n" (two characters: \ and n), then [chars] → ['\','n']
-Console.PrintLine(rawChars.Length()); // 2
+Var raw = [chars][raw]"\n";          // char[2], backslash and n
+Var line = [c]"\n";                  // char[1], newline
+Const int n = 7;
+Var known = [f][c]"z={n}";           // char[3]
+Function char[] Label(int value)
+{
+    Return [chars][format]"z={value}";  // runtime text, char[]
+}
 ```
+
+### Compile-time evaluation
+
+The compiler folds constant string concatenation, known lengths, in-range constant byte reads and conversions to character arrays before Native or VM code generation. No optimization flag is required. For example, `[c]"a雪".Length()` becomes `4` and `[c]"abc".Index(1)` becomes `'b'`. Out-of-range array reads still raise a catchable error when executed.
+
+Interpolation can use strings, characters, booleans, integer literals, simple integer arithmetic and known `Const` values. A `Const` initialized by a runtime call still requires evaluation. Dynamic expressions run once in source order. Floating-point formatting stays on the runtime path.
+
+Native code can read a private, read-only array directly from constant storage. Writes, aliases, address taking and escaping values retain independent writable storage for each evaluation. KinalVM gives each evaluation its own array handle and copies the bytes on the first write. See [bytecode compatibility](../cli/vm.md#bytecode-compatibility) when distributing KNC files.
 
 ## String Concatenation
 
@@ -115,6 +123,10 @@ Or use a format string:
 ```kinal
 string msg = [f]"The number is: {n}";
 ```
+
+The self-hosted compiler evaluates operands once, from left to right. For string variables, `[f]"{a}{b}"` and `a + b` each perform one concatenation. A single `[f]"{a}"` yields an empty string when `a` is null.
+
+For longer expressions such as `[f]"{name}.{index}"` or `name + "." + [string](index)`, Native and the standard VM can write strings, `int`, `i64` and `char` into one result buffer. Other conversions can still allocate temporary strings. The VM splits very long expressions to fit the available registers. These optimizations work without an optimization flag. For repeated appends across loop iterations, see [IO.Text.Builder](../stdlib/text.md).
 
 ## String Methods
 
@@ -195,4 +207,4 @@ bool b2 = [bool]("true");  // true
 - [IO.Text Standard Library](../stdlib/text.md)
 - [Type System](types.md)
 
-Strings are null-terminated byte sequences in the current Native/runtime interfaces. Length, slicing and indexing operate on bytes, not Unicode scalar values or grapheme clusters; embedded NUL can terminate text for these APIs. ASCII case conversion does not imply Unicode case folding. Raw literals suppress escape decoding, not platform encoding constraints. Borrowed C string pointers and allocation lifetimes are covered by [FFI](ffi.md) and [Memory and Lifetimes](../advanced/memory-management.md).
+Strings are null-terminated byte sequences in the current Native/runtime interfaces. Length, slicing and indexing operate on bytes, not Unicode scalar values or grapheme clusters; the compiler rejects `\0` in ordinary string literals. Both `"\\0"` and `[r]"\0"` preserve the backslash and digit zero. ASCII case conversion does not imply Unicode case folding. Raw literals suppress escape decoding, not platform encoding constraints. Borrowed C string pointers and allocation lifetimes are covered by [FFI](ffi.md) and [Memory and Lifetimes](../advanced/memory-management.md).

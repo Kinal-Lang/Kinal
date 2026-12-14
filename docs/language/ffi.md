@@ -2,6 +2,8 @@
 
 Kinal provides native C ABI integration through `Extern` declarations and runtime-bindable `Delegate` slots. The supported boundary includes explicit scalar/pointer marshalling; it does not cover arbitrary C types, varargs or every aggregate ABI. See [Backend Support](../advanced/backend-support.md) for VM limits.
 
+[Variadic Kinal calls](functions.md) pass a single trailing array. `Expand` changes how that array is assembled. Neither `[Variadic]` nor `Expand` defines a C calling convention. Wrap a C variadic function in a fixed-signature C function before binding it with `Extern` or `Delegate ... By C`.
+
 ## Extern Functions
 
 `Extern` declares an external C function; the calling convention is specified with `By`:
@@ -39,7 +41,7 @@ Kinal `int` remains a 64-bit language value. Passing it to C truncates it to a
 32-bit C `int`; a C `int` result is sign-extended back to Kinal `int`. Prefer
 fixed-width types when the foreign declaration is not literally a C `int`.
 By-value arrays, classes, packages, and structs are not part of FFI v1; pass them
-through pointers. C `_Bool`, C `long`, variadic calls, and platform-specific
+through pointers. C `_Bool`, C `long`, C variadic calls, and platform-specific
 aggregate ABIs require an explicit wrapper when their representation differs from
 the table above.
 
@@ -95,6 +97,8 @@ Unsafe Function void DirectCall()
 ```
 
 ## Delegate Functions (Function Pointer Types)
+
+C ABI delegates require concrete signatures. See [generics](generics.md) for type parameters on `By Kinal` delegates.
 
 `Delegate` is used to declare a **function pointer variable that can be bound at runtime**:
 

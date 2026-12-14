@@ -96,7 +96,7 @@ Freestanding task/exception/allocation support requires target runtime hooks; co
 
 ## Error Handling and Validation
 
-The current Sema rejects Await inside Try/Catch. When recovery is needed, use a supported synchronous Run boundary inside Try/Catch, or structure async work outside the handler region. An Async declaration does not convert failure into a successful result. Validate output and termination on the claimed backend; semantic checking alone does not exercise task scheduling.
+Native async functions can `Await` inside `Try` and `Catch`. Failed tasks propagate to the enclosing handler. Use `IO.Async.Task<int>` for a parameter or return value that carries an integer result. A local `IO.Async.Task work = Fetch(1);` infers its result type from the initializer. Reassignment must preserve that type. A bare `Task` parameter lacks the information needed by `Await`.
 
 ```bash
 kinal run async-demo.kn

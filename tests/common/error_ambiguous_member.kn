@@ -1,0 +1,8 @@
+Unit Tests.AmbiguousMember;
+int Count = 41;
+Class Parent { Public int Count; }
+Class Child By Parent
+{
+    Public Function int Read() { Return Count; }
+}
+Static Function int Main() { Return 0; }

@@ -152,7 +152,9 @@ Enum KncOpCode By u8
     FloatToF32 = 137,
     IntToF32 = 138,
     CallRange = 139,
-    UIntToFloat = 140
+    UIntToFloat = 140,
+    LoadChars = 141,
+    ConcatRange = 142
 }
 
 Enum KncValueKind By u8
@@ -553,6 +555,24 @@ Public Class KncTypeRecord
     }
 }
 
+Struct KncIntegerArray { i64[] Items; }
+Struct KncFloatArray { float[] Items; }
+Struct KncStringArray { string[] Items; }
+
+Class KncConstantTable
+{
+    Public list Values;
+    Public dict Slots;
+    Public int NullSlot;
+
+    Public Safe Constructor()
+    {
+        This.Values = list.Create();
+        This.Slots = dict.Create();
+        This.NullSlot = -1;
+    }
+}
+
 Public Class KncProgram
 {
     Public int EntryFunction;
@@ -563,6 +583,9 @@ Public Class KncProgram
     Public KncTypeRecord[] Types;
     Public KncFunctionRecord[] Functions;
     Public string Error;
+    Private KncConstantTable Integers;
+    Private KncConstantTable Floats;
+    Private KncConstantTable Strings;
 
     Public Safe Constructor()
     {
@@ -597,8 +620,90 @@ Public Class KncProgram
         Return true;
     }
 
+    // During native lowering, accumulate new tables in insertion order. Outside
+    // this interval, Intern updates the publicly mutable arrays immediately.
+    Public Safe Function void BeginConstantBuild()
+    {
+        If (IO.Runtime.IsNative && This.IsValid() && This.Integers == null && This.IntConstants.Length() == 0 &&
+            This.FloatConstants.Length() == 0 && This.StringConstants.Length() == 0)
+        {
+            This.Integers = New KncConstantTable();
+            This.Floats = New KncConstantTable();
+            This.Strings = New KncConstantTable();
+        }
+    }
+
+    Private Safe Function int InternValue(KncConstantTable table, string key, any value)
+    {
+        int existing = key == null ? table.NullSlot : [int](table.Slots.TryFetch(key, -1));
+        If (existing >= 0) Return existing;
+        int index = table.Values.Count();
+        If (!This.RequireTableSlot(index)) Return -1;
+        table.Values.Add(value);
+        If (key == null) table.NullSlot = index;
+        Else table.Slots.Set(key, index);
+        Return index;
+    }
+
+    Public Trusted Function void FinishConstantBuild()
+    {
+        If (This.Integers == null) Return;
+        If (IO.Runtime.IsNative)
+        {
+            int count = This.Integers.Values.Count();
+            If (count < This.Floats.Values.Count()) count = This.Floats.Values.Count();
+            If (count < This.Strings.Values.Count()) count = This.Strings.Values.Count();
+            If (count > 0)
+            {
+                byte* scratch = IO.Kinal.Runtime.Native.HeapAllocate([u64](count) * 8);
+                If (scratch == null) This.Fail("cannot publish KNC constant tables");
+                Else
+                {
+                    This.PublishConstants(scratch);
+                    IO.Kinal.Runtime.Native.HeapFree(scratch);
+                }
+            }
+        }
+        This.Integers = null;
+        This.Floats = null;
+        This.Strings = null;
+    }
+
+    Private Trusted Function void PublishConstants(byte* scratch)
+    {
+        // A typed Array.Add copies the prefix into the active compiler's own
+        // managed heap. The list keeps string references alive across the copy.
+        KncByteSpan prefix;
+        prefix.Address = scratch;
+        i64* words = [i64*](scratch);
+        int n = This.Integers.Values.Count();
+        If (n > 0)
+        {
+            For (int i = 0; i < n; i++) words[i] = [i64](This.Integers.Values.Fetch(i));
+            prefix.Length = [i64](n - 1);
+            This.IntConstants = ([KncIntegerArray*](&prefix))[0].Items.Add(words[n - 1]);
+        }
+        n = This.Floats.Values.Count();
+        If (n > 0)
+        {
+            For (int i = 0; i < n; i++) words[i] = [i64](This.Floats.Values.Fetch(i));
+            prefix.Length = [i64](n - 1);
+            This.FloatConstants = ([KncFloatArray*](&prefix))[0].Items.Add(([float*](scratch))[n - 1]);
+        }
+        n = This.Strings.Values.Count();
+        If (n > 0)
+        {
+            string* strings = [string*](scratch);
+            For (int i = 0; i < n; i++)
+                strings[i] = i == This.Strings.NullSlot ? null : [string](This.Strings.Values.Fetch(i));
+            prefix.Length = [i64](n - 1);
+            This.StringConstants = ([KncStringArray*](&prefix))[0].Items.Add(strings[n - 1]);
+        }
+    }
+
     Public Safe Function int InternInt(i64 value)
     {
+        If (This.Integers != null) Return This.InternValue(This.Integers, [string](value), value);
         int index = 0;
         While (index < This.IntConstants.Length())
         {
@@ -615,6 +720,7 @@ Public Class KncProgram
         // Preserve signed zero and NaN payloads rather than merging by ==.
         u64* valueBits = [u64*](&value);
         u64 bits = valueBits[0];
+        If (This.Floats != null) Return This.InternValue(This.Floats, [string]([i64](bits)), [i64](bits));
         int index = 0;
         While (index < This.FloatConstants.Length())
         {
@@ -630,6 +736,7 @@ Public Class KncProgram
 
     Public Safe Function int InternString(string value)
     {
+        If (This.Strings != null) Return This.InternValue(This.Strings, value, value);
         int index = 0;
         While (index < This.StringConstants.Length())
         {
@@ -669,7 +776,8 @@ Public Class KncProgram
 
     Public Safe Static Function int InstructionSize(int op)
     {
-        If (op < 0 || op > 140) Return 0;
+        If (op < 0 || op > 142) Return 0;
+        If (op == 141 || op == 142) Return 4;
         If (op == 140) Return 3;
         If (op == 139) Return 7;
         If (op == 59 || op == 69) Return 1;
@@ -995,6 +1103,8 @@ Public Class KncProgram
         If (opcode == 138) Return "IntToF32";
         If (opcode == 139) Return "CallRange";
         If (opcode == 140) Return "UIntToFloat";
+        If (opcode == 141) Return "LoadChars";
+        If (opcode == 142) Return "ConcatRange";
         Return "Invalid";
     }
 
@@ -1071,7 +1181,7 @@ Public Class KncProgram
             Return result + " ; " + [string](This.IntConstants[index]);
         If (opcode == 1 && index >= 0 && index < This.FloatConstants.Length())
             Return result + " ; " + [string](This.FloatConstants[index]);
-        If (opcode == 3 && index >= 0 && index < This.StringConstants.Length())
+        If ((opcode == 3 || opcode == 141) && index >= 0 && index < This.StringConstants.Length())
         {
             string text = This.StringConstants[index];
             bool shortened = IO.Text.Length(text) > 64;
@@ -1108,12 +1218,13 @@ Public Class KncProgram
         If (size == 2) Return line + first;
         int b = [int](code[offset + 2]);
         string second = KncProgram.ListingRegister(function, b);
-        If (opcode == 0 || opcode == 1 || opcode == 3 || opcode == 4)
+        If (opcode == 0 || opcode == 1 || opcode == 3 || opcode == 141 || opcode == 4)
             Return line + first + ", " + This.ListingConstant(opcode, KncProgram.ListingU16(code, offset + 2));
         If (opcode == 2) Return line + first + ", " + (b == 0 ? "false" : "true");
         If (opcode == 41) Return line + "@" + [string](KncProgram.ListingU16(code, offset + 1));
         If (opcode == 42 || opcode == 43)
             Return line + first + ", @" + [string](KncProgram.ListingU16(code, offset + 2));
+        If (opcode == 142) Return line + first + ", " + second + " count=" + [string](code[offset + 3]);
         If (opcode == 139)
         {
             int target = KncProgram.ListingU16(code, offset + 3);

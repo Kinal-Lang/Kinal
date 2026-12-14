@@ -2,6 +2,14 @@
 
 这两个 IO.Core Unit 提供文本文件操作和目录发现，需要分别导入实际使用的 Unit。源码实现为 Trusted，Safe 调用方可使用公开接口。Native 和 KinalVM 的文件追加、可选读取行为一致，例如文件缺失时 `ReadIfExists` 返回 null。
 
+## 二进制读写和流
+
+ReadAllBytes(path) 返回 byte[]，保留 NUL，失败抛出 IO.Error。WriteAllBytes(path,data)、AppendBytes(path,data) 返回 bool。WriteAllBytesAtomic(path,data) 和 WriteAllTextAtomic(path,text) 先独占创建同目录临时文件，再替换目标目录项。原子替换会改变文件身份，可能改变权限，不保证断电持久性。
+
+OpenRead、OpenWrite、OpenAppend 接受路径，返回 IO.File.Stream。打开失败抛出 IO.Error。OpenWrite 会截断。Read(count) 返回最多 count 个字节，文件末尾返回空数组，读取失败抛出 IO.Error。Write(data)、Flush()、Seek(offset)、Close() 返回 bool。Position() 返回字节位置或 -1。Seek 使用绝对偏移，追加模式始终写入末尾。使用完毕显式 Close，重复关闭安全。
+
+Copy 拒绝指向同一文件的目标。ReplaceText 遇到读取失败或内嵌 NUL 时返回 false 并保留原文件。DeleteIfExists 仅在删除成功或文件缺失时返回 true。
+
 ## 完整 IO.File API
 
 路径参数均为 string；文本操作使用 NUL 结尾文本，不是任意二进制缓冲区接口。
@@ -13,7 +21,7 @@
 | `Touch(string path)` | `bool` | 必要时创建，不截断已有内容 |
 | `ReadAllText(string path)` | `string` | 读取文本，当前失败后备为空文本 |
 | `ReadFirstLine(string path)` | `string` | 读至首个 LF、NUL 或文件末尾，去掉终止符和行末的一个 CR。读取失败时返回空串。 |
-| `ReadIfExists(string path)` | `string` | 缺失时返回 null，否则读取 |
+| `ReadIfExists(string path)` | `string?` | 缺失时返回 null，否则读取 |
 | `ReadOrDefault(string path, string fallback)` | `string` | 缺失时使用后备值 |
 | `ReadOr(string path, string fallback)` | `string` | ReadOrDefault 别名 |
 | `WriteAllText(string path, string text)` | `bool` | 覆盖写入 |

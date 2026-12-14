@@ -1,5 +1,5 @@
 {
   "platform": "windows",
-  "negative_cases": 96,
+  "negative_cases": 146,
   "unsupported_cases": []
 }

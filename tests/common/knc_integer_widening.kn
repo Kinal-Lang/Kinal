@@ -12,7 +12,7 @@ Function bool CheckUnsigned()
     u8 a = 255;
     u16 b = 65535;
     u32 c = 3000000000;
-    u32 d = -1;
+    u32 d = [u32](-1);
     Return [string]([int](a)) == "255" &&
            [string]([int](b)) == "65535" &&
            [string]([int](c)) == "3000000000" &&

@@ -1,0 +1,27 @@
+Unit Tests.NestedNullableStrings;
+
+Get IO.Console;
+Get IO.Type.string;
+
+Static Function int Main()
+{
+    string value;
+    IO.Console.PrintLine(value.IsNull());
+    IO.Console.PrintLine(IO.Type.string.Equals(value, ""));
+    IO.Console.PrintLine(IO.Type.string.Equals(value, null));
+    IO.Console.PrintLine(IO.Type.string.Length(value));
+    IO.Console.PrintLine(IO.Type.string.ToChars(value).Length());
+    IO.Console.PrintLine((value + value).IsNull());
+    IO.Console.PrintLine("a" + value + "b");
+    IO.Console.PrintLine([int](value));
+    IO.Console.PrintLine([bool](value));
+    IO.Console.PrintLine([int]([char](value)));
+
+    string[] entries = {value};
+    IO.Console.PrintLine(entries[0] == null);
+    entries[0] = "";
+    IO.Console.PrintLine(entries[0].IsNull());
+    entries[0] = value;
+    IO.Console.PrintLine(entries[0] == null);
+    Return 0;
+}

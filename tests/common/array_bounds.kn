@@ -1,0 +1,25 @@
+Unit Tests.CheckedArrays;
+Get IO.Console;
+Get IO.Error;
+
+Function int Read(int[] items, int offset)
+{
+    Return items[offset];
+}
+
+Static Function int Main()
+{
+    int[] values = {21, 42};
+    int[] empty = {};
+    string[2] names;
+    int catches = 0;
+    Try { Read(values, -1); Return 1; } Catch (IO.Error e) { catches++; }
+    Try { Read(values, 2); Return 2; } Catch (IO.Error e) { catches++; }
+    Try { Read(empty, 0); Return 3; } Catch (IO.Error e) { catches++; }
+    Try { values[2] = 4; Return 4; } Catch (IO.Error e) { catches++; }
+    Try { names[2] = "x"; Return 5; } Catch (IO.Error e) { catches++; }
+    Try { values.Index(2); Return 6; } Catch (IO.Error e) { catches++; }
+    If (catches != 6 || Read(values,1) != 42 || names[0] != null) Return 7;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

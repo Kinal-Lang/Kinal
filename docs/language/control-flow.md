@@ -122,7 +122,7 @@ For (Var i = 0; i < 5; i++)
 
 ## Foreach Loop
 
-`Foreach` iterates over arrays and strings without writing the index loop manually.
+Use `Foreach` with arrays, strings, [typed collections](../stdlib/collections.md) and classes that provide the methods below.
 
 ```kinal
 int[] values = {1, 2, 3};
@@ -150,6 +150,27 @@ Foreach (Var value In values)
     IO.Console.PrintLine(value);
 }
 ```
+
+### Iterating a custom collection
+
+`Var` infers the array element type, `char` for a string, or the return type of `ItemAt`. An explicit type must accept that value. A collection class supplies accessible instance methods `int Length()` and `T ItemAt(int index)`.
+
+```kinal
+Class Squares
+{
+    Public Function int Length() { Return 4; }
+    Public Function int ItemAt(int i) { Return i * i; }
+}
+
+Static Function int Main()
+{
+    int total = 0;
+    Foreach (Var n In New Squares()) total = total + n;
+    Return total == 14 ? 0 : 1;
+}
+```
+
+The loop evaluates its source once, starts at zero, calls `Length()` on each condition check and calls `ItemAt(i)` once per iteration. `Continue` advances the index. Avoid adding or removing items during traversal. Lists and sets yield elements. Dictionaries yield keys. Index access uses [Fetch and Store](operators.md) independently.
 
 ## Switch Statement
 
@@ -307,4 +328,4 @@ Static Function int Main()
 - [Block (Code Block Objects)](blocks.md)
 
 
-Compile-time branch elimination still requires syntactically valid inactive code. `Foreach` currently lowers over `Length()` and indexing for arrays/strings; it is not a general list/dict iterator protocol. See [Backend Support](../advanced/backend-support.md) before relying on VM-specific dispatch.
+Compile-time branch elimination still requires syntactically valid inactive code. See [Backend Support](../advanced/backend-support.md) for VM dispatch limits.

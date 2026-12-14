@@ -12,11 +12,21 @@ Get Console By IO.Console;
 
 ## Function Reference
 
+`Print` and `PrintLine` accept zero or more values and insert one space between values. An array passed on its own counts as one value. Use [Expand](../language/functions.md) to print each element or forward a list of arguments.
+
+```kinal
+int[] values = {2, 3};
+IO.Console.PrintLine("items", 1, Expand values, 4);  // items 1 2 3 4
+```
+
 ### PrintLine
 
 Prints a line of content followed by a newline (`\n`).
 
-**Signature:** `PrintLine(any... args) → void` (variadic, Safety: Safe)
+```kinal
+[Variadic]
+Safe Function void PrintLine(any[] values)
+```
 
 ```kinal
 IO.Console.PrintLine("Hello, World!");
@@ -41,7 +51,10 @@ a= 1 , b= true
 
 Prints content **without a newline**.
 
-**Signature:** `Print(any... args) → void` (variadic, Safety: Safe)
+```kinal
+[Variadic]
+Safe Function void Print(any[] values)
+```
 
 ```kinal
 IO.Console.Print("Hello");

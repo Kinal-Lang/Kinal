@@ -13,6 +13,8 @@ typedef enum
 typedef struct
 {
     const char *target_triple;
+    const char *cpu;
+    int fast_math;
     int emit_kind;      // KnCodegenEmit
     int emit_entry;     // 1: emit executable entry wrapper, 0: library/object mode
     int emit_pic;       // 1: emit position-independent code for the current artifact

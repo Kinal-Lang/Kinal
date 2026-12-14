@@ -134,3 +134,41 @@ Extern Unsafe Function i32 ProcessExitCode(byte* handle) By C;
 
 [LinkName("kn_native_process_close")]
 Extern Unsafe Function i32 ProcessClose(byte* handle) By C;
+
+[LinkName("__kn_file_delete_if_exists")]
+Extern Unsafe Function i32 FileDeleteIfExists(string path) By C;
+[LinkName("kn_native_file_append_bytes")]
+Extern Unsafe Function i32 FileAppendBytes(string path, byte* data, u64 size) By C;
+[LinkName("kn_native_file_write_atomic")]
+Extern Unsafe Function i32 FileWriteAtomic(string path, byte* data, u64 size) By C;
+[LinkName("kn_native_stream_open")]
+Extern Unsafe Function byte* StreamOpen(string path, i32 mode) By C;
+[LinkName("kn_native_stream_read")]
+Extern Unsafe Function byte* StreamRead(byte* file, u64 count, u64* size) By C;
+[LinkName("kn_native_stream_write")]
+Extern Unsafe Function i32 StreamWrite(byte* file, byte* data, u64 size) By C;
+[LinkName("kn_native_stream_position")]
+Extern Unsafe Function i64 StreamPosition(byte* file, i64 offset) By C;
+[LinkName("kn_native_stream_flush")]
+Extern Unsafe Function i32 StreamFlush(byte* file) By C;
+[LinkName("kn_native_stream_close")]
+Extern Unsafe Function i32 StreamClose(byte* file) By C;
+[LinkName("kn_native_random_bytes")]
+Extern Unsafe Function byte* RandomBytes(u64 count) By C;
+[LinkName("kn_native_env_read")]
+Extern Unsafe Function char* EnvironmentRead(string name) By C;
+[LinkName("kn_native_env_write")]
+Extern Unsafe Function i32 EnvironmentWrite(string name, string value) By C;
+[LinkName("kn_native_child_start")]
+Extern Unsafe Function byte* ChildStart(string executable, string[] arguments, i32 count,
+                                       string commandLine, string directory) By C;
+[LinkName("kn_native_child_wait")]
+Extern Unsafe Function i32 ChildWait(byte* process, i32 timeout) By C;
+[LinkName("kn_native_child_code")]
+Extern Unsafe Function i32 ChildCode(byte* process) By C;
+[LinkName("kn_native_child_output")]
+Extern Unsafe Function char* ChildOutput(byte* process, i32 channel) By C;
+[LinkName("kn_native_child_terminate")]
+Extern Unsafe Function i32 ChildTerminate(byte* process) By C;
+[LinkName("kn_native_child_close")]
+Extern Unsafe Function void ChildClose(byte* process) By C;

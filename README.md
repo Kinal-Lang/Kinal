@@ -42,9 +42,13 @@ Kinal's goal is simple --
 
 ## Core Features
 
+Moving from 1.0 to 1.1? See the [migration guide](docs/getting-started/upgrading.md).
+
 - **Statically typed** -- compile-time type checking with Var inference for concise, safe code
 - **Three-tier safety** -- Safe / Trusted / Unsafe precisely bound dangerous operations
 - **Native OOP** -- classes, interfaces, virtual methods, generics, with clean syntax
+- **[Typed collections](docs/stdlib/collections.md)** — allocate arrays with `New int[count]`, index lists and dictionaries, and iterate with `Foreach (Var item In items)`
+- **[Variadic calls](docs/language/functions.md)** -- collect values with `[Variadic]` and forward arrays with `Expand`, as in `IO.Console.PrintLine("items", Expand items)`
 - **Dual backends** -- LLVM native compilation and KinalVM bytecode, with explicit backend support limits
 - **Block objects** -- code-block objects with Record labels and explicit range/jump execution
 - **First-class async** -- Native Async/Await with Task runtime support
@@ -138,6 +142,8 @@ See [Build Guide](dev/build.md) for details.
 ---
 
 ## Toolchain
+
+For a Native release, start with `kinal build main.kn -O2 -o app`. Try `-Oz` to reduce code size or add `--lto=thin` for link-time optimization. See [optimization levels, CPU selection, PGO and reports](docs/cli/compiler.md#native-optimization).
 
 | Tool | Description |
 |------|-------------|

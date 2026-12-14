@@ -28,7 +28,7 @@ env:
   ZIG_VERSION: "0.15.2"
   PYTHON_VERSION: "3.12"
   PYTHONUTF8: "1"
-  SEED_TAG: v0.10.0
+  SEED_TAG: v1.0.0
 
 jobs:
   bootstrap:
@@ -152,8 +152,10 @@ jobs:
         run: |
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          # Compare two generations of the current sources. A released seed
+          # is the build input, and predates the current syntax and diagnostics.
           python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap \
-            --stage0 "out/selfhost/stage0-host/kinal$ext" --compiler "out/selfhost/stage3/kinal$ext" --out-dir out/selfhost/tests
+            --stage0 "out/selfhost/stage1/kinal$ext" --compiler "out/selfhost/stage3/kinal$ext" --out-dir out/selfhost/tests
           KINAL_VM_PATH="$PWD/out/selfhost/stage3/kinalvm$ext" python -m unittest discover -s tests -p "test_*.py"
 
       - name: Verify native HTTP client and server

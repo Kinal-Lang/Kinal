@@ -1,10 +1,13 @@
 # Argument Diagnostics
 
-Diagnostics related to functions, methods, constructors, and named arguments.
+See [Functions](../../language/functions.md) for binding rules. The examples below assume `int[] ids = {1, 2};` and these declarations.
 
-This page records the registered templates. Corrected examples show the supported form. A trigger sketch illustrates a rule or parser state and may require surrounding declarations or report an earlier/different diagnostic in the current C compiler.
+```kinal
+Function int Add(int left, int right = 0) { Return left + right; }
 
----
+[Variadic]
+Function int Count(int start = 0, int[] values) { Return start + values.Length(); }
+```
 
 ## Diagnostic Code Index
 
@@ -15,159 +18,63 @@ This page records the registered templates. Corrected examples show the supporte
 | `E-ARG-00003` | Invalid Named Argument | Named arguments are not supported for this callable |
 | `E-ARG-00004` | Invalid Named Argument | Named arguments are not supported for constructors |
 | `E-ARG-00005` | Duplicate Named Argument | Duplicate named argument |
-
----
+| `E-ARG-00006` | Invalid Expand | Expand is only valid in the variadic tail of a call |
+| `E-ARG-00007` | Invalid Expand | Expected an array after Expand |
+| `E-ARG-00008` | Invalid Expand | Array element type does not match the variadic parameter |
+| `E-ARG-00009` | Invalid Variadic | Use an unsized array for the final variadic parameter |
+| `E-ARG-00010` | Invalid Variadic | The variadic parameter cannot have a default value |
+| `E-ARG-00011` | Invalid Named Argument | Only fixed parameters can be named in a variadic call |
+| `E-ARG-00012` | Invalid Expand | Expand needs hosted array storage |
+| `E-ARG-00013` | Invalid Named Argument | Place named parameters before Expand |
 
 ## E-ARG-00001 — Argument Count
 
-- Severity: Error
-- Default Detail: Wrong number of arguments
-- Description: The number of parameters passed in at the call site is inconsistent with the signature.
-
-Incorrect Example:
-
-```kinal
-string text = "a";
-int length = text.Length(1);
-```
-
-Correct Example:
-
-```kinal
-string text = "a";
-int length = text.Length();
-```
-
-Reason: The compiler found the target function after overload resolution, but the argument quantities provided by the call site still did not match.
-
-Fix: Verify function, method or constructor signatures, complete missing parameters, remove redundant parameters, or provide default values for missing parameters.
-
----
+`Add()` omits the required `left` argument. Use `Add(1)`. Check for extra arguments as well. A variadic tail may be empty, but all required fixed parameters must have values.
 
 ## E-ARG-00002 — Invalid Named Argument
 
-- Severity: Error
-- Default Detail: Positional argument cannot follow named argument
-- Description: Once you start using named parameters, subsequent arguments must continue to use named forms.
-
-Incorrect Example:
-
-```kinal
-Function string Format(string text, int indent = 0, bool uppercase = false)
-{
-    Return text;
-}
-
-Format(text = "hello", true);
-```
-
-Correct Example:
-
-```kinal
-Function string Format(string text, int indent = 0, bool uppercase = false)
-{
-    Return text;
-}
-
-Format(text = "hello", uppercase = true);
-```
-
-Reason: Named parameters change the parameter matching rules; if you return to positional parameters later, the compiler cannot reliably determine which formal parameter each value is bound to.
-
-Fix: Either use all positional parameters, or change all named parameters after the first named parameter.
-
----
+Change `Add(left = 1, 2)` to `Add(left = 1, right = 2)` or `Add(1, 2)`. After a named argument, an ordinary positional argument is invalid. A variadic call may still use `Expand`.
 
 ## E-ARG-00003 — Invalid Named Argument
 
-- Severity: Error
-- Default Detail: Named arguments are not supported for this callable
-- Description: The current callable does not support named parameter calls.
-
-Incorrect Example:
-
-```kinal
-Get IO.Type.any;
-
-bool result = IO.Type.any.IsNull(value = null);
-```
-
-Correct Example:
-
-```kinal
-Get IO.Type.any;
-
-bool result = IO.Type.any.IsNull(null);
-```
-
-Reason: Not all call targets expose parameter information that can be bound by name; some built-in calls, function objects, or specific call paths only accept positional arguments.
-
-Fix: Use positional parameters instead; if you really need named calls, change to a normal function signature that supports named parameters.
-
----
+Calls through a function value use positions. For a value `fn` holding `Add`, write `fn(1, 2)`. To use names, call `Add(left = 1, right = 2)` directly.
 
 ## E-ARG-00004 — Invalid Named Argument
 
-- Severity: Error
-- Default Detail: Named arguments are not supported for constructors
-- Description: Constructor calls currently do not accept named parameters.
-
-Incorrect Example:
-
-```kinal
-Class Pair
-{
-    Public Constructor(int left, int right)
-    {
-    }
-}
-
-Pair p = New Pair(left = 1, right = 2);
-```
-
-Correct Example:
-
-```kinal
-Class Pair
-{
-    Public Constructor(int left, int right)
-    {
-    }
-}
-
-Pair p = New Pair(1, 2);
-```
-
-Reason: The parameter binding rules in the construction phase are different from those of ordinary functions. The current front-end does not extend named parameter distribution to the `New` calling path.
-
-Fix: Pass in the positional parameters in the order of the constructor parameters; if you need a more readable construction method, you can provide a static factory function.
-
----
+This template is retained for older compilers. Current constructors accept names declared in their signature. Given `Public Constructor(int left, int right)`, `New Pair(right = 2, left = 1)` is valid. On older toolchains use `New Pair(1, 2)`.
 
 ## E-ARG-00005 — Duplicate Named Argument
 
-- Severity: Error
-- Default Detail: Duplicate named argument
-- Description: The same named parameter can appear only once in a call.
+`Add(left = 1, left = 2)` binds `left` twice. Use `Add(left = 1, right = 2)`. Check for an earlier positional binding too.
 
-Incorrect Example:
+## E-ARG-00006 — Invalid Expand
 
-```kinal
-Function int Add(int left, int right = 0) { Return left + right; }
+`Add(Expand ids)` cannot fill fixed slots. Pass `Add(ids[0], ids[1])` or use a variadic target such as `Count(Expand ids)`.
 
-IO.Type.Object.Function fn = Add;
-int result = fn(left = 1, left = 2);
-```
+## E-ARG-00007 — Invalid Expand
 
-Correct Example:
+`Expand` needs an array expression. For `int n`, replace `Count(0, Expand n)` with `Count(0, n)`.
 
-```kinal
-Function int Add(int left, int right = 0) { Return left + right; }
+## E-ARG-00008 — Invalid Expand
 
-IO.Type.Object.Function fn = Add;
-int result = fn(left = 1, right = 2);
-```
+The final parameter of `Count` collects integers. Expand `int[]` or `int[2]` here. Convert elements of a different type explicitly before the call.
 
-Reason: Repeated assignment of the same formal parameter will make the call semantics unclear, and the compiler cannot determine which value should be used in the end.
+## E-ARG-00009 — Invalid Variadic
 
-Fix: Make sure each named parameter appears at most once; if you just want to override the default value, keep only one binding.
+Declare the final parameter as `int[] values`. A bound such as `int[2]` cannot represent all argument counts. A fixed-length source may still be expanded.
+
+## E-ARG-00010 — Invalid Variadic
+
+Remove the initializer from the variadic parameter. `Count()` already receives an empty `values` array. The fixed parameter `start` can keep its default.
+
+## E-ARG-00011 — Invalid Named Argument
+
+Use `Count(start = 1, Expand ids)`. Binding `values = ids` by name is invalid. To pass the array itself by name, use an ordinary array parameter.
+
+## E-ARG-00012 — Invalid Expand
+
+`Expand` needs storage for a combined array in a hosted environment. In [freestanding code](../freestanding.md), accept a regular array and pass `ids` directly.
+
+## E-ARG-00013 — Invalid Named Argument
+
+`Count(Expand ids, start = 1)` places a name in the variadic part. Move it before the first expansion, as in `Count(start = 1, Expand ids)`.

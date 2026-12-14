@@ -1,0 +1,60 @@
+Unit Tests.HostedIO;
+Get IO.File;
+Get IO.Environment;
+Get IO.Process;
+Get IO.Text;
+Get IO.Path;
+Get IO.Target;
+Get IO.Console;
+
+Static Function int Main(string[] args)
+{
+    If (args.Length() < 1) Return 1;
+    string path = args[0];
+    If (args.Length() == 2)
+    {
+        If (args[1] == "locked") Return IO.File.Exists(path) && !IO.File.DeleteIfExists(path) ? 0 : 40;
+        If (args[1] == "write-only") Return IO.File.ReplaceText(path, "seed", "changed") ? 41 : 0;
+        Return IO.File.Copy(path, args[1]) ? 42 : 0;
+    }
+    byte[] data = {65, 0, 255, 66};
+    byte[] empty = {};
+    If (!IO.File.WriteAllBytesAtomic(path, data) || IO.File.Size(path) != 4) Return 2;
+    If (IO.File.ReplaceText(path,"A","X") || IO.File.Size(path) != 4) Return 3;
+    If (IO.File.Copy(path,path) || IO.File.Size(path) != 4) Return 4;
+    If (!IO.File.AppendBytes(path,data)) Return 5;
+    byte[] read = IO.File.ReadAllBytes(path);
+    If (read.Length() != 8 || read[2] != 255 || read[5] != 0 || read[7] != 66) Return 6;
+    If (!IO.File.WriteAllBytes(path,empty) || IO.File.ReadAllBytes(path).Length() != 0) Return 7;
+    If (!IO.File.WriteAllTextAtomic(path,"text") || IO.File.ReadAllText(path) != "text") Return 8;
+    IO.File.Stream output = IO.File.OpenWrite(path);
+    If (!output.Write(data) || !output.Flush() || output.Position() != 4 || !output.Close()) Return 9;
+    If (output.Write(data) || !output.Close()) Return 10;
+    IO.File.Stream append = IO.File.OpenAppend(path);
+    If (!append.Write(data) || !append.Close()) Return 11;
+    IO.File.Stream input = IO.File.OpenRead(path);
+    If (!input.Seek(5) || input.Position() != 5) Return 12;
+    byte[] tail = input.Read(8);
+    If (tail.Length() != 3 || tail[0] != 0 || tail[1] != 255 || input.Read(2).Length() != 0 || !input.Close()) Return 13;
+    If (!IO.File.DeleteIfExists(path) || !IO.File.DeleteIfExists(path)) Return 14;
+    Try { IO.File.ReadAllBytes(path); Return 15; } Catch (IO.Error e) {}
+    string key = "KINAL_TEST_IO_VALUE";
+    If (!IO.Environment.Write(key,"雪") || IO.Environment.Read(key) != "雪") Return 16;
+    If (!IO.Environment.Remove(key) || IO.Environment.Read(key,"missing") != "missing") Return 17;
+    If (IO.Text.IsEmpty(IO.Environment.ExecutablePath()) || IO.Text.IsEmpty(IO.Environment.TempDirectory())) Return 18;
+    If (args.Length() == 3)
+    {
+        string[] childArgs = {args[2], "", "two words", "雪", "a\"b", "tail\\"};
+        Try { IO.Process.Run(args[1], childArgs, -2); Return 23; } Catch (IO.Error e) {}
+        IO.Process.Result result = IO.Process.Run(args[1], childArgs, 5000, IO.Path.Parent(path));
+        If (result.ExitCode != 7 || result.TimedOut || result.Stdout != "ok" || result.Stderr != "err") Return 19;
+        string[] slow = {args[2], "wait"};
+        IO.Process.Child child = IO.Process.Start(args[1], slow);
+        If (child.Wait(0) || !child.Terminate() || !child.Wait(2000)) Return 20;
+        child.Close();
+        If (!IO.Process.Run(args[1], slow, 15).TimedOut) Return 21;
+        Try { IO.Process.Start(path); Return 22; } Catch (IO.Error e) {}
+    }
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

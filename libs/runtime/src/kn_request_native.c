@@ -659,7 +659,7 @@ done:
 #endif
 
 void *__kn_request_send(const char *method, const char *url_text, const char *headers, const char *body,
-                        int64_t ms, int64_t limit)
+                        int ms, int limit)
 {
     KnRequestUrl url;
     kn_request_clear_error();
@@ -669,7 +669,7 @@ void *__kn_request_send(const char *method, const char *url_text, const char *he
             kn_request_set_error("Invalid URL character");
             return NULL;
         }
-    if (!method || !*method || ms <= 0 || ms > INT_MAX || limit <= 0 || limit > INT_MAX ||
+    if (!method || !*method || ms <= 0 || limit <= 0 ||
         !valid_headers(kn_request_safe(headers)))
     {
         kn_request_set_error("Invalid HTTP options or reserved header");
@@ -686,7 +686,7 @@ void *__kn_request_send(const char *method, const char *url_text, const char *he
     HttpBuffer buffer = {0};
     KnRequestResponse *r = calloc(1, sizeof(*r));
     if (!r || !(r->headers = calloc(HTTP_FIELD_LIMIT, sizeof(*r->headers))) || strchr(url.host, '@') ||
-        !exchange(&url, method, kn_request_safe(headers), body, (int)ms, (size_t)limit, r, &buffer))
+        !exchange(&url, method, kn_request_safe(headers), body, ms, (size_t)limit, r, &buffer))
     {
         kn_request_response_destroy(r);
         r = NULL;

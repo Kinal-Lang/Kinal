@@ -1,0 +1,16 @@
+Unit Tests.Negative;
+Get IO.Async;
+Get IO.Console;
+
+Async Function int NumberJob() { Return 42; }
+Async Function string TextJob() { Return "hello"; }
+
+Static Async Function int Main()
+{
+    IO.Async.Task job = NumberJob();
+    job = TextJob();
+    Var result = Await job;
+    IO.Console.PrintLine(result.TypeOf());
+    IO.Console.PrintLine([string](result));
+    Return 0;
+}

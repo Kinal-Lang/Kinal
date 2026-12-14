@@ -12,6 +12,7 @@ typedef struct
     int target_arch;
     int target_env;
     int target_pointer_bits;
+    int strict_null;
     const char *target_path_separator;
     const char *target_new_line;
     const char *target_exe_suffix;

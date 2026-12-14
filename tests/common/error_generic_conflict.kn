@@ -1,0 +1,7 @@
+Unit Tests.GenericErrors;
+Get IO.Console;
+Function T First<T>(T a, T b) { Return a; }
+Static Function int Main() {
+    First(1, "bad");
+    Return 0;
+}

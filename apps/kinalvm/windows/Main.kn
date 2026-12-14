@@ -4,5 +4,11 @@ Get IO.Kinal.VM.Cli;
 
 Trusted Static Function int Main(string[] args)
 {
+    If (args.Length() == 3 && args[0] == "--studio-reload")
+    {
+        IO.Kinal.VM.Desktop.StudioReload = New IO.Kinal.VM.Desktop.ReloadSession(args[1], args[2]);
+        string[] preview = {args[1]};
+        Return IO.Kinal.VM.Cli.Run(preview);
+    }
     Return IO.Kinal.VM.Cli.Run(args);
 }

@@ -111,6 +111,7 @@ Kinal 提供了一組标准库内置的 Meta 属性（无需定义，直接使�
 | `[LinkName(name)]` | `string name` | 链接时的符号名（用于 `Extern` 函数） |
 | `[SymbolName(name)]` | `string name` | 符号名（用于 `Delegate ... By C` 或显式重载） |
 | `[Overload]` | 无 | 标记函数或方法属于一个显式重载组 |
+| `[Variadic]` | 无 | 将函数、方法或构造函数的尾部实参收集到最后一个 `T[]` 形参中。用法见 [Expand](functions.md)。 |
 | `[LinkLib(lib)]` | `string lib` | 自动链接指定库 |
 
 ### 示例：内置属性
@@ -262,4 +263,4 @@ Delegate Function int Calculate(int a, int b) By C;
 - [FFI 外部函数接口](ffi.md)
 - [IO.Meta 标准库](../stdlib/meta.md)
 
-当前查询契约为 Query(属性名) 返回 list，Of(owner) 返回 list，Has(owner, 属性名) 返回 bool，Find(owner, 属性名) 返回 dict。声明引用可解析为 owner 字符串，实例方法值并非通用受支持查询目标。自定义 compile-only 属性不会自动增加编译器行为。记录字段及已验证 Repeatable 示例见[完整 IO.Meta 参考](../stdlib/meta.md)。编译器属性还包括显式类转换方法的 Cast，以及受支持末尾数组形参打包的 Variadic；后者不是 C 可变参数支持。
+当前查询契约为 Query(属性名) 返回 list，Of(owner) 返回 list，Has(owner, 属性名) 返回 bool，Find(owner, 属性名) 返回 dict。声明引用可解析为 owner 字符串，实例方法值并非通用受支持查询目标。自定义 compile-only 属性不会自动增加编译器行为。记录字段及已验证 Repeatable 示例见[完整 IO.Meta 参考](../stdlib/meta.md)。显式类转换方法使用 `[Cast]` 标记。

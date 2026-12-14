@@ -151,9 +151,17 @@ static const char g_help_full_en[] =
     "  --show-link-search  Print expanded library search directories\n"
     "\n"
     "Frontend:\n"
-    "  --no-module-discovery  Disable source/module auto-discovery for single-input builds\n"
+    "  --strict-null          Check nullable references and initialization\n  --no-module-discovery  Disable source/module auto-discovery for single-input builds\n"
     "  --keep-temps     Keep intermediate outputs generated for linking\n"
     "  --lto[=off|full|thin]  Enable link-time optimization (default: off)\n"
+    "  -O0 -O1 -O2 -O3 -Os -Oz  Set native speed or size optimization\n"
+    "  --cpu=<name>           Select generic, native or a target CPU\n"
+    "  --pgo-generate         Instrument a hosted program for profiling\n"
+    "  --pgo-use=<file>       Use merged LLVM profile data\n"
+    "  --fast-math            Relax floating-point semantics\n"
+    "  --strip                Strip symbols from the linked binary\n"
+    "  --opt-report           Write LLVM remarks to <output>.opt.yaml\n"
+    "  --no-pgo --no-fast-math --no-strip --no-opt-report  Override profile flags\n"
     "\n"
     "Diagnostics:\n"
     "  --color <auto|always|never>  Diagnostic color mode\n"
@@ -227,6 +235,10 @@ static const char *canonical_detail_for_code(const char *title, const char *deta
     // Keep one stable code for argument-count diagnostics, while detail is rendered dynamically.
     if (kn_strcmp(safe_title, "Argument Count") == 0)
         return "Wrong number of arguments";
+    if (kn_strcmp(safe_title, "Uninitialized Reference") == 0)
+        return "A reference must be initialized before use";
+    if (kn_strcmp(safe_title, "Invalid Null Access") == 0)
+        return "Null-safe access requires a reference";
     // Keep one stable code for all type-mismatch diagnostics.
     if (kn_strcmp(safe_title, "Type Mismatch") == 0)
         return "Type mismatch";
@@ -248,6 +260,8 @@ static const char *canonical_detail_for_code(const char *title, const char *deta
         return "Duplicate named argument";
     if (kn_strcmp(safe_title, "Invalid Named Argument") == 0)
     {
+        if (!kn_strcmp(safe_detail, "Only fixed parameters can be named in a variadic call") ||
+            !kn_strcmp(safe_detail, "Place named parameters before Expand")) return safe_detail;
         if (kn_strncmp(safe_detail, "Named arguments are not supported for constructors", 48) == 0)
             return "Named arguments are not supported for constructors";
         if (kn_strncmp(safe_detail, "Positional argument cannot follow named argument", 46) == 0)

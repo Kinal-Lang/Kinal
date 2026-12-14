@@ -72,6 +72,12 @@ Native LLVM 与 KNC 都直接消费该 plan。后端可以为已记录的 plan �
 typed AST 语义，后续会逐步迁入同一边界。`kinal build --emit check` 会输出确定性的
 `kinal-call-hir-v1` 与 `kinal-binary-hir-v1` 结构计数，用于编译阶段差分测试。
 
+## 可变参数调用
+
+直接调用 `[Variadic]` 声明时，解析器在实参上标记 `Expand`。重载选择和泛型推断使用展开数组的元素类型。选定目标后，编译器保留固定参数，把剩余实参组合成一个数组。展开不能绑定固定参数。
+
+Native 和 KNC 按书写顺序对显式实参各求值一次，并保留源数组直到复制完成。计算总长度后分配新的外层数组，按顺序填入元素，随后再计算省略的默认值。被调函数末尾仍然收到一个数组。这一过程复用现有 KNC 指令，C ABI 签名保持不变。参见[函数](../../docs/zh-CN/language/functions.md)。
+
 ## KNC 无符号整数 ABI
 
 与有符号语义不同的无符号整数运算使用追加在现有 opcode 空间之后的稳定 KNC

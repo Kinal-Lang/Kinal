@@ -1,0 +1,54 @@
+Unit Tests.CoreTools;
+Get IO.Convert;
+Get IO.Text;
+Get IO.Utf8;
+Get IO.Random;
+Get IO.Console;
+
+Static Function int Main()
+{
+    IO.Text.View view = New IO.Text.View("ab雪ab");
+    If (view.Length != 7 || view.Slice(2,3) != "雪" || view.Slice(-1,2) != "ab" ||
+        view.IndexOf("ab",1) != 5 || view.IndexOf("x") != -1 || view.Slice(7,1) != "") Return 1;
+    string s = "a雪😀z";
+    If (IO.Utf8.Count(s) != 4 || !IO.Utf8.IsValid(s) || IO.Utf8.Decode(s,4) != 128512 ||
+        IO.Utf8.Encode(128512) != "😀") Return 2;
+    If (IO.Utf8.Previous(s,8) != 4 || IO.Utf8.Next(s,1) != 4 || IO.Utf8.IsBoundary(s,6)) Return 3;
+    If (IO.Utf8.Utf16Column(s,8) != 4 || IO.Utf8.Utf8Column(s,3) != 4 ||
+        IO.Utf8.Utf8Column(s,4) != 8) Return 4;
+    u16[] units = IO.Utf8.ToUtf16(s);
+    If (units.Length() != 5 || units[2] != 55357 || IO.Utf8.FromUtf16(units) != s) Return 5;
+    If (IO.Utf8.IsValid(IO.Text.Slice(s,2,2)) || IO.Utf8.IsValid(IO.Text.Slice(s,4,3))) Return 6;
+    Try { IO.Utf8.Encode(55296); Return 7; } Catch (IO.Error e) {}
+    <bool,int> lo = IO.Convert.TryParseInt("-9223372036854775808");
+    <bool,int> hi = IO.Convert.TryParseInt("7FFFFFFFFFFFFFFF",16);
+    If (!lo[0] || !hi[0] || IO.Convert.FormatInt(lo[1]) != "-9223372036854775808" ||
+        IO.Convert.FormatInt(hi[1],16) != "7fffffffffffffff") Return 8;
+    If (IO.Convert.TryParseInt("9223372036854775808")[0] ||
+        IO.Convert.TryParseInt("-9223372036854775809")[0] || IO.Convert.TryParseInt("12abc")[0]) Return 9;
+    <bool,float> f = IO.Convert.TryParseFloat("-1.25e2");
+    If (!f[0] || f[1] != -125.0 || IO.Convert.TryParseFloat("2e")[0] ||
+        IO.Convert.TryParseFloat("1e400")[0] || IO.Convert.TryParseFloat("nan")[0]) Return 10;
+    IO.Random.Generator rng = New IO.Random.Generator(0);
+    If (rng.NextUInt64() != [u64](0xe220a8397b1dcdaf)) Return 11;
+    For (int i = 0; i < 200; i++)
+    {
+        int value = rng.NextInt(-42, 73);
+        float frac = rng.NextFloat();
+        If (value < -42 || value >= 73 || frac < 0.0 || frac >= 1.0) Return 12;
+    }
+    list items = list.Create();
+    items.Add(1); items.Add(2); items.Add(3);
+    rng.Shuffle(items);
+    If (items.Count() != 3 || !items.Contains(1) || !items.Contains(2) || !items.Contains(3)) Return 13;
+    If (IO.Random.SecureBytes(32).Length() != 32 || IO.Random.SecureBytes(0).Length() != 0) Return 14;
+    Try { rng.NextInt(0,0); Return 15; } Catch (IO.Error e) {}
+    byte[] bytes = IO.Utf8.ToBytes(s);
+    If (bytes.Length() != 9 || IO.Utf8.FromBytes(bytes) != s) Return 16;
+    byte[] bogus = {192, 128};
+    Try { IO.Utf8.FromBytes(bogus); Return 17; } Catch (IO.Error e) {}
+    byte[] nul = {65, 0, 66};
+    Try { IO.Utf8.FromBytes(nul); Return 18; } Catch (IO.Error e) {}
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

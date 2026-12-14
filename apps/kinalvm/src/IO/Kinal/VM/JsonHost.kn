@@ -1,6 +1,7 @@
 Unit IO.Kinal.VM.JsonHost;
 
 Get IO.Json;
+Get IO.Runtime;
 Get IO.Text;
 Get Native By IO.__Json;
 Get Bytecode By IO.Kinal.VM.Bytecode;
@@ -12,7 +13,7 @@ Static Trusted Function Context.VMValue ReadNode(Context.ExecutionContext ctx, b
     int kind = Native.NodeKind(document, node);
     If (kind == 0) Return Context.VMValue.NullValue();
     If (kind == 1) Return Context.VMValue.FromBool(Native.NodeBool(document, node) != 0);
-    If (kind == 2) Return Context.VMValue.FromInt(Native.NodeInt(document, node));
+    If (kind == 2) Return Context.VMValue.FromInt([int](Native.NodeInt(document, node)));
     If (kind == 3) Return Context.VMValue.FromFloat(Native.NodeFloat(document, node));
     If (kind == 4) Return Context.VMValue.FromString(Native.NodeString(document, node));
     If (kind == 5)
@@ -38,7 +39,47 @@ Static Trusted Function Context.VMValue ReadNode(Context.ExecutionContext ctx, b
     Throw New IO.Error("IO.Json", "Unsupported JSON node kind: " + kind.ToString());
 }
 
+// ParseValue supplies outer-VM collections. Each inner collection needs its
+// own handle so collection operations and tracing use the inner heap.
+Static Trusted Function Context.VMValue ImportParsed(Context.ExecutionContext ctx, any value)
+{
+    If (value Is dict)
+    {
+        dict source = [dict](value);
+        list keys = source.Keys();
+        int handle = ctx.NewDict();
+        Context.HeapDict result = [Context.HeapDict](ctx.ObjectAt(handle));
+        For (int i = 0; i < keys.Count(); i++)
+        {
+            string key = [string](keys.Fetch(i));
+            result.Put(key, ImportParsed(ctx, source.Fetch(key)));
+        }
+        ctx.Heap.RecordAllocation(keys.Count() * 48);
+        Return Context.VMValue.FromObject(handle);
+    }
+    If (value Is list)
+    {
+        list source = [list](value);
+        int handle = ctx.NewList();
+        Context.HeapList result = [Context.HeapList](ctx.ObjectAt(handle));
+        For (int i = 0; i < source.Count(); i++) result.Append(ImportParsed(ctx, source.Fetch(i)));
+        ctx.Heap.RecordAllocation(source.Count() * 16);
+        Return Context.VMValue.FromObject(handle);
+    }
+    If (value.IsString()) Return Context.VMValue.FromString([string](value));
+    If (value.IsInt()) Return Context.VMValue.FromInt([int](value));
+    If (value.IsFloat()) Return Context.VMValue.FromFloat([float](value));
+    If (value.IsBool()) Return Context.VMValue.FromBool([bool](value));
+    Return Context.VMValue.NullValue();
+}
+
 Trusted Function Context.VMValue Parse(Context.ExecutionContext ctx, string text)
+{
+    If (IO.Runtime.IsVM) Return ImportParsed(ctx, IO.Json.ParseValue(text));
+    Else Return ParseNative(ctx, text);
+}
+
+Static Trusted Function Context.VMValue ParseNative(Context.ExecutionContext ctx, string text)
 {
     byte* document = IO.Json.__JsonParseDocument(text);
     Try
@@ -78,7 +119,15 @@ Static Trusted Function void WriteValue(Context.ExecutionContext ctx, IO.Text.Bu
             For (int i = 0; i < keys.Count(); i++)
             {
                 string key = [string](keys.Fetch(i));
-                IO.Json.__JsonWriteKey(output, key, i, depth + 1, pretty);
+                If (IO.Runtime.IsVM)
+                {
+                    If (i > 0) { output.AppendChar(','); If (pretty) output.AppendChar('\n'); }
+                    If (pretty) IO.Json.__JsonIndent(output, depth + 1);
+                    output.Append(IO.Json.FormatValue(key, false));
+                    output.AppendChar(':');
+                    If (pretty) output.AppendChar('\t');
+                }
+                Else IO.Json.__JsonWriteKey(output, key, i, depth + 1, pretty);
                 WriteValue(ctx, output, entries.ValueAt(entries.Lookup(key)), depth + 1, pretty);
             }
             IO.Json.__JsonEndObject(output, keys.Count(), depth + 1, pretty);
@@ -96,7 +145,8 @@ Static Trusted Function void WriteValue(Context.ExecutionContext ctx, IO.Text.Bu
     ElseIf (kind == [int](Bytecode.ValueKind.String)) scalar = value.StringValue;
     ElseIf (kind != [int](Bytecode.ValueKind.Null))
         Throw New IO.Error("IO.Json", "Unsupported JSON value type: " + (kind == [int](Bytecode.ValueKind.Array) ? "array" : "pointer"));
-    IO.Json.__JsonWriteValue(output, scalar, depth);
+    If (IO.Runtime.IsVM) output.Append(IO.Json.FormatValue(scalar, false));
+    Else IO.Json.__JsonWriteValue(output, scalar, depth);
 }
 
 Trusted Function string Format(Context.ExecutionContext ctx, Context.VMValue value, bool pretty)

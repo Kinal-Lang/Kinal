@@ -239,7 +239,7 @@ Public Class Object
 {
     Private dict _Data;
 
-    Public Constructor(dict data = null)
+    Public Constructor(dict? data = null)
     {
         If (data == null)
         {
@@ -346,7 +346,7 @@ Trusted Function any __JsonBuildValue(byte* document, int node_id)
     }
     If (kind == 2)
     {
-        Return Native.NodeInt(document, node_id);
+        Return [int](Native.NodeInt(document, node_id));
     }
     If (kind == 3)
     {

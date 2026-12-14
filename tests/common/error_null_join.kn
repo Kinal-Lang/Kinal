@@ -1,0 +1,7 @@
+Unit Tests.NullContract;
+Class User { Public int Id; }
+Function int Read(bool setIt) { User x; If (setIt) x = New User(); Return x.Id; }
+Static Function int Main()
+{
+    Return Read(true);
+}

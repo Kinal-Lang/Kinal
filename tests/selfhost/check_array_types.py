@@ -8,6 +8,14 @@ from pathlib import Path
 
 
 NEGATIVE = {
+    "immutable-string": "Static Function int Main() { string a = \"abc\"; a[1] = 'x'; Return 0; }",
+    "immutable-update": 'Static Function int Main() { string a = "abc"; a[1]++; Return 0; }',
+    "character-overflow": 'Static Function int Main() { char[2] a = [c]"abc"; Return 0; }',
+    "character-dynamic": 'Static Function int Main() { int n = 1; char[2] a = [c][f]"v{n}"; Return 0; }',
+    "character-method": 'Static Function int Main() { char[3] a = "abc".ToChars(); Return 0; }',
+    "short-descriptor": "Static Function int Main() { int[2] a; int[3] b = a; Return 0; }",
+    "short-return": "Static Function int[3] Make() { int[2] a; Return a; } Static Function int Main() { Return 0; }",
+    "mutable-rows": "Static Function void Edit(int[][] rows) {} Static Function int Main() { int[2][1] a; Edit(a); Return 0; }",
     "dynamic-local": "Static Function int Main() { int[] a = {1,2}; int[2] b = a; Return 0; }",
     "dynamic-assign": "Static Function int Main() { int[] a = {1,2}; int[2] b; b = a; Return 0; }",
     "too-large-local": "Static Function int Main() { int[3] a; int[2] b = a; Return 0; }",

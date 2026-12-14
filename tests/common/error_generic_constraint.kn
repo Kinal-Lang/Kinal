@@ -1,0 +1,12 @@
+Unit Tests.Constraint;
+Get IO.Console;
+Interface IValue { Function int Read(); }
+Class Number By IValue { Public Function int Read() { Return 42; } }
+Function int Read<T>(T item) Where T : IValue { Return item.Read(); }
+Static Function int Main()
+{
+    Number n = New Number();
+    Read<int>(1);
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

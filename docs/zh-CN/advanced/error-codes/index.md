@@ -22,16 +22,17 @@ kinal build main.kn --lang zh --Werror
 
 | 类别 | 前缀 | 数量 | 文档 |
 |------|------|------|------|
-| 参数相关诊断 | `ARG` | 5 | [查看](./arguments.md) |
+| 参数相关诊断 | `ARG` | 13 | [查看](./arguments.md) |
 | 控制流诊断 | `CTL` | 10 | [查看](./control-flow.md) |
 | 程序入口诊断 | `ENT` | 5 | [查看](./entry-point.md) |
 | 通用与泛型诊断 | `GEN` | 19 | [查看](./general.md) |
 | 代码整洁性警告 | `LNT` | 2 | [查看](./lint.md) |
-| 命名与重复定义诊断 | `NAM` | 18 | [查看](./naming.md) |
+| 命名与重复定义诊断 | `NAM` | 19 | [查看](./naming.md) |
+| 可空性诊断 | `NUL` | 4 | [查看](./nullability.md) |
 | 名称解析诊断 | `RES` | 23 | [查看](./resolution.md) |
 | 安全级别警告 | `SAF` | 1 | [查看](./safety.md) |
 | 语义诊断 | `SEM` | 50 | [查看](./semantics.md) |
-| 语法诊断 | `SYN` | 110 | [查看](./syntax.md) |
+| 语法诊断 | `SYN` | 111 | [查看](./syntax.md) |
 | 类型系统诊断 | `TYP` | 13 | [查看](./types.md) |
 
 ## 编写说明

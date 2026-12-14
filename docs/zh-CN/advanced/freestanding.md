@@ -229,6 +229,8 @@ kinal build bare_main.kn \
 
 ## 与 `--runtime none` 的限制
 
+`Expand` 需要 Hosted 环境为合并后的数组提供存储。裸机代码可以直接传递普通数组。例如声明不带 `[Variadic]` 的 `Function int Count(int[] xs)`，调用时写 `Count(xs)`。参见 [E-ARG-00012](error-codes/arguments.md)。
+
 使用 `--runtime none` 时，以下语言特性不可用：
 
 | 特性 | 原因 |

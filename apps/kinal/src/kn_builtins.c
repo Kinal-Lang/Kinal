@@ -124,6 +124,7 @@ static void inject_builtin_io_error(ClassList *classes)
     kn_memset(&inner, 0, sizeof(inner));
     inner.name = dup_str("Inner");
     inner.type = type_class("IO.Error");
+    inner.type.nullable = 1;
     inner.access = ACC_PUBLIC;
     fieldlist_push(&c.fields, inner);
 
@@ -134,79 +135,53 @@ static void inject_builtin_io_error(ClassList *classes)
     trace.access = ACC_PUBLIC;
     fieldlist_push(&c.fields, trace);
 
-    Param p1; kn_memset(&p1, 0, sizeof(p1)); p1.name = dup_str("title"); p1.type = type_make(TY_STRING); p1.src = 0;
-    Param p2; kn_memset(&p2, 0, sizeof(p2)); p2.name = dup_str("message"); p2.type = type_make(TY_STRING); p2.src = 0;
-    ParamList params = {0};
-    paramlist_push(&params, p1);
-    paramlist_push(&params, p2);
-
-    Method ctor;
-    kn_memset(&ctor, 0, sizeof(ctor));
-    ctor.name = "Constructor";
-    ctor.ret_type = type_make(TY_VOID);
-    ctor.params = params;
-    ctor.safety = SAFETY_SAFE;
-    ctor.access = ACC_PUBLIC;
-    ctor.is_constructor = 1;
-
-    Stmt *body = new_stmt(ST_BLOCK, 1, 1);
-    // This.Title = title;
-    Expr *lhs1 = new_expr(EXPR_MEMBER, 1, 1);
-    lhs1->v.member.recv = new_expr(EXPR_THIS, 1, 1);
-    lhs1->v.member.name = "Title";
-    lhs1->v.member.is_static = 0;
-    lhs1->v.member.static_type = 0;
-    lhs1->v.member.field_index = -1;
-    lhs1->v.member.field_owner = 0;
-    lhs1->v.member.is_enum_const = 0;
-    Expr *rhs1 = new_expr(EXPR_VAR, 1, 1);
-    rhs1->v.var.name = "title";
-    Expr *as1 = new_expr(EXPR_ASSIGN, 1, 1);
-    as1->v.assign.target = lhs1;
-    as1->v.assign.value = rhs1;
-    Stmt *st1 = new_stmt(ST_EXPR, 1, 1);
-    st1->v.expr.expr = as1;
-    stmtlist_push(&body->v.block.stmts, st1);
-
-    // This.Message = message;
-    Expr *lhs2 = new_expr(EXPR_MEMBER, 1, 1);
-    lhs2->v.member.recv = new_expr(EXPR_THIS, 1, 1);
-    lhs2->v.member.name = "Message";
-    lhs2->v.member.is_static = 0;
-    lhs2->v.member.static_type = 0;
-    lhs2->v.member.field_index = -1;
-    lhs2->v.member.field_owner = 0;
-    lhs2->v.member.is_enum_const = 0;
-    Expr *rhs2 = new_expr(EXPR_VAR, 1, 1);
-    rhs2->v.var.name = "message";
-    Expr *as2 = new_expr(EXPR_ASSIGN, 1, 1);
-    as2->v.assign.target = lhs2;
-    as2->v.assign.value = rhs2;
-    Stmt *st2 = new_stmt(ST_EXPR, 1, 1);
-    st2->v.expr.expr = as2;
-    stmtlist_push(&body->v.block.stmts, st2);
-
-    // This.Trace = "";
-    Expr *lhs3 = new_expr(EXPR_MEMBER, 1, 1);
-    lhs3->v.member.recv = new_expr(EXPR_THIS, 1, 1);
-    lhs3->v.member.name = "Trace";
-    lhs3->v.member.is_static = 0;
-    lhs3->v.member.static_type = 0;
-    lhs3->v.member.field_index = -1;
-    lhs3->v.member.field_owner = 0;
-    lhs3->v.member.is_enum_const = 0;
-    Expr *rhs3 = new_expr(EXPR_STRING, 1, 1);
-    rhs3->v.str_val.ptr = "";
-    rhs3->v.str_val.len = 0;
-    Expr *as3 = new_expr(EXPR_ASSIGN, 1, 1);
-    as3->v.assign.target = lhs3;
-    as3->v.assign.value = rhs3;
-    Stmt *st3 = new_stmt(ST_EXPR, 1, 1);
-    st3->v.expr.expr = as3;
-    stmtlist_push(&body->v.block.stmts, st3);
-
-    ctor.body = body;
-    methodlist_push(&c.methods, ctor);
+    // Keep the two-argument constructor used by the Native runtime. Each
+    // overload owns its AST because semantic binding mutates the nodes.
+    const char *parameters[] = {"title", "message", "inner"};
+    const char *fields[] = {"Title", "Message", "Inner", "Trace"};
+    for (int arity = 2; arity <= 3; ++arity)
+    {
+        Method ctor;
+        kn_memset(&ctor, 0, sizeof(ctor));
+        ctor.name = "Constructor";
+        ctor.ret_type = type_make(TY_VOID);
+        ctor.safety = SAFETY_SAFE;
+        ctor.access = ACC_PUBLIC;
+        ctor.is_constructor = 1;
+        ctor.body = new_stmt(ST_BLOCK, 1, 1);
+        for (int i = 0; i < 4; ++i)
+        {
+            if (i == 2 && arity == 2) continue;
+            Expr *lhs = new_expr(EXPR_MEMBER, 1, 1);
+            lhs->v.member.recv = new_expr(EXPR_THIS, 1, 1);
+            lhs->v.member.name = fields[i];
+            lhs->v.member.field_index = -1;
+            Expr *rhs;
+            if (i == 3)
+            {
+                rhs = new_expr(EXPR_STRING, 1, 1);
+                rhs->v.str_val.ptr = "";
+                rhs->v.str_val.len = 0;
+            }
+            else
+            {
+                Param param;
+                kn_memset(&param, 0, sizeof(param));
+                param.name = dup_str(parameters[i]);
+                param.type = i == 2 ? inner.type : type_make(TY_STRING);
+                paramlist_push(&ctor.params, param);
+                rhs = new_expr(EXPR_VAR, 1, 1);
+                rhs->v.var.name = parameters[i];
+            }
+            Expr *assign = new_expr(EXPR_ASSIGN, 1, 1);
+            assign->v.assign.target = lhs;
+            assign->v.assign.value = rhs;
+            Stmt *stmt = new_stmt(ST_EXPR, 1, 1);
+            stmt->v.expr.expr = assign;
+            stmtlist_push(&ctor.body->v.block.stmts, stmt);
+        }
+        methodlist_push(&c.methods, ctor);
+    }
 
     classlist_push(classes, c);
 }

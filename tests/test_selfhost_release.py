@@ -4,9 +4,40 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from infra.scripts import selfhost_release as release
+
+
+class SeedTests(unittest.TestCase):
+    def test_linux_binary_and_legacy_launcher(self):
+        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + bytes(44)
+        wrapper = b"#!/usr/bin/env sh\n"
+        for files, error in (
+            ({"kinal": elf}, None),
+            ({"kinal": wrapper, "kinal.bin": elf}, None),
+            ({"kinal": wrapper}, "Missing bootstrap compiler binary"),
+            ({"kinal": bytes(64), "kinal.bin": elf}, "Unexpected executable architecture"),
+        ):
+            with self.subTest(files=list(files), error=error), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                name = "Kinal-1.0.0-linux-x64"
+                archive = root / (name + ".zip")
+                with zipfile.ZipFile(archive, "w") as output:
+                    for key, data in files.items():
+                        output.writestr(name + "/" + key, data)
+                (root / "SHA256SUMS-linux-x64.txt").write_text(
+                    f"{release.sha256_file(archive)}  {archive.name}\n", encoding="utf-8")
+                args = root, "v1.0.0", "linux-x64", root / "stage0"
+                with patch.object(release, "exe_name", return_value="kinal"):
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            release.extract_seed(*args)
+                        self.assertFalse(args[-1].exists())
+                    else:
+                        release.extract_seed(*args)
+                        self.assertEqual((args[-1] / "kinal").read_bytes(), files["kinal"])
 
 
 class ReleasePromotionTests(unittest.TestCase):

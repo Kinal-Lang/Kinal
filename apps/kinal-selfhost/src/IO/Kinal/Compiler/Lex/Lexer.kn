@@ -19,10 +19,10 @@ Class LexerState
     Public int Line;
     Public int Column;
 
-    Public Safe Constructor(SourceFile source)
+    Public Safe Constructor(SourceFile source, string text = null)
     {
         This.Source = source;
-        This.Text = source.Text;
+        This.Text = text == null ? source.Text : text;
         This.Length = IO.Text.Length(This.Text);
         This.Position = 0;
         This.SpellingOffset = -1;
@@ -58,12 +58,6 @@ Safe Function void Advance(LexerState state)
         state.Column = state.Column + 1;
     }
     state.Position = state.Position + 1;
-}
-
-Safe Function void AdvanceTwice(LexerState state)
-{
-    Advance(state);
-    Advance(state);
 }
 
 Safe Function bool IsIdentifierStart(char value)
@@ -363,21 +357,25 @@ Safe Function Token ReadIdentifier(LexerState state, int line, int column)
 Safe Function Token ReadNumber(LexerState state, int line, int column)
 {
     int start = state.Position;
-    If (Current(state) == '0' && (Peek(state) == 'x' || Peek(state) == 'X'))
+    int end = start + 1;
+    If (state.Text[start] == '0' && end < state.Length &&
+        (state.Text[end] == 'x' || state.Text[end] == 'X'))
     {
-        AdvanceTwice(state);
-        While (IsHexDigit(Current(state))) Advance(state);
+        end = end + 1;
+        While (end < state.Length && IsHexDigit(state.Text[end])) end = end + 1;
     }
     Else
     {
-        While (IsDigit(Current(state))) Advance(state);
-        If (Current(state) == '.' && IsDigit(Peek(state)))
+        While (end < state.Length && IsDigit(state.Text[end])) end = end + 1;
+        If (end + 1 < state.Length && state.Text[end] == '.' && IsDigit(state.Text[end + 1]))
         {
-            Advance(state);
-            While (IsDigit(Current(state))) Advance(state);
+            end = end + 2;
+            While (end < state.Length && IsDigit(state.Text[end])) end = end + 1;
         }
     }
-    If (Current(state) == 'f' || Current(state) == 'F') Advance(state);
+    If (end < state.Length && (state.Text[end] == 'f' || state.Text[end] == 'F')) end = end + 1;
+    state.Column = state.Column + (end - start);
+    state.Position = end;
     Return MakeToken(state, TokenKind.Number, start, line, column);
 }
 
@@ -442,7 +440,9 @@ Safe Function Token ReadCharacter(LexerState state, int line, int column)
 Safe Function Token SymbolToken(LexerState state, TokenKind kind, string text,
                                 int line, int column, bool twice)
 {
-    If (twice) AdvanceTwice(state); Else Advance(state);
+    int width = twice ? 2 : 1;
+    state.Position = state.Position + width;
+    state.Column = state.Column + width;
     Return IO.Kinal.Compiler.Lex.Token.Create(kind, text, line, column);
 }
 
@@ -559,59 +559,67 @@ Safe Function string ProbeUnitName(SourceFile source)
     Return null;
 }
 
-Safe Function list Tokenize(SourceFile source, list diagnostics)
+// The caller consumes trivia first so it can also identify the gap preceding each token.
+Safe Function Token ReadToken(LexerState state)
 {
-    list tokens = list.Create();
+    char current = Current(state);
+    int line = state.Line;
+    int column = state.Column;
+    If (current == '\0') Return IO.Kinal.Compiler.Lex.Token.Create(TokenKind.Eof, "", line, column);
+    If (IsIdentifierStart(current)) Return ReadIdentifier(state, line, column);
+    If (IsDigit(current)) Return ReadNumber(state, line, column);
+    If (current == '"') Return ReadString(state, line, column);
+    If (current == '\'') Return ReadCharacter(state, line, column);
+    Return ReadSymbol(state, line, column);
+}
+
+Safe Function LexerState StartTokenStream(SourceFile source)
+{
     LexerState state = New LexerState(source);
     If (IO.Runtime.IsNative && state.Length >= 2048) state.SpellingOffset = 2048;
+    Return state;
+}
+
+Safe Function void ReportBadCharacter(SourceFile source, Token token, list diagnostics)
+{
+    bool terminated = IO.Text.EndsWith(token.Text, "'");
+    IO.Kinal.Compiler.Core.Diagnostics.Add(diagnostics, source, "Parser",
+        terminated ? "Invalid Character Literal" : "Unterminated Character Literal",
+        terminated ? "Character literal must contain exactly one character or a supported escape sequence" :
+            "Character literal is missing a closing quote",
+        token.Line, token.Column, IO.Text.Length(token.Text));
+    Diagnostic diagnostic = [Diagnostic](diagnostics.Fetch(diagnostics.Count() - 1));
+    diagnostic.Got = "<invalid-char>";
+}
+
+Safe Function Token NextToken(LexerState state, list diagnostics)
+{
+    SkipTrivia(state);
+    Token token = ReadToken(state);
+    If (token.Kind == TokenKind.BadString && diagnostics != null)
+    {
+        IO.Kinal.Compiler.Core.Diagnostics.Add(diagnostics, state.Source, "Lexer", "Unterminated string",
+            token.Text, token.Line,
+            token.Column, 1);
+    }
+    ElseIf (token.Kind == TokenKind.BadCharacter && diagnostics != null)
+        ReportBadCharacter(state.Source, token, diagnostics);
+    Return token;
+}
+
+Safe Function list ReadTokenList(LexerState state, list diagnostics)
+{
+    list tokens = list.Create();
     While (true)
     {
-        SkipTrivia(state);
-        int line = state.Line;
-        int column = state.Column;
-        char current = Current(state);
-        Token token = null;
-        If (current == '\0')
-        {
-            token = IO.Kinal.Compiler.Lex.Token.Create(TokenKind.Eof, "", line, column);
-        }
-        ElseIf (IsIdentifierStart(current))
-        {
-            token = ReadIdentifier(state, line, column);
-        }
-        ElseIf (IsDigit(current))
-        {
-            token = ReadNumber(state, line, column);
-        }
-        ElseIf (current == '"')
-        {
-            token = ReadString(state, line, column);
-        }
-        ElseIf (current == '\'')
-        {
-            token = ReadCharacter(state, line, column);
-        }
-        Else
-        {
-            token = ReadSymbol(state, line, column);
-        }
+        Token token = NextToken(state, diagnostics);
         tokens.Add(token);
-        If (IO.Kinal.Compiler.Lex.Token.Kind(token) == TokenKind.BadString)
-        {
-            IO.Kinal.Compiler.Core.Diagnostics.Add(diagnostics, source, "Lexer", "Unterminated string",
-                IO.Kinal.Compiler.Lex.Token.Text(token), IO.Kinal.Compiler.Lex.Token.Line(token),
-                IO.Kinal.Compiler.Lex.Token.Column(token), 1);
-        }
-        ElseIf (IO.Kinal.Compiler.Lex.Token.Kind(token) == TokenKind.BadCharacter)
-        {
-            IO.Kinal.Compiler.Core.Diagnostics.Add(diagnostics, source, "Parser", "Invalid Character Literal",
-                "Character literal must contain exactly one character or a supported escape sequence",
-                IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token),
-                IO.Text.Length(IO.Kinal.Compiler.Lex.Token.Text(token)));
-            Diagnostic diagnostic = [Diagnostic](diagnostics.Fetch(diagnostics.Count() - 1));
-            diagnostic.Got = "<invalid-char>";
-        }
-        If (IO.Kinal.Compiler.Lex.Token.Kind(token) == TokenKind.Eof) Break;
+        If (token.Kind == TokenKind.Eof) Break;
     }
     Return tokens;
+}
+
+Safe Function list Tokenize(SourceFile source, list diagnostics)
+{
+    Return ReadTokenList(StartTokenStream(source), diagnostics);
 }

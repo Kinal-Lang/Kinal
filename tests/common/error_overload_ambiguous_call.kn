@@ -1,21 +1,15 @@
 Unit Tests.ErrorOverloadAmbiguousCall;
 
 [Overload]
-[SymbolName("PickAny")]
-Static Function string Pick(any value)
-{
-    Return "any";
-}
+[SymbolName("PickFirst")]
+Static Function string Pick(int first, any second) { Return "first"; }
 
 [Overload]
-[SymbolName("PickText")]
-Static Function string Pick(string value)
-{
-    Return "text";
-}
+[SymbolName("PickSecond")]
+Static Function string Pick(any first, int second) { Return "second"; }
 
 Static Function int Main()
 {
-    string value = Pick("hello");
+    string value = Pick(1, 2);
     Return 0;
 }

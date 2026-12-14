@@ -1,0 +1,8 @@
+Unit Tests.IntegerRange;
+
+Static Function int Main()
+{
+    int n = 300;
+    byte b = n;
+    Return 0;
+}

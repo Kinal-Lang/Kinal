@@ -18,6 +18,8 @@
 typedef struct
 {
     cJSON *value;
+    int64_t integer;
+    int exact_integer;
     int first_child;
     int child_count;
 } KnJsonNode;
@@ -88,6 +90,7 @@ static int kn_json_index_node(KnJsonDocument *doc, cJSON *node, int *next_child)
     int slot = *next_child;
     cJSON *child;
     entry->value = node;
+    entry->exact_integer = 0;
     entry->first_child = slot;
     for (child = node->child; child; child = child->next)
         ++*next_child;
@@ -135,7 +138,84 @@ static void kn_json_format_parse_error(const char *input, const char *error_ptr)
         kn_json_set_error("JSON parse error at byte %lld", (long long)offset);
 }
 
-void *__kn_json_doc_parse(const char *text)
+static int digit(char c) { return c >= '0' && c <= '9'; }
+
+/* cJSON stores only double and saturating int. Match numeric tokens in
+   source order to the preorder index, skipping strings (including keys).
+   Never recover an integer by rounding a double. */
+static const char *kn_json_check_tokens(KnJsonDocument *doc, const char *text, int printing)
+{
+    const char *p = text;
+    int id = 0;
+    while (*p) {
+        if (*p == '"') {
+            ++p;
+            while (*p && *p != '"') {
+                if ((unsigned char)*p < 32) return p;
+                if (*p++ != '\\') continue;
+                if (!*p) return p;
+                if (*p == 'u') {
+                    ++p;
+                    if (strncmp(p, "0000", 4) == 0) return p - 2;
+                    for (int i = 0; i < 4; ++i, ++p)
+                        if (!digit(*p) && !(*p >= 'a' && *p <= 'f') &&
+                            !(*p >= 'A' && *p <= 'F')) return p;
+                } else ++p;
+            }
+            if (!*p) return p;
+            ++p;
+            continue;
+        }
+        if (!digit(*p) && *p != '-') {
+            if ((unsigned char)*p < 32 && *p != '\n' && *p != '\r' && *p != '\t') return p;
+            ++p;
+            continue;
+        }
+        while (id < doc->count && !cJSON_IsNumber(doc->nodes[id].value)) ++id;
+        if (id == doc->count) return p;
+        KnJsonNode *entry = &doc->nodes[id++];
+        const char *begin = p;
+        int negative = *p == '-';
+        if (negative) ++p;
+        if (!digit(*p) || (*p == '0' && digit(p[1]))) return p;
+        uint64_t n = 0, limit = (uint64_t)INT64_MAX + negative;
+        int overflow = 0;
+        while (digit(*p)) {
+            unsigned d = (unsigned)(*p++ - '0');
+            if (n > (limit - d) / 10) overflow = 1;
+            else n = n * 10 + d;
+        }
+        int integral = *p != '.' && *p != 'e' && *p != 'E';
+        if (*p == '.') {
+            ++p;
+            if (!digit(*p)) return p;
+            while (digit(*p)) ++p;
+        }
+        if (*p == 'e' || *p == 'E') {
+            ++p;
+            if (*p == '+' || *p == '-') ++p;
+            if (!digit(*p)) return p;
+            while (digit(*p)) ++p;
+        }
+        if (!integral) continue;
+        if (!overflow) {
+            entry->exact_integer = 1;
+            entry->integer = negative ? (n ? -(int64_t)(n - 1) - 1 : 0) : (int64_t)n;
+        }
+        if (printing) {
+            size_t len = (size_t)(p - begin);
+            char *raw = (char *)cJSON_malloc(len + 1);
+            if (!raw) return begin;
+            memcpy(raw, begin, len);
+            raw[len] = 0;
+            entry->value->valuestring = raw;
+            entry->value->type = cJSON_Raw;
+        }
+    }
+    return NULL;
+}
+
+static KnJsonDocument *kn_json_parse(const char *text, int printing)
 {
     const char *error_ptr = 0;
     cJSON *root;
@@ -150,7 +230,7 @@ void *__kn_json_doc_parse(const char *text)
         return 0;
     }
 
-    root = cJSON_ParseWithOpts(text, &error_ptr, 0);
+    root = cJSON_ParseWithOpts(text, &error_ptr, 1);
     if (!root)
     {
         kn_json_format_parse_error(text, error_ptr);
@@ -182,7 +262,21 @@ void *__kn_json_doc_parse(const char *text)
         return 0;
     }
     kn_json_index_node(doc, root, &next_child);
+    error_ptr = kn_json_check_tokens(doc, text, printing);
+    if (error_ptr) {
+        kn_json_format_parse_error(text, error_ptr);
+        cJSON_Delete(root);
+        free(doc->nodes);
+        free(doc->children);
+        free(doc);
+        return NULL;
+    }
     return doc;
+}
+
+void *__kn_json_doc_parse(const char *text)
+{
+    return kn_json_parse(text, 0);
 }
 
 void __kn_json_doc_free(void *handle)
@@ -222,6 +316,7 @@ int __kn_json_node_kind(void *handle, int node_id)
         return 1;
     if (cJSON_IsNumber(node))
     {
+        if (doc->nodes[node_id].exact_integer) return 2;
         number = node->valuedouble;
         if (number >= (double)INT_MIN && number <= (double)INT_MAX && floor(number) == number)
             return 2;
@@ -245,13 +340,13 @@ int __kn_json_node_bool(void *handle, int node_id)
     return cJSON_IsTrue(node) ? 1 : 0;
 }
 
-int __kn_json_node_int(void *handle, int node_id)
+int64_t __kn_json_node_int(void *handle, int node_id)
 {
     KnJsonDocument *doc = (KnJsonDocument *)handle;
     cJSON *node = kn_json_doc_get(doc, node_id);
     if (!node || !cJSON_IsNumber(node))
         return 0;
-    return node->valueint;
+    return doc->nodes[node_id].exact_integer ? doc->nodes[node_id].integer : node->valueint;
 }
 
 double __kn_json_node_float(void *handle, int node_id)
@@ -323,30 +418,11 @@ int __kn_json_array_item_at(void *handle, int node_id, int index)
 
 const char *__kn_json_format_text(const char *text, int pretty)
 {
-    const char *error_ptr = 0;
-    cJSON *root;
-    char *printed;
+    KnJsonDocument *doc = kn_json_parse(text, 1);
+    if (!doc) return NULL;
+    char *printed = pretty ? cJSON_Print(doc->root) : cJSON_PrintUnformatted(doc->root);
     const char *result;
-
-    kn_json_clear_error();
-    if (!text)
-    {
-        kn_json_set_error("JSON text cannot be null");
-        return 0;
-    }
-
-    root = cJSON_ParseWithOpts(text, &error_ptr, 0);
-    if (!root)
-    {
-        kn_json_format_parse_error(text, error_ptr);
-        return 0;
-    }
-
-    if (pretty)
-        printed = cJSON_Print(root);
-    else
-        printed = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
+    __kn_json_doc_free(doc);
 
     if (!printed)
     {

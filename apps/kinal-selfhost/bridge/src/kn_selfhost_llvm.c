@@ -1,4 +1,5 @@
 #include "kn_selfhost_llvm.h"
+#include "../../../kinal/include/kn/native_ir_options.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -481,6 +482,19 @@ static int run_module_passes(KnShLlvmModule *state, const char *pipeline)
         return 0;
     }
     return 1;
+}
+
+void kn_sh_llvm_ir_options(void *module_handle, const char *cpu, int fast_math)
+{
+    KnShLlvmModule *state = module_state(module_handle);
+    if (state) kn_apply_ir_options(state->module, cpu, fast_math);
+}
+
+int kn_sh_llvm_prepare_unoptimized_lto(void *module_handle)
+{
+    // LLD resolves externals before code generation even for dead target branches.
+    KnShLlvmModule *state = module_state(module_handle);
+    return state && run_module_passes(state, "function(simplifycfg),globaldce,strip-dead-prototypes");
 }
 
 int kn_sh_llvm_prune_unused(void *module_handle)

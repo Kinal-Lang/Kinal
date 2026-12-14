@@ -3,8 +3,11 @@ Unit IO.Kinal.VM.Context;
 Get Bytecode By IO.Kinal.VM.Bytecode;
 Get Binary By IO.Kinal.VM.Binary;
 Get IO.Kinal.Runtime;
+Get IO.Runtime;
 Get IO.Text;
 Get IO.Error;
+Get IO.File;
+Get IO.Process;
 
 Public Class VMValue
 {
@@ -55,7 +58,7 @@ Public Class VMValue
     Public Static Function VMValue FromString(string value)
     {
         VMValue cell = New VMValue();
-        cell.Kind = [int](Bytecode.ValueKind.String);
+        cell.Kind = value == null ? [int](Bytecode.ValueKind.Null) : [int](Bytecode.ValueKind.String);
         cell.StringValue = value;
         Return cell;
     }
@@ -113,10 +116,16 @@ Public Class HeapObject
     }
 }
 
+Public Class HeapTextView By HeapObject
+{
+    Public IO.Text.View View;
+    Public Constructor() { Fields = {}; }
+}
+
 Public Class HeapTextBuilder By HeapObject
 {
     Public IO.Text.Builder Text;
-    Public Constructor() { Text = New IO.Text.Builder(); }
+    Public Constructor() { Fields = {}; Text = New IO.Text.Builder(); }
 }
 
 Public Class HeapCollection By HeapObject
@@ -164,6 +173,8 @@ Public Class HeapList By HeapValueCollection
         Values = list.Create();
     }
 
+    Public Function bool EnsureCapacity(int count) { Return Values.EnsureCapacity(count); }
+
     Public Function void Insert(int index, VMValue value)
     {
         NoteValue(value);
@@ -197,7 +208,7 @@ Public Class HeapList By HeapValueCollection
             {
                 float left = item.FloatValue;
                 float right = needle.FloatValue;
-                If (([u64*](&left))[0] == ([u64*](&right))[0]) Return i;
+                If (Binary.FloatBits(left) == Binary.FloatBits(right)) Return i;
             }
             ElseIf (item.Kind == [int](Bytecode.ValueKind.Bool))
             {
@@ -244,6 +255,14 @@ Public Class HeapDict By HeapValueCollection
             Return;
         }
         SetValue(index, value);
+    }
+
+    Public Function void Clear()
+    {
+        Slots.Clear();
+        SlotKeys.Clear();
+        Values.Clear();
+        StoredHandle = false;
     }
 
     Public Function bool RemoveKey(string key)
@@ -525,7 +544,7 @@ Public Class FunctionFrame
 
     Public Function void SetString(int reg, string value)
     {
-        This.Kinds[reg] = [int](Bytecode.ValueKind.String);
+        This.Kinds[reg] = value == null ? [int](Bytecode.ValueKind.Null) : [int](Bytecode.ValueKind.String);
         This.StringRegisters[reg] = value;
     }
 
@@ -575,6 +594,72 @@ Public Class FunctionFrame
             Throw "Expected string register at r" + [string](reg);
         }
         Return This.StringRegisters[reg];
+    }
+
+    // Callers may reuse the first source register as the destination. Read
+    // every source before publishing the result. Register kinds are checked
+    // here because a loaded KNC image need not come from our compiler.
+    Public Trusted Function void ConcatRange(int dst, int first, int count)
+    {
+        If (count < 2 || first + count > FnInfo.RegisterCount || dst >= FnInfo.RegisterCount)
+            Throw "Invalid ConcatRange registers";
+        int end = first + count;
+        If (IO.Runtime.IsVM)
+        {
+            IO.Text.Builder output = New IO.Text.Builder();
+            For (int i = first; i < end; i++)
+            {
+                int kind = Kinds[i];
+                If (kind == [int](Bytecode.ValueKind.Null)) Continue;
+                If (kind != [int](Bytecode.ValueKind.String) && kind != [int](Bytecode.ValueKind.Char) &&
+                    kind != [int](Bytecode.ValueKind.Int)) Throw "Invalid ConcatRange operand";
+                output.Append(Stringify(i));
+            }
+            SetString(dst, output.Build());
+        }
+        Else
+        {
+            int total = 0;
+            For (int i = first; i < end; i++)
+            {
+                int kind = Kinds[i];
+                If (kind == [int](Bytecode.ValueKind.String)) total += StringRegisters[i].Length();
+                ElseIf (kind == [int](Bytecode.ValueKind.Int))
+                    total += IO.Kinal.Runtime.Int64TextLength([i64](IntRegisters[i]));
+                ElseIf (kind == [int](Bytecode.ValueKind.Char))
+                {
+                    If ([char](IntRegisters[i]) != '\0') total++;
+                }
+                ElseIf (kind != [int](Bytecode.ValueKind.Null)) Throw "Invalid ConcatRange operand";
+            }
+            char* text = IO.Kinal.Runtime.AllocateText(total);
+            If (text == null) { SetString(dst, ""); Return; }
+            int offset = 0;
+            For (int i = first; i < end; i++)
+            {
+                int kind = Kinds[i];
+                If (kind == [int](Bytecode.ValueKind.String))
+                {
+                    string part = StringRegisters[i];
+                    int length = part.Length();
+                    IO.Kinal.Runtime.MemoryCopy([byte*](text + offset), [byte*](part), [usize](length));
+                    offset += length;
+                }
+                ElseIf (kind == [int](Bytecode.ValueKind.Int))
+                {
+                    i64 number = [i64](IntRegisters[i]);
+                    int length = IO.Kinal.Runtime.Int64TextLength(number);
+                    IO.Kinal.Runtime.WriteInt64Text(text + offset, number, length);
+                    offset += length;
+                }
+                ElseIf (kind == [int](Bytecode.ValueKind.Char) && [char](IntRegisters[i]) != '\0')
+                {
+                    text[offset] = [char](IntRegisters[i]);
+                    offset++;
+                }
+            }
+            SetString(dst, [string](text));
+        }
     }
 
     Public Function string GetNullableString(int reg)
@@ -646,6 +731,42 @@ Public Class ExecutionContext
     Public GuestHeap Heap;
     Public Bytecode.Program Program;
     Private bool[] TextBuilderTypes;
+    Private bool[] TextViewTypes;
+    Private dict Streams;
+    Private dict Children;
+    Private int NextResource;
+
+    Public Function int StoreStream(IO.File.Stream stream)
+    {
+        NextResource++;
+        Streams.Set([string](NextResource), stream);
+        Return NextResource;
+    }
+
+    Public Function int StoreChild(IO.Process.Child child)
+    {
+        NextResource++;
+        Children.Set([string](NextResource), child);
+        Return NextResource;
+    }
+
+    Public Function IO.File.Stream StreamAt(int id, bool remove = false)
+    {
+        string key = [string](id);
+        If (!Streams.Contains(key)) Throw New IO.Error("IO.File", "Unknown stream");
+        IO.File.Stream stream = [IO.File.Stream](Streams.Fetch(key));
+        If (remove) Streams.Remove(key);
+        Return stream;
+    }
+
+    Public Function IO.Process.Child ChildAt(int id, bool remove = false)
+    {
+        string key = [string](id);
+        If (!Children.Contains(key)) Throw New IO.Error("IO.Process", "Unknown child");
+        IO.Process.Child child = [IO.Process.Child](Children.Fetch(key));
+        If (remove) Children.Remove(key);
+        Return child;
+    }
     Public bool Halted;
     Public int ExitCode;
     Public FunctionFrame[] Frames;
@@ -711,25 +832,11 @@ Public Class ExecutionContext
 
     Public Constructor(Bytecode.Program program)
     {
+        Streams = dict.Create();
+        Children = dict.Create();
         This.Heap = New GuestHeap();
         This.Program = program;
-        TextBuilderTypes = {};
-        int builderType = FindTypeByName("IO.Text.Builder");
-        If (builderType >= 0)
-        {
-            int count = program.Types.Length();
-            For (int i = 0; i < count; i++)
-            {
-                bool matches = false;
-                int type = i;
-                For (int depth = 0; type >= 0 && type < count && depth < count; depth++)
-                {
-                    If (type == builderType) { matches = true; Break; }
-                    type = program.Types[type].BaseType;
-                }
-                TextBuilderTypes = TextBuilderTypes.Add(matches);
-            }
-        }
+        RefreshTypeCaches();
         This.Halted = false;
         This.ExitCode = 0;
         This.Frames = {};
@@ -744,6 +851,42 @@ Public Class ExecutionContext
         {
             This.Globals = This.Globals.Add(VMValue.NullValue());
         }
+    }
+
+    Public Function void ReplaceReloadImage(Bytecode.FunctionInfo[] functions, Bytecode.TypeInfo[] types)
+    {
+        bool typeCountChanged = This.Program.Types.Length() != types.Length();
+        This.Program.Functions = functions;
+        This.Program.Types = types;
+        If (typeCountChanged) RefreshTypeCaches();
+    }
+
+    Private Function void RefreshTypeCaches()
+    {
+        TextBuilderTypes = DerivedTypes("IO.Text.Builder");
+        TextViewTypes = DerivedTypes("IO.Text.View");
+    }
+
+    Private Function bool[] DerivedTypes(string name)
+    {
+        bool[] result = {};
+        int baseIndex = FindTypeByName(name);
+        If (baseIndex >= 0)
+        {
+            int count = This.Program.Types.Length();
+            For (int i = 0; i < count; i++)
+            {
+                bool matches = false;
+                int type = i;
+                For (int depth = 0; type >= 0 && type < count && depth < count; depth++)
+                {
+                    If (type == baseIndex) { matches = true; Break; }
+                    type = This.Program.Types[type].BaseType;
+                }
+                result = result.Add(matches);
+            }
+        }
+        Return result;
     }
 
     Public Function int FindTypeByName(string name)
@@ -764,6 +907,8 @@ Public Class ExecutionContext
         For (int i = This.FrameCount - 1; i >= 0; i = i - 1)
         {
             string name = This.Program.Functions[This.Frames[i].FunctionIndex].Name;
+            If (i == 0 && trace != "" && This.Frames[i].FunctionIndex == This.Program.EntryFunction &&
+                name == "__knc_entry") Continue;
             If (name == "")
             {
                 name = "<fn#" + [string](This.Frames[i].FunctionIndex) + ">";
@@ -890,6 +1035,18 @@ Public Class ExecutionContext
 
     Public Function bool RaiseException(VMValue value)
     {
+        // Normalize before matching handlers, preserving Catch(string) via CatchBindValue.
+        If (value.Kind == [int](Bytecode.ValueKind.String))
+        {
+            int errorType = This.FindTypeByName("IO.Error");
+            If (errorType >= 0)
+            {
+                int handle = This.NewObject(errorType);
+                This.ObjectSetValue(handle, 0, VMValue.FromString("Error"));
+                This.ObjectSetValue(handle, 1, value);
+                value = VMValue.FromObject(handle);
+            }
+        }
         VMValue previous = This.CurrentException;
         string trace = This.BuildTrace();
 
@@ -938,14 +1095,11 @@ Public Class ExecutionContext
         {
             VMValue title = This.ObjectGetValue(This.CurrentException.IntValue, 0);
             VMValue message = This.ObjectGetValue(This.CurrentException.IntValue, 1);
-            If (title.Kind == [int](Bytecode.ValueKind.String) && title.StringValue != "")
-            {
-                Return title.StringValue;
-            }
-            If (message.Kind == [int](Bytecode.ValueKind.String))
+            If (message.Kind == [int](Bytecode.ValueKind.String) && message.StringValue != "")
             {
                 Return message.StringValue;
             }
+            If (title.Kind == [int](Bytecode.ValueKind.String)) Return title.StringValue;
         }
         Return "<exception>";
     }
@@ -1158,13 +1312,7 @@ Public Class ExecutionContext
         HeapArray array = New HeapArray(Heap);
         array.ElementKind = kind;
         array.Length = length;
-        If (width > 0 && length > 0)
-        {
-            If ([u64](length) > [u64]([usize](-1)) / [u64](width)) Throw "Invalid primitive VM array size";
-            usize bytes = [usize](length) * [usize](width);
-            array.RawBuffer = clear ? Binary.calloc([usize](length), [usize](width)) : Binary.malloc(bytes);
-            If (array.RawBuffer == null) Throw "Out of memory while allocating a primitive VM array";
-        }
+        array.AllocateBuffer(width, clear);
         Heap.RecordAllocation(128 + length * width);
         Return array;
     }
@@ -1178,11 +1326,27 @@ Public Class ExecutionContext
 
     Public Trusted Function void ReleaseArrayBuffers()
     {
+        list streams = Streams.Values();
+        For (int s = 0; s < streams.Count(); s++) [IO.File.Stream](streams.Fetch(s)).Close();
+        list children = Children.Values();
+        For (int j = 0; j < children.Count(); j++) [IO.Process.Child](children.Fetch(j)).Close();
+        Streams.Clear();
+        Children.Clear();
         For (int i = 0; i < Heap.ArraySlots.Length; i++)
         {
             HeapArray array = ArrayAt(i);
             If (array != null) array.ReleaseBuffer();
         }
+    }
+
+    Public Function int NewLiteralCharacters(string bytes, int length)
+    {
+        HeapArray array = New HeapArray(Heap);
+        array.ElementKind = [int](Bytecode.ValueKind.Char);
+        array.Length = length;
+        array.LiteralBytes = bytes;
+        Heap.RecordAllocation(128);
+        Return StoreArray(array);
     }
 
     Public Unsafe Function int NewArray(int length, int elementKind)
@@ -1229,6 +1393,7 @@ Public Class ExecutionContext
         Heap.RecordAllocation(48 + 48 * fieldCount);
         HeapObject obj;
         If (TextBuilderTypes.Length() > 0 && TextBuilderTypes[typeIndex]) obj = New HeapTextBuilder();
+        Else If (TextViewTypes.Length() > 0 && TextViewTypes[typeIndex]) obj = New HeapTextView();
         Else obj = New HeapObject();
         obj.TypeIndex = typeIndex;
         For (int i = 0; i < fieldCount; i = i + 1)
@@ -1243,6 +1408,15 @@ Public Class ExecutionContext
         int slot = Heap.ObjectSlots.Take();
         Heap.ObjectSlots.Store(slot, obj);
         Return slot;
+    }
+
+    Public Function HeapTextView TextViewAt(int reg)
+    {
+        FunctionFrame frame = CurrentFrame();
+        If (frame.Kinds[reg] != [int](Bytecode.ValueKind.Object)) Throw "Expected IO.Text.View";
+        HeapObject obj = ObjectAt(frame.IntRegisters[reg]);
+        If (!(obj Is HeapTextView)) Throw "Expected IO.Text.View";
+        Return [HeapTextView](obj);
     }
 
     Public Function IO.Text.Builder TextBuilderAt(int reg)
@@ -1309,7 +1483,7 @@ Public Class ExecutionContext
         Return Switch(arr.ElementKind)
         {
             Case([int](Bytecode.ValueKind.Int))    { VMValue.FromInt(([int*](arr.RawBuffer))[index]) }
-            Case([int](Bytecode.ValueKind.Char))   { VMValue.FromChar([char](([int*](arr.RawBuffer))[index])) }
+            Case([int](Bytecode.ValueKind.Char))   { VMValue.FromChar(arr.ReadCharacter(index)) }
             Case([int](Bytecode.ValueKind.Float))  { VMValue.FromFloat(([float*](arr.RawBuffer))[index]) }
             Case([int](Bytecode.ValueKind.Bool))   { VMValue.FromBool(([bool*](arr.RawBuffer))[index]) }
             Case([int](Bytecode.ValueKind.String)) { VMValue.FromString(arr.ReadString(index)) }
@@ -1328,10 +1502,10 @@ Public Class ExecutionContext
         Switch(arr.ElementKind)
         {
             Case([int](Bytecode.ValueKind.Int))    { ([int*](arr.RawBuffer))[index] = value.IntValue; }
-            Case([int](Bytecode.ValueKind.Char))   { ([int*](arr.RawBuffer))[index] = value.IntValue; }
+            Case([int](Bytecode.ValueKind.Char))   { arr.WriteCharacter(index, value.IntValue); }
             Case([int](Bytecode.ValueKind.Float))  { ([float*](arr.RawBuffer))[index] = value.FloatValue; }
             Case([int](Bytecode.ValueKind.Bool))   { ([bool*](arr.RawBuffer))[index] = value.BoolValue; }
-            Case([int](Bytecode.ValueKind.String)) { arr.WriteString(index, value.StringValue); }
+            Case([int](Bytecode.ValueKind.String)) { arr.WriteString(index, value.Kind == [int](Bytecode.ValueKind.Null) ? null : value.StringValue); }
             Case(default)                          { arr.WriteValue(index, value); }
         }
     }
@@ -1359,7 +1533,16 @@ Public Class ExecutionContext
         int width = PrimitiveWidth(arr.ElementKind);
         If (width > 0)
         {
-            If (arr.Length > 0) IO.Kinal.Runtime.MemoryCopy(result.RawBuffer, arr.RawBuffer,
+            If (arr.LiteralBytes != null)
+            {
+                int* target = [int*](result.RawBuffer);
+                For (int i = 0; i < arr.Length; i++) target[i] = [int](arr.ReadCharacter(i));
+            }
+            ElseIf (IO.Runtime.IsVM)
+            {
+                For (int i = 0; i < arr.Length; i++) ArraySetValue(slot, i, ArrayGetValue(handle, i));
+            }
+            Else If (arr.Length > 0) IO.Kinal.Runtime.MemoryCopy(result.RawBuffer, arr.RawBuffer,
                 [usize](arr.Length) * [usize](width));
         }
         Else arr.SharePagesWith(result);

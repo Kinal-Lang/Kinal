@@ -1,0 +1,9 @@
+Unit Tests.Negative;
+Get IO.Console;
+
+Static Function int Main()
+{
+    u8 value = 300;
+    IO.Console.PrintLine([int](value));
+    Return 0;
+}

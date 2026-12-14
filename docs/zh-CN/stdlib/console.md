@@ -12,11 +12,21 @@ Get Console By IO.Console;
 
 ## 函数参考
 
+`Print` 和 `PrintLine` 接收零个或多个值，值之间用一个空格分隔。直接传数组会把整个数组当作一个值。用 [Expand](../language/functions.md) 可以逐个打印元素，也可以转发可变参数。
+
+```kinal
+int[] values = {2, 3};
+IO.Console.PrintLine("items", 1, Expand values, 4);  // items 1 2 3 4
+```
+
 ### PrintLine
 
 打印一行内容并换行（`\n`）。
 
-**签名：** `PrintLine(any... args) → void`（可变参数，Safety: Safe）
+```kinal
+[Variadic]
+Safe Function void PrintLine(any[] values)
+```
 
 ```kinal
 IO.Console.PrintLine("Hello, World!");
@@ -41,7 +51,10 @@ a= 1 , b= true
 
 打印内容但**不换行**。
 
-**签名：** `Print(any... args) → void`（可变参数，Safety: Safe）
+```kinal
+[Variadic]
+Safe Function void Print(any[] values)
+```
 
 ```kinal
 IO.Console.Print("Hello");

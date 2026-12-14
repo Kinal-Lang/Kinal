@@ -1,4 +1,7 @@
 #include "kn/sema.h"
+#include <stdio.h>
+#include "kn/parser.h"
+#include "kn/builtins.h"
 #include "kn/hir.h"
 #include "kn_func_index.h"
 #include "kn/diag.h"
@@ -50,6 +53,7 @@ typedef struct
 typedef struct
 {
     GenericInst *items;
+    FuncNameIndex index;
     int count;
     int cap;
 } GenericInstTable;
@@ -69,6 +73,7 @@ typedef struct
     FuncTable funcs;
     GenericInstTable generic_insts;
     Scope *scope;
+    Scope *global_scope;
     Func *current;
     Method *current_method;
     ClassDecl *current_class;
@@ -83,6 +88,7 @@ typedef struct
     int target_arch;
     int target_env;
     int target_pointer_bits;
+    int strict_null;
     const char *target_path_separator;
     const char *target_new_line;
     const char *target_exe_suffix;
@@ -150,7 +156,7 @@ static const char *type_mismatch_detail(Type expected, Type got);
 static void check_call_safety(Sema *s, Safety callee, int line, int col, int len);
 static void check_ptr_safety(Sema *s, int line, int col, int len, const char *detail);
 static void check_int_to_ptr_safety(Sema *s, Type dst, Type src, Expr *expr);
-static void check_byte_literal_range(Sema *s, Type dst, Expr *src);
+static void check_implicit_conversion(Sema *s, Type dst, Expr *src);
 static bool func_is_generic_template(const Func *f);
 static const KnStdFunc *resolve_std_by_qualified_name(Sema *s, const char *qname);
 static void retype_prepared_args(Sema *s, ExprList *args, ParamList *typed_args,
@@ -1275,4 +1281,5 @@ static void resolve_named_type(Sema *s, Type *t)
 
 #include "sema/kn_sema_validate.inc"
 #include "sema/kn_sema_expr.inc"
+#include "sema/kn_sema_null.inc"
 #include "sema/kn_sema_stmt.inc"

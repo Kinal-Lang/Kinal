@@ -1,0 +1,102 @@
+Unit Tests.StringConstants;
+Get IO.Console;
+Get IO.Error;
+Get IO.GC;
+Get IO.Type.string;
+
+Const string Prefix = "ki" + "nal";
+int Calls = 0;
+int SeenDuringInit = ReadLater();
+Const string Later = "later";
+Function int ReadLater() { Return Later.Length(); }
+
+Function int NextValue()
+{
+    Calls++;
+    Return Calls;
+}
+
+Function string NextString()
+{
+    int n = NextValue();
+    IO.GC.Collect();
+    Return "X" + n;
+}
+
+Function string Single(string s) { Return [f]"{s}"; }
+Function string Join(string s, char c, i64 n)
+{
+    Return [f]"{s}{c}/{n}" + (s + [string](n + 1));
+}
+
+Function char[] Fresh()
+{
+    Return [c]"0123456789abcdefghij";
+}
+
+Function int ReadByte(int i)
+{
+    Var buffer = [c]"abc";
+    Return [int](buffer[i]);
+}
+
+Static Function int Main()
+{
+    Const int delta = 2 * 3;
+    Const string name = Prefix + "!";
+    char[3] fixedBytes = [c]"abc";
+    char[3] encoded = [chars]"雪";
+    If (fixedBytes[2] != 'c' || encoded.Length() != 3 || [int](encoded[0]) != 233) Return 1;
+    If ([c]"".Length() != 0 || [c]"".TypeOf() != "char[0]") Return 2;
+    If ([raw][chars]"\n".Length() != 2 || [c]"\n".Length() != 1) Return 3;
+    If ([c]"abc".TypeOf() != "char[3]" || "abc".ToChars().TypeOf() != "char[]") Return 4;
+    If ([c]"abc".Index(1) != 'b' || "snow"[2] != 'o' || "snow".Index(1) != 'n') Return 5;
+    If (name.Length() != 6 || name.ToChars()[2] != 'n' || ("a" + "b").Length() != 2) Return 6;
+    char[4] formatted = [format][c]"v={delta + 4}";
+    If (formatted[2] != '1' || [f]"{{{7}}}{true}{'x'}" != "{7}truex") Return 7;
+    If ([f]"{NextValue()}" != "1") Return 8;
+    Var dynamic = [f][c]"a{NextValue()}b{3}{NextValue()}";
+    If (Calls != 3 || dynamic.Length() != 5 || dynamic[1] != '2' || dynamic[4] != '3') Return 9;
+    Var first = Fresh();
+    Var second = Fresh();
+    char[] alias = first;
+    alias[18] = 'X';
+    If (first[18] != 'X' || second[18] != 'i' || first[19] != 'j') Return 10;
+    Const char[] writable = "abc".ToChars();
+    writable[1] = 'z';
+    If (writable[1] != 'z' || "abc".ToChars()[1] != 'b') Return 11;
+    Var local = [c]"abc";
+    Var other = local;
+    other[1] = 'x';
+    If (local[1] != 'x' || ReadByte(1) != 98) Return 12;
+    char[5] padded = [c]"abc";
+    If (padded.Length() != 5 || padded[2] != 'c' || padded[3] != '\0') Return 13;
+    Var appended = [c]"abc".Add('d');
+    If (appended.Length() != 4 || appended[0] != 'a' || appended[3] != 'd') Return 14;
+    If (IO.Type.string.Length("雪") != 3 || !IO.Type.string.Equals("abc", "a" + "bc")) Return 15;
+    If (IO.Type.string.Concat("a", "b") != "ab" || IO.Type.string.ToChars("abc")[1] != 'b') Return 16;
+    Try { Var missing = [c]"abc"[3]; Return 17; } Catch (IO.Error error) {}
+    Try { Var negative = [c]"abc".Index(-1); Return 18; } Catch (IO.Error error) {}
+    If ([int]([c]"雪"[0]) != 233 || "雪".Length() != 3) Return 19;
+    string runtime = [f]"step{NextValue()}";
+    Var snapshot = runtime.ToChars();
+    snapshot[0] = 'S';
+    If (runtime != "step4" || snapshot[0] != 'S' || snapshot[4] != '4') Return 20;
+    int total = 0;
+    Foreach (Var byteValue In [c]"AB") total = total + [int](byteValue);
+    If (total != 131) Return 21;
+    If (SeenDuringInit != 0 || ReadLater() != 5) Return 22;
+    string missingText = null;
+    If (Single(missingText) == null || Single(missingText) != "") Return 23;
+    If ([f]"{NextString()}" != "X5" || Calls != 5) Return 24;
+    If ([f]"{NextString()}{NextString()}{NextString()}" != "X6X7X8") Return 25;
+    If (NextString() + "." + (NextString() + NextString()) != "X9.X10X11") Return 26;
+    If (Calls != 11 || [f]"{Calls}{Calls + 1}" != "1112") Return 27;
+    If (Join(missingText, '\0', -9223372036854775807 - 1) != "/-9223372036854775808-9223372036854775807") Return 28;
+    If (Join("雪", 'A', 0) != "雪A/0雪1") Return 29;
+    string text = "old";
+    string replacement = "new";
+    If ([f]"{text}{text = replacement}{text}" != "oldnewnew") Return 30;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

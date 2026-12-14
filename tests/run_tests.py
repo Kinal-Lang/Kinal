@@ -569,6 +569,61 @@ def matches_expected_runtime_output(output: str, expected: str) -> bool:
     return normalize_unhandled_runtime_output(normalized_output) == normalized_expected
 
 
+def check_hosted_io(compiler: Path, vm: Path, out_dir: Path) -> None:
+    source = ROOT / "tests/common/stdlib_hosted_io.kn"
+    with tempfile.TemporaryDirectory(dir=out_dir) as name:
+        folder = Path(name).resolve()
+        work = folder / "work dir"
+        work.mkdir()
+        script = work / "args.py"
+        script.write_text(
+            "import os, sys, time\n"
+            "if sys.argv[1:] == ['wait']: time.sleep(10)\n"
+            "assert sys.argv[1:] == ['', 'two words', '雪', 'a\"b', 'tail\\\\']\n"
+            "assert os.path.samefile(os.curdir, os.path.dirname(__file__))\n"
+            "sys.stdout.write('ok')\nsys.stderr.write('err')\nsys.exit(7)\n",
+            encoding="utf-8",
+        )
+        native = exe_path(folder / "worker")
+        knc = folder / "worker.knc"
+        seed = work / "seed.txt"
+        seed.write_bytes(b"seed")
+        aliases = [work / "hardlink.txt"]
+        os.link(seed, aliases[0])
+        if os.name != "nt":
+            symlink = work / "symlink.txt"
+            symlink.symlink_to(seed)
+            aliases.append(symlink)
+        for options, output in [([], native), (["vm"], knc)]:
+            run([str(compiler), *options, "build", "--no-module-discovery", str(source), "-o", str(output)], cwd=folder)
+            command = [str(vm), str(knc)] if options else [str(native)]
+            subprocess.run([*command, work / "雪.bin", sys.executable, script], cwd=folder, check=True, timeout=30)
+            for alias in aliases:
+                subprocess.run([*command, seed, alias], cwd=folder, check=True, timeout=10)
+                assert seed.read_bytes() == b"seed"
+            if os.name == "nt":
+                import ctypes
+                import ctypes.wintypes as wt
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                create = kernel.CreateFileW
+                create.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE]
+                create.restype = wt.HANDLE
+                handle = create(str(seed), 0x80000000, 0, None, 3, 0, None)
+                assert handle != wt.HANDLE(-1).value
+                try:
+                    subprocess.run([*command, seed, "locked"], cwd=folder, check=True, timeout=10)
+                finally:
+                    kernel.CloseHandle(wt.HANDLE(handle))
+            elif os.geteuid() != 0:
+                seed.chmod(0o200)
+                try:
+                    subprocess.run([*command, seed, "write-only"], cwd=folder, check=True, timeout=10)
+                finally:
+                    seed.chmod(0o600)
+            assert seed.read_bytes() == b"seed"
+    print("[OK] hosted_io_native_vm")
+
+
 def check_file_append(compiler: Path, vm: Path, out_dir: Path) -> None:
     source = ROOT / "tests" / "stdlib_file_append_worker.kn"
     with tempfile.TemporaryDirectory(dir=out_dir) as name:
@@ -711,6 +766,7 @@ def run_driver_integration_tests(compiler: Path, out_dir: Path) -> int:
         return 1
     print("[OK] bundled_kinalvm")
     vm_exe = bundled_vm
+    check_hosted_io(compiler, vm_exe, out_dir)
     check_file_append(compiler, vm_exe, out_dir)
     check_file_first_line(compiler, vm_exe, out_dir)
 

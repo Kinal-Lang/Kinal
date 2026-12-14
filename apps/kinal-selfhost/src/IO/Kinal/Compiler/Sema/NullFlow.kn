@@ -1,0 +1,500 @@
+Unit IO.Kinal.Compiler.Sema.NullFlow;
+
+Get IO.Kinal.Compiler.Sema.SemanticCompilation;
+Get IO.Kinal.Compiler.Sema.Symbols;
+Get IO.Kinal.Compiler.Syntax.Nodes;
+Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Types.TypeSymbol;
+Get IO.Kinal.Compiler.Hir.HirModel;
+Get IO.Kinal.Compiler.Lex.TokenKind;
+
+// Only local bindings and the constructor's own fields have a stable
+// identity. In particular a second property read may call arbitrary code.
+Class NullFact
+{
+    Public ValueSymbol Symbol;
+    Public FieldDecl Field;
+    Public bool Assigned;
+    Public bool Present;
+
+    Public Constructor(ValueSymbol symbol, FieldDecl field, bool assigned, bool present)
+    {
+        This.Symbol = symbol;
+        This.Field = field;
+        This.Assigned = assigned;
+        This.Present = present;
+    }
+}
+
+Class NullState
+{
+    Public list Facts;
+    Public bool Exited;
+
+    Public Constructor() { This.Facts = list.Create(); }
+
+    Public Function NullFact At(int index) { Return [NullFact](This.Facts.Fetch(index)); }
+
+    Public Function NullState Fork()
+    {
+        NullState copy = New NullState();
+        copy.Exited = This.Exited;
+        For (int i = 0; i < This.Facts.Count(); i++)
+        {
+            NullFact fact = This.At(i);
+            copy.Facts.Add(New NullFact(fact.Symbol, fact.Field, fact.Assigned, fact.Present));
+        }
+        Return copy;
+    }
+
+    // Intersect only the paths that continue, discarding branch-local declarations.
+    Public Function bool Join(NullState left, NullState right)
+    {
+        bool changed = This.Exited != (left.Exited && right.Exited);
+        For (int i = 0; i < This.Facts.Count(); i++)
+        {
+            NullFact result = This.At(i);
+            NullFact a = left.At(i);
+            NullFact b = right.At(i);
+            bool assigned = (left.Exited || a.Assigned) && (right.Exited || b.Assigned);
+            bool present = (left.Exited || a.Present) && (right.Exited || b.Present);
+            If (assigned != result.Assigned || present != result.Present) changed = true;
+            result.Assigned = assigned;
+            result.Present = present;
+        }
+        This.Exited = left.Exited && right.Exited;
+        Return changed;
+    }
+}
+
+Class NullFlow
+{
+    Private SemanticCompilation Model;
+    Private SyntaxTree Tree;
+    Private FunctionSymbol Current;
+    Private HirExpression Guard;
+    Private NullState Breaks;
+    Private NullState Continues;
+
+    Public Constructor(SemanticCompilation model, SyntaxTree tree, FunctionSymbol current)
+    {
+        This.Model = model;
+        This.Tree = tree;
+        This.Current = current;
+    }
+
+    Private Function bool Required(TypeSymbol type)
+    {
+        Return This.Model.ReferenceType(type) && type.NonNull == null;
+    }
+
+    Private Function void Problem(HirExpression expression, string title, string detail)
+    {
+        If (expression == null || expression.Syntax == null) Return;
+        This.Model.Report(This.Tree, title, detail, expression.Syntax.Line, expression.Syntax.Column);
+    }
+
+    Private Function NullFact Find(NullState state, HirExpression value)
+    {
+        If (value == null) Return null;
+        bool local = value.Kind == [int](HirExpressionKind.Local) && value.Symbol != null;
+        bool field = value.Kind == [int](HirExpressionKind.Field) && value.Left != null &&
+            This.Current != null && value.Left.Symbol != null && value.Left.Symbol == This.Current.Receiver;
+        If (!local && !field) Return null;
+        For (int i = state.Facts.Count() - 1; i >= 0; i--)
+        {
+            NullFact fact = state.At(i);
+            If (local && fact.Symbol == value.Symbol) Return fact;
+            If (field && fact.Field != null && fact.Field.Name == value.Target) Return fact;
+        }
+        Return null;
+    }
+
+    Private Function bool Missing(HirExpression value)
+    {
+        Return value != null && value.Kind == [int](HirExpressionKind.Constant) &&
+            value.Syntax != null && value.Syntax.Kind == [int](ExpressionKind.Null);
+    }
+
+    Private Function void Refine(NullState state, HirExpression condition, bool truth)
+    {
+        If (condition == null) Return;
+        If (condition.Kind == [int](HirExpressionKind.Unary) && condition.Operator == TokenKind.Not)
+        {
+            This.Refine(state, condition.Left, !truth);
+            Return;
+        }
+        If (condition.Kind != [int](HirExpressionKind.Binary)) Return;
+        If ((condition.Operator == TokenKind.AndAnd && truth) ||
+            (condition.Operator == TokenKind.OrOr && !truth))
+        {
+            This.Refine(state, condition.Left, truth);
+            This.Refine(state, condition.Right, truth);
+            Return;
+        }
+        If (condition.Operator != TokenKind.Equal && condition.Operator != TokenKind.NotEqual) Return;
+        HirExpression value = This.Missing(condition.Left) ? condition.Right :
+            (This.Missing(condition.Right) ? condition.Left : null);
+        NullFact fact = This.Find(state, value);
+        If (fact != null && fact.Assigned)
+            fact.Present = truth == (condition.Operator == TokenKind.NotEqual);
+    }
+
+    Private Function void InvalidateCaptures(NullState state)
+    {
+        For (int i = 0; i < state.Facts.Count(); i++)
+        {
+            NullFact fact = state.At(i);
+            If (fact.Symbol != null && fact.Symbol.IsCaptured && fact.Symbol.Type.NonNull != null)
+                fact.Present = false;
+        }
+    }
+
+    Private Function void Arguments(NullState state, HirExpression first)
+    {
+        If (first != null && first.EvaluationOrder != null)
+        {
+            For (int i = 0; i < first.EvaluationOrder.Count(); i++)
+            {
+                HirArgumentEvaluation step = [HirArgumentEvaluation](first.EvaluationOrder.Fetch(i));
+                This.Visit(state, step.Value);
+            }
+            Return;
+        }
+        While (first != null)
+        {
+            This.Visit(state, first);
+            first = first.Next;
+        }
+    }
+
+    Private Function bool Visit(NullState state, HirExpression value, bool require = false)
+    {
+        If (value == null || value.Type == null || value.HasPrimaryError || value == This.Guard) Return true;
+        bool present = This.Evaluate(state, value);
+        If ((require || value.RequiresNonNull) && !present)
+            This.Problem(value, "Possible Null", "A non-null reference is required");
+        Return present;
+    }
+
+    Private Function bool Evaluate(NullState state, HirExpression value)
+    {
+        int kind = value.Kind;
+        If (This.Missing(value)) Return false;
+        NullFact fact = This.Find(state, value);
+        If (fact != null)
+        {
+            If (!fact.Assigned)
+            {
+                This.Problem(value, "Uninitialized Reference", "A reference must be initialized before use");
+                Return true;
+            }
+            Return fact.Present;
+        }
+        If (kind == [int](HirExpressionKind.Binary) && value.Operator == TokenKind.Assign)
+        {
+            NullFact target = This.Find(state, value.Left);
+            If (target == null) This.Visit(state, value.Left);
+            bool present = This.Visit(state, value.Right, This.Required(value.Left.Type));
+            If (target != null)
+            {
+                target.Assigned = true;
+                target.Present = present;
+            }
+            Return present;
+        }
+        If (kind == [int](HirExpressionKind.Binary) &&
+            (value.Operator == TokenKind.AndAnd || value.Operator == TokenKind.OrOr))
+        {
+            This.Visit(state, value.Left);
+            NullState branch = state.Fork();
+            This.Refine(branch, value.Left, value.Operator == TokenKind.AndAnd);
+            This.Visit(branch, value.Right);
+            state.Join(state, branch);
+            Return true;
+        }
+        If (kind == [int](HirExpressionKind.Conditional))
+        {
+            bool known = This.Visit(state, value.Left);
+            NullState yes = state.Fork();
+            NullState no = state.Fork();
+            HirExpression saved = This.Guard;
+            If (value.NullGuard) This.Guard = value.Left;
+            Else
+            {
+                This.Refine(yes, value.Left, true);
+                This.Refine(no, value.Left, false);
+            }
+            bool a = This.Visit(yes, value.Right);
+            This.Guard = saved;
+            bool b = This.Visit(no, value.Third);
+            If (value.NullGuard && known) no.Exited = true;
+            state.Join(yes, no);
+            Return a && (b || no.Exited);
+        }
+        If (kind == [int](HirExpressionKind.Cast))
+        {
+            bool present = This.Visit(state, value.Left);
+            If (This.Required(value.Type) && !present)
+                This.Problem(value, "Possible Null", "A non-null reference is required");
+            Return present;
+        }
+        If (kind == [int](HirExpressionKind.FunctionReference) && value.Function != null)
+        {
+            CaptureSymbol capture = value.Function.FirstCapture;
+            While (capture != null)
+            {
+                For (int i = state.Facts.Count() - 1; i >= 0; i--)
+                {
+                    NullFact source = state.At(i);
+                    If (source.Symbol != capture.Source) Continue;
+                    If (!source.Assigned)
+                        This.Problem(value, "Uninitialized Reference", "A reference must be initialized before use");
+                    Break;
+                }
+                capture = capture.Next;
+            }
+        }
+        bool receiver = kind == [int](HirExpressionKind.Field) || kind == [int](HirExpressionKind.PropertyAccess) ||
+            kind == [int](HirExpressionKind.Index) || kind == [int](HirExpressionKind.Call);
+        This.Visit(state, value.Left, receiver);
+        This.Visit(state, value.Right);
+        This.Visit(state, value.Third);
+        This.Arguments(state, value.FirstArgument);
+        If (kind == [int](HirExpressionKind.Call) || kind == [int](HirExpressionKind.NewObject) ||
+            kind == [int](HirExpressionKind.PropertyAccess)) This.InvalidateCaptures(state);
+        Return value.Type.NonNull == null && value.Type.Kind != [int](TypeKind.NullType);
+    }
+
+    Private Function bool NeedsElements(TypeSymbol type)
+    {
+        If (type == null || type.Kind != [int](TypeKind.ArrayType) || type.ArrayLength <= 0) Return false;
+        Return This.Required(type.ElementType) || This.NeedsElements(type.ElementType);
+    }
+
+    Private Function void CheckStorage(TypeSymbol type, HirExpression initializer, int line, int column)
+    {
+        If (!This.NeedsElements(type)) Return;
+        If (initializer != null && !This.Missing(initializer))
+        {
+            If (initializer.Kind != [int](HirExpressionKind.ArrayLiteral)) Return;
+            int count = 0;
+            HirExpression item = initializer.FirstArgument;
+            While (item != null)
+            {
+                This.CheckStorage(type.ElementType, item, line, column);
+                item = item.Next;
+                count++;
+            }
+            If (count == type.ArrayLength) Return;
+        }
+        This.Model.Report(This.Tree, "Uninitialized Reference",
+            "Initialize every non-null array element or use nullable elements", line, column);
+    }
+
+    Private Function void CheckExit(NullState state)
+    {
+        For (int i = 0; i < state.Facts.Count(); i++)
+        {
+            NullFact fact = state.At(i);
+            If (!fact.Assigned && fact.Field != null)
+                This.Model.Report(This.Tree, "Uninitialized Reference",
+                    "Constructor does not initialize " + fact.Field.Name, fact.Field.Line, fact.Field.Column);
+        }
+    }
+
+    // A loop header must be valid on first entry and on every back edge.
+    Private Function void Loop(NullState state, HirStatement item)
+    {
+        NullState outerBreaks = This.Breaks;
+        NullState outerContinues = This.Continues;
+        bool each = item.Kind == [int](StatementKind.Foreach);
+        HirExpression test = each ? null : item.Expression;
+        If (each) This.Visit(state, item.Expression, true);
+        While (true)
+        {
+            NullState check = state.Fork();
+            This.Visit(check, test);
+            This.Breaks = check.Fork();
+            This.Continues = check.Fork();
+            This.Breaks.Exited = true;
+            This.Continues.Exited = true;
+            NullState body = check.Fork();
+            This.Refine(body, test, true);
+            If (each && This.Model.ReferenceType(item.DeclaredType))
+                body.Facts.Add(New NullFact(item.DeclaredSymbol, null, true, This.Required(item.DeclaredType)));
+            This.Statements(body, item.FirstChild);
+            This.Continues.Join(This.Continues, body);
+            If (!This.Continues.Exited) This.Visit(This.Continues, item.SecondExpression);
+            If (state.Join(state, This.Continues) && !This.Model.Session.HasErrors()) Continue;
+            This.Refine(check, test, false);
+            If (!each && (test == null || (test.Syntax != null &&
+                test.Syntax.Kind == [int](ExpressionKind.Boolean) && test.Syntax.Text == "true")))
+                check.Exited = true;
+            state.Join(check, This.Breaks);
+            Break;
+        }
+        This.Breaks = outerBreaks;
+        This.Continues = outerContinues;
+    }
+
+    Private Function void Statements(NullState state, HirStatement item)
+    {
+        While (item != null && !state.Exited)
+        {
+            int kind = item.Kind;
+            This.Statements(state, item.Initializer);
+            If (kind == [int](StatementKind.Variable))
+            {
+                TypeSymbol type = item.DeclaredType;
+                bool present = This.Visit(state, item.Expression, This.Required(type));
+                If (This.Model.ReferenceType(type))
+                    state.Facts.Add(New NullFact(item.DeclaredSymbol, null,
+                        item.Expression != null || type.NonNull != null, item.Expression != null && present));
+                If (item.DeclaredSymbol != null && item.DeclaredSymbol.Declaration != null)
+                    This.CheckStorage(type, item.Expression, item.DeclaredSymbol.Declaration.Line,
+                        item.DeclaredSymbol.Declaration.Column);
+            }
+            ElseIf (kind == [int](StatementKind.If) ||
+                (kind == [int](StatementKind.Try) && item.ElseBranch != null))
+            {
+                This.Visit(state, item.Expression);
+                NullState yes = state.Fork();
+                NullState no = state.Fork();
+                This.Refine(yes, item.Expression, true);
+                This.Refine(no, item.Expression, false);
+                This.Statements(yes, item.FirstChild);
+                This.Statements(no, item.ElseBranch);
+                state.Join(yes, no);
+            }
+            ElseIf (kind == [int](StatementKind.Switch))
+            {
+                This.Visit(state, item.Expression);
+                bool exhaustive = false;
+                NullState after = state.Fork();
+                after.Exited = true;
+                HirStatement arm = item.FirstChild;
+                While (arm != null)
+                {
+                    If (arm.Name == "default") exhaustive = true;
+                    NullState branch = state.Fork();
+                    This.Visit(branch, arm.Expression);
+                    This.Statements(branch, arm.FirstChild);
+                    after.Join(after, branch);
+                    arm = arm.Next;
+                }
+                state.Join(after, exhaustive ? after : state);
+            }
+            ElseIf (kind == [int](StatementKind.While) || kind == [int](StatementKind.For) ||
+                kind == [int](StatementKind.Foreach))
+            {
+                This.Loop(state, item);
+            }
+            ElseIf (kind == [int](StatementKind.Break) || kind == [int](StatementKind.Continue))
+            {
+                NullState target = kind == [int](StatementKind.Break) ? This.Breaks : This.Continues;
+                If (target != null) target.Join(target, state);
+                state.Exited = true;
+            }
+            Else
+            {
+                This.Visit(state, item.Expression);
+                This.Visit(state, item.SecondExpression);
+                This.Visit(state, item.ThirdExpression);
+                If (kind == [int](StatementKind.Return))
+                {
+                    This.CheckExit(state);
+                    state.Exited = true;
+                }
+                ElseIf (kind == [int](StatementKind.Throw)) state.Exited = true;
+                Else This.Statements(state, item.FirstChild);
+            }
+            item = item.Next;
+        }
+    }
+
+    Public Function void GlobalValue(GlobalSymbol global, HirExpression initializer)
+    {
+        TypeSymbol type = global.Value.Type;
+        FieldDecl field = global.Declaration;
+        If (initializer == null && This.Required(type))
+            This.Model.Report(This.Tree, "Uninitialized Reference", "Initialize " + field.Name,
+                field.Line, field.Column);
+        This.Visit(New NullState(), initializer, This.Required(type));
+        This.CheckStorage(type, initializer, field.Line, field.Column);
+    }
+
+    Private Function void Fields(NullState state, TypeDecl owner)
+    {
+        FieldDecl field = owner.FirstField;
+        While (field != null)
+        {
+            If (!field.IsStatic)
+            {
+                TypeSymbol type = This.Model.ResolveFieldType(This.Tree, field);
+                If (This.Required(type))
+                {
+                    bool initialized = field.Initializer != null &&
+                        field.Initializer.Kind != [int](ExpressionKind.Null);
+                    state.Facts.Add(New NullFact(null, field, initialized, initialized));
+                    If (field.Initializer != null && !initialized)
+                        This.Model.Report(This.Tree, "Possible Null", "A non-null reference is required",
+                            field.Line, field.Column);
+                }
+                If (This.NeedsElements(type) && (field.Initializer == null ||
+                    field.Initializer.ArgumentCount() < type.ArrayLength))
+                    This.Model.Report(This.Tree, "Uninitialized Reference",
+                        "Initialize every non-null array element or use nullable elements", field.Line, field.Column);
+            }
+            field = field.Next;
+        }
+    }
+
+    Public Function void ImplicitConstructors()
+    {
+        TypeDecl owner = This.Tree.FirstType;
+        While (owner != null)
+        {
+            FunctionDecl method = owner.FirstMethod;
+            While (method != null && !method.IsConstructor) method = method.Next;
+            If (method == null && owner.Kind == TokenKind.KwClass)
+            {
+                NullState state = New NullState();
+                This.Fields(state, owner);
+                This.CheckExit(state);
+            }
+            owner = owner.Next;
+        }
+    }
+
+    Public Function void Body(HirStatement body)
+    {
+        NullState state = New NullState();
+        If (This.Current.Declaration.IsConstructor)
+            This.Fields(state, This.Current.OwnerType.Declaration);
+        // A captured cell can change between creating and calling the closure.
+        CaptureSymbol capture = This.Current.FirstCapture;
+        While (capture != null)
+        {
+            If (This.Model.ReferenceType(capture.Type))
+                state.Facts.Add(New NullFact(capture.Value, null, true, This.Required(capture.Type)));
+            capture = capture.Next;
+        }
+        ParameterSymbol parameter = This.Current.FirstParameter;
+        While (parameter != null)
+        {
+            If (This.Model.ReferenceType(parameter.Type))
+            {
+                bool present = This.Required(parameter.Type);
+                state.Facts.Add(New NullFact(parameter.Value, null, true, present));
+                ExpressionNode fallback = parameter.Declaration == null ? null : parameter.Declaration.DefaultValue;
+                If (present && fallback != null && fallback.Kind == [int](ExpressionKind.Null))
+                    This.Model.Report(This.Tree, "Possible Null", "A non-null reference is required",
+                        fallback.Line, fallback.Column);
+            }
+            parameter = parameter.Next;
+        }
+        This.Statements(state, body);
+        If (!state.Exited) This.CheckExit(state);
+    }
+}

@@ -54,6 +54,7 @@ typedef struct
     int linker_kind;     // KnLinkerKind
     int artifact_kind;   // KnArtifactKind
     int include_runtime; // 1: include kn_runtime support
+    const char *optimization;  // validated O0..O3/Os/Oz, empty for tool defaults
     int lto_mode;        // KnLtoMode
     const char **exports;
     int export_count;

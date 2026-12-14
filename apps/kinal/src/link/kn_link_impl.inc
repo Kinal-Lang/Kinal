@@ -216,6 +216,17 @@ static void kn_append_windows_hosted_defaults_gnu(const KnLinkOptions *opts,
     }
 }
 
+static void append_lto_level(const KnLinkOptions *opts, char *cmd, size_t cap, size_t *off, const char *prefix)
+{
+    if (opts->lto_mode == KN_LTO_OFF || !opts->optimization || !opts->optimization[0]) return;
+    const char *level = opts->optimization + 1;
+    // lld takes a numeric level. Keep the size pipeline in the pre-link pass.
+    if (*level == 's' || *level == 'z') level = "2";
+    kn_append(cmd, cap, off, prefix);
+    kn_append(cmd, cap, off, level);
+    kn_append(cmd, cap, off, " ");
+}
+
 static int kn_link_windows_lld(const KnLinkOptions *opts)
 {
     char lld[1024];
@@ -270,6 +281,7 @@ static int kn_link_windows_lld(const KnLinkOptions *opts)
     kn_append(cmd, sizeof(cmd), &off, " ");
     if (opts->lto_mode != KN_LTO_OFF)
         kn_append(cmd, sizeof(cmd), &off, "/LTCG ");
+    append_lto_level(opts, cmd, sizeof(cmd), &off, "/opt:lldlto=");
 
     if (opts->artifact_kind == KN_ARTIFACT_EXE)
         kn_append(cmd, sizeof(cmd), &off, opts->hide_console ? "/subsystem:windows /entry:mainCRTStartup " : "/subsystem:console /entry:mainCRTStartup ");
@@ -484,6 +496,7 @@ static int kn_link_windows_with_zig(const KnLinkOptions *opts)
     kn_append_quoted(cmd, sizeof(cmd), &off, zig);
     kn_append(cmd, sizeof(cmd), &off, " cc -target ");
     kn_append(cmd, sizeof(cmd), &off, zt);
+    append_lto_level(opts, cmd, sizeof(cmd), &off, " -O");
     if (opts->lto_mode == KN_LTO_FULL)
         kn_append(cmd, sizeof(cmd), &off, " -flto ");
     else if (opts->lto_mode == KN_LTO_THIN)
@@ -574,6 +587,7 @@ static int kn_link_linux_with_zig(const KnLinkOptions *opts)
     kn_append_quoted(cmd, sizeof(cmd), &off, zig);
     kn_append(cmd, sizeof(cmd), &off, " cc -target ");
     kn_append(cmd, sizeof(cmd), &off, zt);
+    append_lto_level(opts, cmd, sizeof(cmd), &off, " -O");
     if (opts->lto_mode == KN_LTO_FULL)
         kn_append(cmd, sizeof(cmd), &off, " -flto ");
     else if (opts->lto_mode == KN_LTO_THIN)
@@ -653,6 +667,7 @@ static int kn_link_macos_with_zig(const KnLinkOptions *opts)
     kn_append_quoted(cmd, sizeof(cmd), &off, zig);
     kn_append(cmd, sizeof(cmd), &off, " cc -target ");
     kn_append(cmd, sizeof(cmd), &off, zt);
+    append_lto_level(opts, cmd, sizeof(cmd), &off, " -O");
     if (opts->lto_mode == KN_LTO_FULL)
         kn_append(cmd, sizeof(cmd), &off, " -flto ");
     else if (opts->lto_mode == KN_LTO_THIN)
@@ -760,6 +775,7 @@ static int kn_link_posix_with_lld_driver(const KnLinkOptions *opts, int is_macos
     kn_append(cmd, sizeof(cmd), &off, triple);
     kn_append(cmd, sizeof(cmd), &off, " -fuse-ld=lld --ld-path=");
     kn_append_quoted(cmd, sizeof(cmd), &off, lld);
+    append_lto_level(opts, cmd, sizeof(cmd), &off, " -O");
     if (opts->lto_mode == KN_LTO_FULL)
         kn_append(cmd, sizeof(cmd), &off, " -flto ");
     else if (opts->lto_mode == KN_LTO_THIN)
@@ -957,6 +973,7 @@ static int kn_link_freestanding_lld(const KnLinkOptions *opts)
     size_t off = 0;
     cmd[0] = 0;
     kn_append_quoted(cmd, sizeof(cmd), &off, lld);
+    append_lto_level(opts, cmd, sizeof(cmd), &off, " --lto-O");
     kn_append(cmd, sizeof(cmd), &off, " -m ");
     kn_append(cmd, sizeof(cmd), &off, machine);
     kn_append(cmd, sizeof(cmd), &off, " -o ");

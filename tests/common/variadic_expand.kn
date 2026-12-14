@@ -1,0 +1,79 @@
+Unit Tests.VariadicExpand;
+Get IO.Console;
+
+int steps;
+
+Function int Step()
+{
+    steps++;
+    Return steps;
+}
+
+Function int[] Make()
+{
+    Return {Step()};
+}
+
+[Variadic]
+Function int Digits(int[] values)
+{
+    int result = 0;
+    Foreach (int value In values) result = result * 10 + value;
+    Return result;
+}
+
+[Variadic]
+Function int WithDefaults(int a = Step(), int b = Step(), int[] tail)
+{
+    Return a * 100 + b * 10 + tail[0];
+}
+
+[Variadic]
+Function int Count<T>(T[] items) { Return items.Length(); }
+
+[Variadic]
+Function int Change(int[] items)
+{
+    items[0] = 7;
+    Return items[0];
+}
+
+[Variadic]
+Function bool Forward(any[] items)
+{
+    Return Check("tag", Expand items, true);
+}
+
+[Variadic]
+Function bool Check(any[] items)
+{
+    Return items.Length() == 5 && [string](items[0]) == "tag" &&
+        [int](items[1]) == 2 && [int](items[2]) == 3 &&
+        [string](items[3]) == "end" && [bool](items[4]);
+}
+
+Function int Expand(int value) { Return value + 1; }
+
+Static Function int Main()
+{
+    int[] pair = {2, 3};
+    int[2] fixedPair = {5, 6};
+    int[] empty = {};
+    If (Digits(1, Expand pair, 4, Expand fixedPair, 7) != 1234567) Return 1;
+    If (Digits(Expand empty, Expand pair, Expand {}) != 23) Return 2;
+    If (Digits(Step(), Expand Make(), Step(), Expand Make()) != 1234 || steps != 4) Return 3;
+    If (Change(Expand pair) != 7 || pair[0] != 2) Return 4;
+    If (Count(pair) != 1 || Count(Expand pair) != 2 || Count<int>(Expand empty) != 0) Return 5;
+    If (Count(0, Expand fixedPair, Expand pair) != 5 || !Forward(Expand pair, "end")) Return 6;
+    If (Digits(Expand(1), Expand pair) != 223) Return 7;
+    steps = 0;
+    If (WithDefaults(b = Step(), Expand Make()) != 312 || steps != 3) Return 8;
+    If (WithDefaults(Expand Make()) != 564 || steps != 6) Return 9;
+    If (WithDefaults(b = 2, a = 3, Expand pair) != 322) Return 10;
+    If (Count(0, 1, 2, 3, 4, 5, 6, 7, 8, Expand pair, 9, 10, 11, 12, 13, 14, 15, 16) != 19) Return 11;
+    If (Count(1, Expand {}) != 1 || Count(Expand {}, 2) != 1 || Count<int>(Expand {}) != 0) Return 12;
+    steps = 0;
+    If (WithDefaults(Expand {}, 3) != 123 || steps != 2) Return 13;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

@@ -37,7 +37,7 @@ int x;          // 数值存储从零开始；显式初始化更清楚
 string text;
 ```
 
-当前编译器接受这类声明，并将数值和定长数组存储清零，不存在旧文档所述的通用“使用前未赋值”编译错误。引用值建议显式初始化：默认字符串在 Native 与 VM 间的表示目前不同，参见[后端支持](../advanced/backend-support.md)。
+数值存储初始为零。兼容模式下，Native 和 KNC 将未初始化的字符串设为 `null`。需要空字符串时写 `string text = "";`。严格模式会检查非空引用是否在读取前已赋值。
 
 ### 数组声明
 
@@ -46,7 +46,7 @@ int[3] nums;             // 定长数组，元素清零
 int[] vals = { 1, 2, 3 }; // 动态数组
 ```
 
-在托管环境下，`int[2][4] grid;` 创建四行，每行有两个整数，各行独立存储。最右侧的长度对应最外层。写成 `int[2][4] grid = {{7}};` 时，首行为 `{7, 0}`，其余三行均为 `{0, 0}`。写成 `int[][4] grid;` 时，四行初始长度均为零。如果使用已有数组变量初始化某一行，该行与原变量共享元素。补齐发生在声明时。之后赋值、传参或返回数组字面量时，各行保留实际写出的长度。
+在托管环境下，`int[2][4] grid;` 创建四行，每行有两个整数，各行独立存储。最右侧的长度对应最外层。写成 `int[2][4] grid = {{7}};` 时，首行为 `{7, 0}`，其余三行均为 `{0, 0}`。写成 `int[][4] grid;` 时，四行初始长度均为零。如果使用已有数组变量初始化某一行，该行与原变量共享元素。声明、赋值、传参和返回时，定长目标都会逐层补齐较短的数组字面量。`string` 数组中未赋值的元素默认为 `null`，可与空串 `""` 区分。
 
 在托管环境下，每个默认初始化的结构体都有自己的定长数组字段。例如，声明 `Struct Row { int[3] Cells; }` 后，`Row[2] rows;` 会创建两组独立的三个元素。写入 `rows[0].Cells[1]` 不会影响 `rows[1].Cells[1]`。复制已有的行时，数组描述符也随之复制，因此副本与原行共享元素。
 
@@ -121,44 +121,38 @@ Static Function int Main()
 }
 ```
 
-## default 值
-
-`default` 用于表示某类型的零值，常用于带默认参数的函数调用：
+## 零值和省略参数
 
 ```kinal
-Function int Add(int a = 1, int b = 2)
-{
-    Return a + b;
-}
+Function int Read(int count = 12) { Return count; }
 
-Add(default, default);  // 使用两个默认值：1 + 2 = 3
-Add(10, default);       // 10 + 2 = 12
-Add(default, 5);        // 1 + 5 = 6
+int a = Read();              // 12
+int b = Read(default(int));  // 0
+int c = default;             // 0
 ```
 
-`default` 也可赋给变量，表示该类型的零值：
-```kinal
-int n = default;     // 0
-string s = "";       // 显式指定空字符串
-bool b = default;    // false
-```
+`default(T)` 表示 `T` 的零值，传参时含义相同。调用中的裸 `default` 仍使用形参声明的默认值，并产生警告 `W-SYN-00003`。将 `Read(default)` 改成 `Read()`。需要跳过前面的可选参数时可用[命名实参](functions.md)。
 
-## null 值
+## 可空引用
 
-引用类型（class 实例、string、any、list、dict 等）可赋值为 `null`：
+构建时加 `--strict-null`，或在所选 Profile 的 `Build` 块中设置 `StrictNull = true;`。严格模式要求 `User` 和 `string` 有值，`User?` 和 `string?` 允许 `null`。可空引用沿用原引用的存储表示。
 
 ```kinal
-string s = null;
-MyClass obj = null;
-any a = null;
-
-If (s == null)
+Function string Display(User? user)
 {
-    IO.Console.PrintLine("空字符串引用");
+    If (user == null) Return "guest";
+    Return user.Name;
 }
 ```
 
-原始值类型（`int`、`bool`、`char` 等）**不能**为 `null`。
+空值判断在后续可达路径上收窄局部变量和形参的类型。重新赋值、调用可能修改捕获变量的函数都会影响判断结果。对属性做判空时，建议先将读取结果保存在局部变量中。
+
+- 所有正常退出构造函数的路径，包括提前返回，都要完成非空字段初始化。使用隐式构造函数时需在字段声明处初始化。
+- `User[2]` 要提供全部元素。允许元素初始为空时可写 `User?[10] users;`。
+- `Optional<User>.Some(null)` 会报错。`Optional<User?>.Some(null)` 表示存在一个值，值为 `null`。
+- `any` 保留动态语义。`int`、`bool` 等原始值类型不能为 `null`。
+
+迁移时可在读取可空结果的地方处理缺失情况。例如 `string text = IO.File.ReadIfExists(path) ?? "";` 在文件不存在时使用空字符串。参见[空值运算符](operators.md)。
 
 ## 全局变量
 

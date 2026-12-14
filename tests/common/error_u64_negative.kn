@@ -1,0 +1,7 @@
+Unit Tests.IntegerRange;
+
+Static Function int Main()
+{
+    u64 x = -1;
+    Return 0;
+}

@@ -63,9 +63,13 @@ kinal vm run hello.kn           # 通过 KinalVM 字节码运行
 
 ## 核心特色
 
+从 1.0 升级到 1.1 时，请参考[迁移指南](docs/zh-CN/getting-started/upgrading.md)。
+
 - **静态类型** — 编译期类型检查，`Var` 类型推断让代码简洁而安全
 - **三级安全模型** — `Safe` / `Trusted` / `Unsafe` 精确划定危险操作边界
 - **原生面向对象** — 类、接口、虚方法、泛型，语法直观自然
+- **[泛型集合](docs/zh-CN/stdlib/collections.md)** — 用 `New int[count]` 分配数组，用下标读写列表和字典，用 `Foreach (Var item In items)` 遍历集合
+- **[可变参数](docs/zh-CN/language/functions.md)** — 用 `[Variadic]` 收集实参，用 `Expand` 展开数组，例如 `IO.Console.PrintLine("items", Expand items)`
 - **双后端** — LLVM 原生编译与 KinalVM 字节码解释，功能边界见后端支持表
 - **Block 对象** — 代码块对象，支持 Record 标签、区间执行和 Jump 跳转
 - **Native 异步** — `Async`/`Await` 与 Task 运行时支持
@@ -243,6 +247,8 @@ python x.py dist
 ---
 
 ## 工具链
+
+原生程序可以用 `kinal build main.kn -O2 -o app` 开始测量。用 `-Oz` 优先缩小体积，或用 `--lto=thin` 额外开启链接时优化。参见[优化等级、CPU、PGO 和报告](docs/zh-CN/cli/compiler.md#原生编译优化)。
 
 | 工具 | 说明 |
 |------|------|

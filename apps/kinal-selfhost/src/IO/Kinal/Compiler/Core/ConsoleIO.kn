@@ -13,9 +13,9 @@ Extern Unsafe Function isize PosixRead(i32 descriptor, byte[] buffer, usize coun
 [LinkName("_read")]
 Extern Unsafe Function i32 WindowsRead(i32 descriptor, byte[] buffer, u32 count) By C;
 [LinkName("write")]
-Extern Unsafe Function isize PosixWrite(i32 descriptor, string text, usize count) By C;
+Extern Unsafe Function isize PosixWrite(i32 descriptor, byte* data, usize count) By C;
 [LinkName("_write")]
-Extern Unsafe Function i32 WindowsWrite(i32 descriptor, string text, u32 count) By C;
+Extern Unsafe Function i32 WindowsWrite(i32 descriptor, byte* data, u32 count) By C;
 [LinkName("isatty")]
 Extern Unsafe Function i32 PosixIsTerminal(i32 descriptor) By C;
 [LinkName("_isatty")]
@@ -33,11 +33,16 @@ Trusted Function bool WriteCore(int descriptor, string text)
     int length = IO.Text.Length(text);
     While (offset < length)
     {
-        string remaining = IO.Text.Slice(text, offset, length - offset);
+        byte* data = [byte*](text) + offset;
+        int count = length - offset;
         int written = 0;
         If (IO.Target.OS == IO.Target.OS.Windows)
-            written = [int](WindowsWrite([i32](descriptor), remaining, [u32](length - offset)));
-        Else written = [int](PosixWrite([i32](descriptor), remaining, [usize](length - offset)));
+        {
+            // The CRT accepts an unsigned count but returns a signed 32-bit byte count.
+            If (count > 2147483647) count = 2147483647;
+            written = [int](WindowsWrite([i32](descriptor), data, [u32](count)));
+        }
+        Else written = [int](PosixWrite([i32](descriptor), data, [usize](count)));
         If (written <= 0) Return false;
         offset = offset + written;
     }

@@ -37,10 +37,34 @@ Class DerivedValue By BaseValue
     }
 }
 
+Class ParentFields
+{
+    Public int Slot;
+    Public Static int Shared;
+    Public Static int Inherited;
+}
+
+Class ChildFields By ParentFields
+{
+    Public int Slot;
+    Public int Shared;
+    Public Function int ParentSlot() { Return Base.Slot; }
+    Public Function int OwnShared() { Return Shared; }
+}
+
 Safe Static Function int Main()
 {
     BaseValue value = New DerivedValue(4);
     IO.Console.PrintLine(value.Read());
     IO.Console.PrintLine(value.Kind());
+    ChildFields child = New ChildFields();
+    ParentFields parent = child;
+    child.Slot = 11;
+    parent.Slot = 22;
+    child.Shared = 33;
+    ParentFields.Shared = 44;
+    ChildFields.Inherited = 55;
+    If (child.Slot != 11 || parent.Slot != 22 || child.ParentSlot() != 22) Return 1;
+    If (child.OwnShared() != 33 || ParentFields.Shared != 44 || ParentFields.Inherited != 55) Return 2;
     Return 0;
 }

@@ -1,4 +1,5 @@
 ﻿#include "kn/codegen.h"
+#include "kn/native_ir_options.h"
 #include "kn/util.h"
 #include "kn/ffi_abi.h"
 #include "kn/lexer.h"
@@ -703,10 +704,13 @@ typedef struct
     int loop_depth;
     ClassDecl *current_class;
     LLVMValueRef current_this;
+    Expr *guard_input;
+    LLVMValueRef guard_value;
     Type current_ret_type;
     LLVMValueRef gc_frame;
     struct { LLVMBasicBlockRef catch_bb; LLVMBasicBlockRef after_bb; LLVMValueRef exc_slot; } try_stack[32];
     int try_depth;
+    LLVMValueRef caught_error;
     int in_runtime_block;
     BlockRecordList *runtime_block_records;
     LLVMBasicBlockRef *runtime_record_blocks;

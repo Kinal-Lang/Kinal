@@ -61,6 +61,8 @@ kinal build library.kn --kind shared -o library.dll
 
 ## LTO
 
+通过 `Build.LTO` 或命令行选择链接时优化，通过 `Build.Optimization` 或 `-O2` 等参数选择[编译优化等级](../cli/compiler.md#原生编译优化)。两者可独立配置。
+
 `--lto` 等价于 full；显式值为 `--lto=off`（默认）、`--lto=full`、`--lto=thin`。
 
 ```bash

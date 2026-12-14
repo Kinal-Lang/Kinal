@@ -1,0 +1,8 @@
+Unit Tests.CollectionErrors;
+Get IO.Collections;
+Static Function int Main()
+{
+    Dict<string,int> d = New Dict<string,int>();
+    Foreach (int k In d) {}
+    Return 0;
+}

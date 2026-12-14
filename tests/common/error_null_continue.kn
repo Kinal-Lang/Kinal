@@ -1,0 +1,13 @@
+Unit Tests.NullContract;
+Class User { Public int Id; }
+Static Function int Main()
+{
+    User? x = New User();
+    For (int i = 0; i < 2; i++)
+    {
+        If (x.Id > 0) Break;
+        x = null;
+        Continue;
+    }
+    Return 0;
+}

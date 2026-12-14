@@ -82,6 +82,9 @@ Public Class VirtualMachine
         Context.FunctionFrame frame;
         byte[] code;
         int codeLength;
+        int[] integers;
+        float[] floats;
+        string[] strings;
         int[] kinds;
         int[] intRegisters;
         float[] floatRegisters;
@@ -100,6 +103,10 @@ Public Class VirtualMachine
 
             frame = ctx.CurrentFrame();
             code = frame.FnInfo.Code;
+            Bytecode.ConstantPool pool = frame.FnInfo.ReloadConstants;
+            integers = pool == null ? program.IntConstants : pool.Integers;
+            floats = pool == null ? program.FloatConstants : pool.Floats;
+            strings = pool == null ? program.StringConstants : pool.Strings;
             codeLength = code.Length();
             kinds = frame.Kinds;
             intRegisters = frame.IntRegisters;
@@ -131,7 +138,7 @@ Public Class VirtualMachine
             {
                 frame.SetInt(
                     [int](code[frame.Pc + 1]),
-                    program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
+                    integers[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
                 );
                 frame.Pc = frame.Pc + 4;
                 Jump LoopStart;
@@ -141,7 +148,7 @@ Public Class VirtualMachine
             {
                 frame.SetFloat(
                     [int](code[frame.Pc + 1]),
-                    program.FloatConstants[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
+                    floats[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
                 );
                 frame.Pc = frame.Pc + 4;
                 Jump LoopStart;
@@ -158,17 +165,37 @@ Public Class VirtualMachine
             {
                 frame.SetString(
                     [int](code[frame.Pc + 1]),
-                    program.StringConstants[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
+                    strings[Bytecode.Program.ReadU16(code, frame.Pc + 2)]
                 );
                 frame.Pc = frame.Pc + 4;
                 Jump LoopStart;
+            }
+
+            Record OpConcatRange
+            {
+                If (frame.Pc + 4 > codeLength) Throw "Truncated ConcatRange";
+                frame.ConcatRange([int](code[frame.Pc + 1]), [int](code[frame.Pc + 2]), [int](code[frame.Pc + 3]));
+                frame.Pc += 4;
+                Jump LoopStart;
+            }
+
+            Record OpLoadChars
+            {
+                int index = Bytecode.Program.ReadU16(code, frame.Pc + 2);
+                int count = pool == null ? program.StringLengths[index] : pool.StringLengths[index];
+                int handle = ctx.NewLiteralCharacters(strings[index], count);
+                int dst = [int](code[frame.Pc + 1]);
+                kinds[dst] = [int](Bytecode.ValueKind.Array);
+                intRegisters[dst] = handle;
+                frame.Pc = frame.Pc + 4;
+                Jump HeapSafePoint;
             }
 
             Record OpLoadChar
             {
                 frame.SetChar(
                     [int](code[frame.Pc + 1]),
-                    [char](program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 2)])
+                    [char](integers[Bytecode.Program.ReadU16(code, frame.Pc + 2)])
                 );
                 frame.Pc = frame.Pc + 4;
                 Jump LoopStart;
@@ -245,7 +272,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -260,7 +287,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -275,7 +302,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -290,7 +317,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -467,7 +494,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -482,7 +509,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -497,7 +524,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -512,7 +539,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -676,7 +703,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -691,7 +718,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -706,7 +733,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -721,7 +748,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -736,7 +763,7 @@ Public Class VirtualMachine
             {
                 int dst = [int](code[frame.Pc + 1]);
                 int lhs = [int](code[frame.Pc + 2]);
-                int rhsValue = program.IntConstants[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
+                int rhsValue = integers[Bytecode.Program.ReadU16(code, frame.Pc + 3)];
                 If (kinds[lhs] != [int](Bytecode.ValueKind.Int))
                 {
                     Throw "Expected int register";
@@ -784,14 +811,14 @@ Public Class VirtualMachine
 
             Record OpStringToInt
             {
-                frame.SetInt([int](code[frame.Pc + 1]), [int](frame.GetString([int](code[frame.Pc + 2]))));
+                frame.SetInt([int](code[frame.Pc + 1]), [int](frame.GetNullableString([int](code[frame.Pc + 2]))));
                 frame.Pc = frame.Pc + 3;
                 Jump LoopStart;
             }
 
             Record OpStringToBool
             {
-                frame.SetBool([int](code[frame.Pc + 1]), [bool](frame.GetString([int](code[frame.Pc + 2]))));
+                frame.SetBool([int](code[frame.Pc + 1]), [bool](frame.GetNullableString([int](code[frame.Pc + 2]))));
                 frame.Pc = frame.Pc + 3;
                 Jump LoopStart;
             }
@@ -812,7 +839,7 @@ Public Class VirtualMachine
 
             Record OpStringToChar
             {
-                frame.SetChar([int](code[frame.Pc + 1]), [char](frame.GetString([int](code[frame.Pc + 2]))));
+                frame.SetChar([int](code[frame.Pc + 1]), [char](frame.GetNullableString([int](code[frame.Pc + 2]))));
                 frame.Pc = frame.Pc + 3;
                 Jump LoopStart;
             }
@@ -1284,10 +1311,19 @@ Public Class VirtualMachine
                 {
                     int handle = intRegisters[recv];
                     Context.HeapArray arr = ctx.RequireArray(handle);
-                    int elementKind = arr.ElementKind;
-                    If (elementKind == [int](Bytecode.ValueKind.Int) || elementKind == [int](Bytecode.ValueKind.Char))
+                    If (index < 0 || index >= arr.Length)
                     {
-                        If (index < 0 || index >= arr.Length) Throw "Array index out of range";
+                        ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                        Jump EnterFrame;
+                    }
+                    int elementKind = arr.ElementKind;
+                    If (elementKind == [int](Bytecode.ValueKind.Char))
+                    {
+                        kinds[dst] = elementKind;
+                        intRegisters[dst] = [int](arr.ReadCharacter(index));
+                    }
+                    ElseIf (elementKind == [int](Bytecode.ValueKind.Int))
+                    {
                         kinds[dst] = elementKind;
                         intRegisters[dst] = ([int*](arr.RawBuffer))[index];
                     }
@@ -1315,12 +1351,13 @@ Public Class VirtualMachine
                 index = intRegisters[indexReg];
 
                 Context.HeapArray arr = ctx.RequireArray(handle);
+                If (index < 0 || index >= arr.Length)
+                {
+                    ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                    Jump EnterFrame;
+                }
                 If (arr.ElementKind == [int](Bytecode.ValueKind.Int))
                 {
-                    If (index < 0 || index >= arr.Length)
-                    {
-                        Throw "Array index out of range";
-                    }
                     If (kinds[src] == [int](Bytecode.RegisterKind.CaptureCell)) arr.CaptureEnvironment = true;
                     Else If (kinds[src] != [int](Bytecode.ValueKind.Int))
                     {
@@ -1330,15 +1367,11 @@ Public Class VirtualMachine
                 }
                 Else If (arr.ElementKind == [int](Bytecode.ValueKind.Char))
                 {
-                    If (index < 0 || index >= arr.Length)
-                    {
-                        Throw "Array index out of range";
-                    }
                     If (kinds[src] != [int](Bytecode.ValueKind.Char))
                     {
                         Throw "Expected char register at r" + [string](src);
                     }
-                    ([int*](arr.RawBuffer))[index] = intRegisters[src];
+                    arr.WriteCharacter(index, intRegisters[src]);
                 }
                 Else
                 {
@@ -2091,7 +2124,8 @@ Public Class VirtualMachine
                     {
                         If (counterValue < 0 || counterValue >= arrayLength)
                         {
-                            Throw "Array index out of range";
+                            ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                            Jump EnterFrame;
                         }
                         raw[counterValue] = counterValue;
                         counterValue = counterValue + 1;
@@ -2143,7 +2177,8 @@ Public Class VirtualMachine
                     {
                         If (counterValue < 0 || counterValue >= arrayLength)
                         {
-                            Throw "Array index out of range";
+                            ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                            Jump EnterFrame;
                         }
                         raw[counterValue] = counterValue;
                         counterValue = counterValue + 1;
@@ -2199,7 +2234,8 @@ Public Class VirtualMachine
                     {
                         If (counterValue < 0 || counterValue >= arrayLength)
                         {
-                            Throw "Array index out of range";
+                            ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                            Jump EnterFrame;
                         }
                         sumValue = sumValue + raw[counterValue];
                         counterValue = counterValue + 1;
@@ -2257,7 +2293,8 @@ Public Class VirtualMachine
                     {
                         If (counterValue < 0 || counterValue >= arrayLength)
                         {
-                            Throw "Array index out of range";
+                            ctx.RaiseHostError(New IO.Error("Index Out Of Range", "Array index out of range"));
+                            Jump EnterFrame;
                         }
                         sumValue = sumValue + raw[counterValue];
                         counterValue = counterValue + 1;
@@ -2609,7 +2646,9 @@ Public Class VirtualMachine
             Dispatch.OpFloatToF32,
             Dispatch.OpIntToF32,
             Dispatch.OpCallRange,
-            Dispatch.OpUIntToFloat
+            Dispatch.OpUIntToFloat,
+            Dispatch.OpLoadChars,
+            Dispatch.OpConcatRange
         };
 
         Dispatch.Run();

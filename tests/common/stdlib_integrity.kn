@@ -1,0 +1,32 @@
+Unit Tests.Integrity;
+Get IO.Json;
+Get IO.Path;
+Get IO.Target;
+Get IO.File;
+
+Static Function bool Reject(string input)
+{
+    Try { IO.Json.ParseValue(input); Return false; }
+    Catch (IO.Error e) {}
+    Try { IO.Json.Minify(input); Return false; }
+    Catch (IO.Error e) {}
+    Return true;
+}
+
+Static Function int Main()
+{
+    If (!Reject("true false") || !Reject("{\"a\":1}garbage") ||
+        !Reject("\"A\\u0000B\"") || !Reject("{\"a\\u0000b\":1}") ||
+        !Reject("01") || !Reject("[1.]") || !Reject("\"a\nb\"")) Return 1;
+    If ([string](IO.Json.ParseValue("\"A\\\\u0000B\" ")) != "A\\u0000B") Return 2;
+    string wide = "[9007199254740993,-9223372036854775808,9223372036854775807]";
+    {
+        list values = IO.Json.AsList(IO.Json.ParseValue(wide));
+        If (!values.Fetch(0).IsInt() || IO.Json.Format(values,false) != wide ||
+            IO.Json.Minify(wide) != wide || IO.Json.Minify(IO.Json.FormatText(wide)) != wide) Return 3;
+    }
+    If (IO.Path.Parent("/abc") != "/" || IO.Path.Parent("/") != "/") Return 4;
+    If (IO.Path.IsAbsolute("C:\\") && IO.Path.Parent("C:\\abc") != "C:\\") Return 5;
+    If (IO.Path.Extension(".env") != "" || IO.Path.ChangeExtension(".env","bak") != ".env.bak") Return 6;
+    Return 0;
+}

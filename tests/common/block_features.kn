@@ -1,6 +1,15 @@
 ﻿Unit Tests.BlockFeatures;
 Get Console By IO.Console;
 
+Static Function IO.Type.Object.Block MakeCounter(int value)
+{
+    Safe Block Step< / Record Next value = value + 1;
+        Console.PrintLine(value);
+    / >
+    Block Count< / Step.Jump(Step.Next); / >;
+    Return Count;
+}
+
 Static Function int Main()
 {
     Block JumpDemo< / Jump B;
@@ -15,6 +24,25 @@ Static Function int Main()
     / >;
 
     JumpDemo.Run();
+    JumpDemo.Jump(JumpDemo.B);
+    JumpDemo.RunUntil(JumpDemo.B);
+    JumpDemo.JumpAndRunUntil(end = JumpDemo.B, start = JumpDemo.A);
+    Trusted Block Labels< / Record First Record Second Console.PrintLine("labels"); / >
+    Labels.Jump(Labels.Second);
+    Console.PrintLine(Labels.Second);
+    IO.Type.Object.Block counter = MakeCounter(8);
+    counter.Run();
+    counter.Run();
+    int visits = 0;
+    int target = 2;
+    Block Route< /
+        visits++;
+        If (visits == 1) Jump 0;
+        Jump target;
+        Record Left Console.PrintLine("left");
+        Record Right Console.PrintLine(Left + Right + visits);
+    / >
+    Route.Run();
     flow.RunUntil(flow.B);
     flow.Jump(flow.B);
     flow.JumpAndRunUntil(flow.A, flow.B);

@@ -88,7 +88,8 @@ Safe Function void WalkExpression(MetricReport report, MetricFunction function,
         nested.StartLine = expression.Line; nested.StartColumn = expression.Column;
         nested.EndLine = expression.EndLine; nested.EndColumn = expression.EndColumn;
         nested.HasBody = true;
-        nested.Safety = function.Safety;
+        nested.Safety = kind == [int](ExpressionKind.BlockLiteral) ? expression.BlockSafety : function.Safety;
+        If (expression.BlockSafety == 3) function.Counts.UnsafeBlocks++;
         nested.Counts.Parameters = expression.ArgumentCount();
         Register(report, nested);
         function.Children.Add(nested);
@@ -173,8 +174,16 @@ Safe Function void WalkStatements(MetricReport report, MetricFunction function,
         If (kind == [int](StatementKind.Continue)) function.Counts.Continues++;
         If (kind == [int](StatementKind.Record)) function.Counts.Records++;
         If (kind == [int](StatementKind.Jump)) { function.Counts.Jumps++; function.Counts.Cognitive++; }
-        If (kind == [int](StatementKind.UnsafeBlock) && statement.IsUnsafe) function.Counts.UnsafeBlocks++;
-        WalkExpression(report, function, statement.Expression, depth);
+        If (kind == [int](StatementKind.UnsafeBlock))
+        {
+            If (statement.IsUnsafe) function.Counts.UnsafeBlocks++;
+            // Named Block bodies belong to the enclosing source metric, including their HIR calls.
+            ExpressionNode literal = statement.Expression;
+            report.FunctionMap.Set(IO.Kinal.Compiler.Metrics.Model.FunctionKey(PathKey(function.File.Unit.Source.Path),
+                literal.Line, literal.Column), function);
+            WalkStatements(report, function, literal.Body, depth);
+        }
+        Else WalkExpression(report, function, statement.Expression, depth);
         WalkExpression(report, function, statement.SecondExpression, depth);
         WalkExpression(report, function, statement.ThirdExpression, depth);
         WalkStatements(report, function, statement.Initializer, depth);

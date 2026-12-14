@@ -14,6 +14,7 @@
 | `E-SYN-00002` | Unexpected Token | Unexpected token in expression |
 | `W-SYN-00001` | Legacy Array Syntax | Use 'Type[] name' instead of 'Type name[]' |
 | `W-SYN-00002` | Legacy Constructor Syntax | Use 'Constructor(...)' instead of 'Function ClassName(...)' |
+| `W-SYN-00003` | Legacy Default Argument | Omit the argument to use the parameter default or pass default(Type) for the type default |
 | `E-SYN-00003` | Expected '(' | Missing '(' |
 | `E-SYN-00004` | Expected '(' | Missing '(' after Align |
 | `E-SYN-00005` | Expected '(' | Missing '(' after Constructor |
@@ -236,6 +237,12 @@ Class Counter
 原因：`Constructor(...)` 关键字形式更清晰，也更不容易和普通函数混淆。
 
 修复方式：把旧式同名函数构造器改成 `Constructor`。
+
+---
+
+## W-SYN-00003 — Legacy Default Argument
+
+若声明为 `Function int Add(int a, int b = 5)`，旧写法 `Add(1, default)` 会选择 `5` 并产生警告。要保留该行为，写 `Add(1)`。`Add(1, default(int))` 会显式传入零。参见[函数](../../language/functions.md)。
 
 ---
 

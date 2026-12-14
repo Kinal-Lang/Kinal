@@ -1,0 +1,233 @@
+Unit IO.Kinal.VM.Desktop;
+
+Get IO.File;
+Get IO.Text;
+Get BC By IO.Kinal.VM.Bytecode;
+Get Loader By IO.Kinal.VM.Loader;
+Get CT By IO.Kinal.VM.Context;
+Get Native By IO.__UI;
+
+Extern Function usize SetTimer(byte* window, usize id, u32 interval, byte* callback) By System;
+Extern Function bool KillTimer(byte* window, usize id) By System;
+Extern Function bool MoveFileExW(u16* from, u16* to, u32 flags) By System;
+
+ReloadSession StudioReload;
+
+Function bool EqualSlots(int[] left, int[] right)
+{
+    If (left.Length() != right.Length()) Return false;
+    For (int i = 0; i < left.Length(); i++) If (left[i] != right[i]) Return false;
+    Return true;
+}
+
+// Instruction operands for constants are local to their image. Compare
+// values, not slot numbers, when deciding whether parked code has changed.
+Function int ConstantOperand(int op)
+{
+    If (op == [int](BC.OpCode.LoadInt) || op == [int](BC.OpCode.LoadChar) ||
+        op == [int](BC.OpCode.LoadString) || op == [int](BC.OpCode.LoadChars) || op == [int](BC.OpCode.LoadFloat)) Return 2;
+    If (op >= [int](BC.OpCode.AddIntImm) && op <= [int](BC.OpCode.ShrIntImm)) Return 3;
+    Return 0;
+}
+
+Trusted Function bool SameBody(BC.FunctionInfo old, BC.Program live,
+                               BC.FunctionInfo next, BC.Program candidate)
+{
+    If (old == next) Return true;
+    If (old.RegisterCount != next.RegisterCount || old.Code.Length() != next.Code.Length()) Return false;
+    BC.ConstantPool pool = old.ReloadConstants;
+    int pc = 0;
+    While (pc < old.Code.Length())
+    {
+        int op = [int](old.Code[pc]);
+        If (op != [int](next.Code[pc])) Return false;
+        int size = BC.Program.InstructionSize(op);
+        If (size <= 0 || pc + size > old.Code.Length()) Return false;
+        int pos = ConstantOperand(op);
+        For (int i = 1; i < size; i++)
+            If ((pos == 0 || i < pos || i > pos + 1) && old.Code[pc+i] != next.Code[pc+i]) Return false;
+        If (pos > 0)
+        {
+            int a = BC.Program.ReadU16(old.Code, pc + pos);
+            int b = BC.Program.ReadU16(next.Code, pc + pos);
+            If (op == [int](BC.OpCode.LoadFloat))
+            {
+                f64 x = pool == null ? live.FloatConstants[a] : pool.Floats[a];
+                f64 y = candidate.FloatConstants[b];
+                If (*[i64*](&x) != *[i64*](&y)) Return false;
+            }
+            ElseIf (op == [int](BC.OpCode.LoadString) || op == [int](BC.OpCode.LoadChars))
+            {
+                If ((pool == null ? live.StringConstants[a] : pool.Strings[a]) != candidate.StringConstants[b]) Return false;
+            }
+            Else If ((pool == null ? live.IntConstants[a] : pool.Integers[a]) != candidate.IntConstants[b]) Return false;
+        }
+        pc += size;
+    }
+    Return true;
+}
+
+Class ReloadSession
+{
+    Private string RequestPath;
+    Private ReloadSignatures Initial;
+    Private string[] FunctionKeys;
+    Private string[] TypeKeys;
+    Private int[] StartupSlots;
+    Private string PendingResult;
+
+    Public Trusted Constructor(string image, string channel)
+    {
+        RequestPath = channel;
+        Initial = New ReloadSignatures(IO.File.ReadAllText(image + ".abi"));
+        FunctionKeys = {};
+        TypeKeys = {};
+        StartupSlots = {};
+        For (int i = 0; i < Initial.ProtectedSlots.Count(); i++)
+            StartupSlots = StartupSlots.Add([int]([string](Initial.ProtectedSlots.Fetch(i))));
+    }
+
+    Public Trusted Function void SignalReady()
+    {
+        If (!IO.File.WriteAllText(RequestPath + ".ready", "ready"))
+            Throw New IO.Error("KinalVM", "Cannot signal the Studio hot reload session");
+    }
+
+    Private Trusted Function void Apply(CT.ExecutionContext ctx, string image)
+    {
+        ReloadSignatures signatures = New ReloadSignatures(IO.File.ReadAllText(image + ".abi"));
+        If (signatures.Globals != Initial.Globals)
+            RestartReload("全局变量已变化，请重新运行。");
+        BC.Program candidate = Loader.KNCLoader.Load(image);
+        BC.Program live = ctx.Program;
+        If (candidate.FormatVersion != live.FormatVersion || candidate.CompilerVersion != live.CompilerVersion ||
+            candidate.GlobalCount != live.GlobalCount) RestartReload("字节码版本或全局槽位已变化，请重新运行。");
+        If (FunctionKeys.Length() == 0) FunctionKeys = ReloadInitialKeys(Initial.Functions,live.Functions.Length());
+        If (TypeKeys.Length() == 0) TypeKeys = ReloadInitialKeys(Initial.Types,live.Types.Length());
+        ReloadSlots functions = New ReloadSlots(FunctionKeys,signatures.Functions,candidate.Functions.Length());
+        ReloadSlots types = New ReloadSlots(TypeKeys,signatures.Types,candidate.Types.Length());
+        If (functions.Map[candidate.EntryFunction] != live.EntryFunction) RestartReload("入口已变化，请重新运行。");
+        BC.TypeInfo[] nextTypes = RelocateTypes(live.Types,candidate.Types,types,functions);
+        BC.FunctionInfo[] next = {};
+        For (int i = 0; i < live.Functions.Length(); i++) next = next.Add(live.Functions[i]);
+        While (next.Length() < functions.Keys.Length()) next = next.Add(null);
+        BC.ConstantPool constants = New BC.ConstantPool(candidate);
+        int refresh = -1;
+        For (int i = 0; i < candidate.Functions.Length(); i++)
+        {
+            BC.FunctionInfo function = candidate.Functions[i];
+            RelocateFunction(function,functions,types);
+            int slot = functions.Map[i];
+            function.ReloadConstants = constants;
+            next[slot] = function;
+            If (function.Name == "StudioForm.__kui_RefreshLiveEvents") refresh = slot;
+        }
+        For (int i = 0; i < StartupSlots.Length(); i++)
+        {
+            int slot = StartupSlots[i];
+            If (!SameBody(live.Functions[slot],live,next[slot],candidate))
+                RestartReload("入口、构造函数或窗体初始化已变化，请重新运行。");
+        }
+        For (int i = 0; i < ctx.FrameCount; i++)
+        {
+            CT.FunctionFrame frame = ctx.Frames[i];
+            If (next[frame.FunctionIndex] != live.Functions[frame.FunctionIndex] &&
+                !SameBody(frame.FnInfo,live,next[frame.FunctionIndex],candidate))
+                RestartReload("正在执行的函数已变化，请在它返回后重试。");
+        }
+
+        BC.FunctionInfo[] previous = live.Functions;
+        BC.TypeInfo[] previousTypes = live.Types;
+        ctx.ReplaceReloadImage(next,nextTypes);
+        If (refresh >= 0)
+        {
+            IO.Type.Object.Function invoke = ctx.InvokeCallback;
+            CT.VMValue[] args = {};
+            CT.VMValue result = null;
+            Try { result = [CT.VMValue](invoke(refresh,args)); }
+            Catch (IO.Error error)
+            {
+                ctx.ReplaceReloadImage(previous,previousTypes);
+                Throw error;
+            }
+            If (result == null || !result.BoolValue)
+            {
+                ctx.ReplaceReloadImage(previous,previousTypes);
+                RestartReload("运行中的控件无法接受新的事件绑定。");
+            }
+        }
+        FunctionKeys = functions.Keys;
+        TypeKeys = types.Keys;
+    }
+
+    Private Function bool ApplyLayout(CT.ExecutionContext ctx, string patch)
+    {
+        For (int i = 0; i < ctx.Program.Functions.Length(); i++)
+        {
+            If (ctx.Program.Functions[i].Name != "StudioForm.__kui_ApplyLiveLayout") Continue;
+            CT.VMValue[] args = {CT.VMValue.FromString(patch)};
+            IO.Type.Object.Function invoke = ctx.InvokeCallback;
+            CT.VMValue result = [CT.VMValue](invoke(i, args));
+            Return result != null && result.BoolValue;
+        }
+        Return false;
+    }
+
+    Public Trusted Function void Poll(CT.ExecutionContext ctx)
+    {
+        If (IO.Text.IsEmpty(PendingResult))
+        {
+            If (!IO.File.Exists(RequestPath)) Return;
+            string image = IO.File.ReadAllText(RequestPath);
+            If (image == null || !IO.File.DeleteIfExists(RequestPath)) Return;
+            PendingResult = "applied\n已热重载，保留当前窗口和数据。";
+            Try
+            {
+                If (IO.Text.StartsWith(image, "layout\n"))
+                {
+                    If (ApplyLayout(ctx, IO.Text.Slice(image, 7, IO.Text.Length(image) - 7)))
+                        PendingResult = "applied\n窗体布局已实时更新。";
+                    Else PendingResult = "restart\n运行中的窗体找不到对应控件，请重新运行。";
+                }
+                Else Apply(ctx, image);
+            }
+            Catch (IO.Error error)
+            {
+                PendingResult = (error.Title == "restart" ? "restart" : "failed") + "\n" + error.Message;
+            }
+        }
+        string ack = RequestPath + ".reply";
+        string temp = ack + ".tmp";
+        If (IO.File.WriteAllText(temp, PendingResult) &&
+            MoveFileExW(Native.__kn_win_utf16(temp), Native.__kn_win_utf16(ack), 1))
+            PendingResult = "";
+    }
+}
+
+Trusted Function int RunReloadMessages(CT.ExecutionContext ctx)
+{
+    usize timer = SetTimer(null, 0, 75, null);
+    If (timer == 0) Throw New IO.Error("KinalVM", "Cannot start the hot reload message timer");
+    Native.MSG message;
+    i32 result = 0;
+    Try
+    {
+        StudioReload.SignalReady();
+        result = Native.GetMessageW(&message, null, 0, 0);
+        While (result > 0)
+        {
+            If (message.HWnd == null && message.Message == 0x113 && message.WParam == timer)
+                StudioReload.Poll(ctx);
+            Else
+            {
+                Native.TranslateMessage(&message);
+                Native.DispatchMessageW(&message);
+            }
+            result = Native.GetMessageW(&message, null, 0, 0);
+        }
+    }
+    Catch (IO.Error error) { KillTimer(null, timer); Throw error; }
+    KillTimer(null, timer);
+    If (result < 0) Throw New IO.Error("KinalVM", "Hot reload message loop failed");
+    Return [int](message.WParam);
+}

@@ -1,0 +1,10 @@
+Unit Tests.VariadicErrors;
+
+[Variadic]
+Function int Count(int n = 0, int[] values) { Return values.Length(); }
+
+Static Function int Main()
+{
+    int[] ids = {1, 2};
+    Return Count(Expand ids, n = 1);
+}

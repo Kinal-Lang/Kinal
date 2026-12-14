@@ -121,7 +121,7 @@ Public Class Color
 
     Public Trusted Function u32 ToColorRef()
     {
-        Return [u32](R) | ([u32](G) << 8) | ([u32](B) << 16);
+        Return [u32]([u32](R) | ([u32](G) << 8) | ([u32](B) << 16));
     }
 
     Public Static Function Color FromRgb(u8 r, u8 g, u8 b)

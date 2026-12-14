@@ -191,12 +191,207 @@ static bool sema_is_in_async(Sema *s)
 static Type sema_mark_async_task_expr(Expr *e, Type result_type)
 {
     if (!e) return type_make(TY_UNKNOWN);
-    e->type = type_class("IO.Async.Task");
+    e->type = type_task_of(result_type);
     e->async_result_type = result_type;
     return e->type;
 }
 
 static Type sema_expr_impl(Sema *s, Expr *e);
+
+static Type function_signature(Type result, Param *params, int count, int unsafe)
+{
+    Type type = type_class("IO.Type.Object.Function");
+    type.callable = unsafe ? 3 : 2;
+    type.sub = (Type *)kn_malloc(sizeof(Type));
+    *type.sub = result;
+    type.package_count = count;
+    if (count) type.package_elems = (Type *)kn_malloc(sizeof(Type) * (size_t)count);
+    for (int i = 0; i < count; ++i) type.package_elems[i] = params[i].type;
+    return type;
+}
+
+
+static int is_nullable_reference(Type t)
+{
+    return t.kind == TY_CLASS || t.kind == TY_STRING;
+}
+
+// Lower both operators to a conditional. The non-null arm shares the
+// receiver node with the test so each backend can reuse its value.
+static Type null_guard(Expr *e, Expr *receiver, Expr *present, Expr *fallback, Type type)
+{
+    e->kind = EXPR_IF;
+    e->coalesce = 1;
+    e->null_safe = 0;
+    e->v.if_expr.cond = receiver;
+    e->v.if_expr.then_expr = present;
+    e->v.if_expr.else_expr = fallback;
+    return e->type = type;
+}
+
+static Type sema_coalesce(Sema *s, Expr *e)
+{
+    Expr *left = e->v.binary.left, *right = e->v.binary.right;
+    if (left && left->null_safe) left->null_safe = 2;
+    Type lt = sema_expr(s, left), rt = sema_expr(s, right);
+    Type result = merge_branch_types(s, e->line, e->col, left, lt, right, rt, "Incompatible fallback type");
+    if (left && left->kind == EXPR_IF && left->coalesce && !left->v.if_expr.else_expr && lt.kind != TY_VOID)
+        return null_guard(e, left->v.if_expr.cond, left->v.if_expr.then_expr, right, result);
+    if (!is_nullable_reference(lt) && lt.kind != TY_NULL)
+        sema_error(s, e->line, e->col, 1, "Invalid Null Access", "Expected a reference before ??");
+    if (is_nullable_reference(result)) result.nullable = rt.nullable || rt.kind == TY_NULL;
+    return null_guard(e, left, left, right, result);
+}
+
+// Fold only after normal binding and expansion checks. Never propagate a
+// mutable array through a Const binding or erase a checked index failure.
+static int text_integer_step(Expr *e, int *budget, int64_t *result)
+{
+    if (!e || --*budget < 0 || e->type.kind != TY_INT) return 0;
+    if (e->kind == EXPR_VAR) return text_integer_step(e->v.var.constant, budget, result);
+    if (e->kind == EXPR_INT) { *result = e->v.int_val; return 1; }
+    int64_t a, b;
+    if (e->kind == EXPR_UNARY && (e->v.unary.op == TOK_MINUS || e->v.unary.op == TOK_PLUS) &&
+        text_integer_step(e->v.unary.expr, budget, &a))
+    {
+        *result = e->v.unary.op == TOK_MINUS ? (int64_t)(0 - (uint64_t)a) : a;
+        return 1;
+    }
+    if (e->kind != EXPR_BINARY || !text_integer_step(e->v.binary.left, budget, &a) ||
+        !text_integer_step(e->v.binary.right, budget, &b)) return 0;
+    switch (e->v.binary.op)
+    {
+    case TOK_PLUS: *result = (int64_t)((uint64_t)a + (uint64_t)b); return 1;
+    case TOK_MINUS: *result = (int64_t)((uint64_t)a - (uint64_t)b); return 1;
+    case TOK_STAR: *result = (int64_t)((uint64_t)a * (uint64_t)b); return 1;
+    default: return 0;
+    }
+}
+
+static int text_integer(Expr *e, int64_t *result)
+{
+    int budget = 128;
+    return text_integer_step(e, &budget, result);
+}
+
+static const char *constant_text(Expr *e, char buffer[32])
+{
+    for (int i = 0; e && i < 64; ++i)
+    {
+        if (e->kind == EXPR_VAR) e = e->v.var.constant;
+        else if (e->kind == EXPR_CAST && e->type.kind == TY_STRING && !e->v.cast.custom_method_owner)
+            e = e->v.cast.expr;
+        else break;
+    }
+    if (!e) return NULL;
+    if (e->kind == EXPR_STRING) return e->v.str_val.ptr;
+    if (e->kind == EXPR_BOOL) return e->v.int_val ? "true" : "false";
+    if (e->kind == EXPR_CHAR)
+    {
+        buffer[0] = (char)e->v.int_val;
+        buffer[1] = 0;
+        return buffer;
+    }
+    int64_t number;
+    if (!text_integer(e, &number)) return NULL;
+    snprintf(buffer, 32, "%lld", (long long)number);
+    return buffer;
+}
+
+static void fold_text(Sema *s, Expr *e)
+{
+    if (e->kind == EXPR_VAR)
+    {
+        e->v.var.constant = NULL;
+        VarSym *v = resolve_value_name(s, e);
+        if (!v || !v->origin) return;
+        if (v->origin->kind == EXPR_CHARACTERS && !e->borrow_bytes)
+            v->origin->borrow_bytes = 0;
+        if (!v->is_const || v->origin->late_global || v->origin->type.kind != e->type.kind || e->type.kind == TY_ARRAY) return;
+        // Check the whole compilation before propagating through an unsafe alias.
+        const NameList *addresses = &s->metas->addressed_names;
+        for (int i = 0; i < addresses->count; ++i)
+            if (kn_strcmp(addresses->items[i], e->v.var.name) == 0) return;
+        e->v.var.constant = v->origin;
+        return;
+    }
+    Expr *first = NULL, *arg = NULL;
+    int builtin = KN_BUILTIN_NONE;
+    if (e->kind == EXPR_BINARY && e->resolved_binary.kind == KN_BINARY_LOWER_STRING_CONCAT)
+    {
+        first = e->v.binary.left;
+        arg = e->v.binary.right;
+        builtin = KN_BUILTIN_IO_STRING_CONCAT;
+    }
+    else if (e->kind == EXPR_INDEX && !e->addressed && e->type.kind == TY_CHAR)
+    {
+        first = e->v.index.recv;
+        arg = e->v.index.index;
+        builtin = KN_BUILTIN_STRING_INDEX;
+    }
+    else if (e->kind == EXPR_MEMBER_CALL || e->kind == EXPR_CALL)
+    {
+        int member = e->kind == EXPR_MEMBER_CALL;
+        builtin = member ? e->v.member_call.builtin_id : e->v.call.builtin_id;
+        if (builtin != KN_BUILTIN_IO_STRING_LENGTH && builtin != KN_BUILTIN_IO_STRING_TOCHARS &&
+            builtin != KN_BUILTIN_IO_STRING_CONCAT && builtin != KN_BUILTIN_IO_STRING_EQUALS &&
+            builtin != KN_BUILTIN_STRING_INDEX && builtin != KN_BUILTIN_ARRAY_LENGTH) return;
+        ExprList *args = member ? &e->v.member_call.args : &e->v.call.args;
+        int instance = member && !e->v.member_call.is_qual_call && !e->v.member_call.is_static &&
+            (e->v.member_call.recv->type.kind == TY_STRING || e->v.member_call.recv->type.kind == TY_ARRAY);
+        int offset = instance ? 0 : 1;
+        if (args->count < offset || args->count > offset + 1) return;
+        first = instance ? e->v.member_call.recv : args->items[0];
+        if (args->count > offset) arg = args->items[offset];
+    }
+    else return;
+    char left[32], right[32];
+    if (!first) return;
+    const char *a = first->kind == EXPR_CHARACTERS ? first->v.str_val.ptr : constant_text(first, left);
+    if (!a) return;
+    int n = (int)kn_strlen(a);
+    if (builtin == KN_BUILTIN_IO_STRING_LENGTH || builtin == KN_BUILTIN_ARRAY_LENGTH)
+        sema_lower_info_int_const(e, n);
+    else if (builtin == KN_BUILTIN_STRING_INDEX)
+    {
+        int64_t index;
+        if (first->kind == EXPR_CHARACTERS) first->borrow_bytes = 1;
+        if (!text_integer(arg, &index) || index < 0 || index >= n) return;
+        e->kind = EXPR_CHAR;
+        e->v.int_val = (unsigned char)a[index];
+    }
+    else if (builtin == KN_BUILTIN_IO_STRING_TOCHARS)
+    {
+        e->kind = EXPR_CHARACTERS;
+        if (a == left)
+        {
+            char *copy = kn_malloc((size_t)n + 1);
+            kn_memcpy(copy, a, (size_t)n + 1);
+            a = copy;
+        }
+        e->v.str_val.ptr = a;
+        e->v.str_val.len = n;
+        e->type = type_array(TY_CHAR, e->character_prefix ? n : -1);
+    }
+    else
+    {
+        const char *b = constant_text(arg, right);
+        if (!b) return;
+        if (builtin == KN_BUILTIN_IO_STRING_EQUALS)
+            sema_lower_info_bool_const(e, kn_strcmp(a, b) == 0);
+        else
+        {
+            size_t m = kn_strlen(b);
+            if (m > 2147483647u - (unsigned)n) return;
+            char *out = kn_malloc((size_t)n + m + 1);
+            kn_memcpy(out, a, n);
+            kn_memcpy(out + n, b, m + 1);
+            sema_lower_info_string_const(e, out);
+        }
+    }
+    kn_memset(&e->resolved_call, 0, sizeof(e->resolved_call));
+    kn_memset(&e->resolved_binary, 0, sizeof(e->resolved_binary));
+}
 
 static Type sema_expr(Sema *s, Expr *e)
 {
@@ -207,7 +402,85 @@ static Type sema_expr(Sema *s, Expr *e)
         e->type = unknown;
         return unknown;
     }
+    if (e->coalesce)
+    {
+        Type result = e->kind == EXPR_IF ? e->type : sema_coalesce(s, e);
+        sema_leave_expr(s);
+        return result;
+    }
+    Expr *guard = !e->null_safe ? NULL :
+        e->kind == EXPR_MEMBER_CALL ? e->v.member_call.recv :
+        e->kind == EXPR_MEMBER ? e->v.member.recv : NULL;
+    int fallback = e->null_safe == 2;
+    e->null_safe = 0;
+    int expanded = e->is_expansion;
     Type result = sema_expr_impl(s, e);
+    if (e->foreach_length && result.kind != TY_INT && result.kind != TY_UNKNOWN)
+        sema_error(s, e->line, e->col, 1, "Invalid Foreach", "Length() must return int");
+    e->is_expansion = expanded;
+    // A successful variadic bind has moved every expansion inside its pack.
+    // Reject unconsumed markers, including builtin and dynamic invocations.
+    ExprList *remaining = e->kind == EXPR_CALL ? &e->v.call.args :
+        e->kind == EXPR_MEMBER_CALL ? &e->v.member_call.args :
+        e->kind == EXPR_INVOKE ? &e->v.invoke.args :
+        e->kind == EXPR_NEW ? &e->v.new_expr.args : NULL;
+    for (int i = 0; remaining && i < remaining->count; ++i)
+    {
+        Expr *item = remaining->items[i];
+        if (item && item->is_expansion)
+        {
+            sema_error(s, item->line, item->col, 1, "Invalid Expand",
+                       "Expand is only valid in the variadic tail of a call");
+            break;
+        }
+    }
+    // Only a literal or direct reference can still acquire a typed entry point.
+    // A previously materialized dynamic wrapper has no typed slot.
+    if (result.callable > 1 && e->kind != EXPR_ANON_FUNC && e->kind != EXPR_FUNC_REF)
+    {
+        int nullable = result.nullable;
+        result = type_class("IO.Type.Object.Function");
+        result.nullable = nullable;
+        e->type = result;
+    }
+    if (guard && result.kind != TY_UNKNOWN)
+    {
+        Expr *missing = NULL;
+        if (!is_nullable_reference(guard->type))
+            sema_error(s, e->line, e->col, 1, "Invalid Null Access", "Null-safe access requires a reference");
+        if (is_nullable_reference(result))
+        {
+            result.nullable = 1;
+            missing = new_expr(EXPR_NULL, e->line, e->col);
+            missing->type = type_make(TY_NULL);
+        }
+        else if (!fallback && result.kind != TY_VOID)
+            sema_error(s, e->line, e->col, 1, "Invalid Null Access", "Use ?? to supply a scalar fallback");
+        Expr *access = (Expr *)kn_malloc(sizeof(Expr));
+        *access = *e;
+        null_guard(e, guard, access, missing, result);
+    }
+    if (!result.callable && result.kind == TY_CLASS)
+    {
+        if (e->kind == EXPR_FUNC_REF && e->v.func_ref.qname)
+        {
+            Func *fn = functable_find(&s->funcs, e->v.func_ref.qname);
+            if (fn) result = e->type = function_signature(fn->ret_type, fn->params.items, fn->params.count,
+                fn->safety == SAFETY_UNSAFE || fn->is_delegate || fn->is_async || fn->is_variadic ||
+                (fn->is_extern && fn->safety != SAFETY_TRUSTED));
+        }
+        else if (e->kind == EXPR_ANON_FUNC)
+            result = e->type = function_signature(e->v.anon_func.ret_type, e->v.anon_func.params,
+                e->v.anon_func.param_count, e->v.anon_func.safety == SAFETY_UNSAFE);
+    }
+    if (!guard && result.kind != TY_UNKNOWN && !kn_diag_error_count())
+    {
+        ExprKind before = e->kind;
+        fold_text(s, e);
+        if (before != e->kind) result = e->type;
+    }
+    if (is_async_task_type(result) && result.sub)
+        e->async_result_type = *result.sub;
     sema_leave_expr(s);
     return result;
 }
@@ -348,6 +621,8 @@ static Type sema_binary_expr(Sema *s, Expr *e)
     {
         Type bool_type = type_make(TY_BOOL);
         Type erased_reference = type_ptr(TY_BYTE);
+        // A nullable view has the same identity comparison as its base.
+        lt.nullable = rt.nullable = 0;
         if ((lt.kind == TY_NULL && (rt.kind == TY_PTR || rt.kind == TY_CLASS || rt.kind == TY_STRING || rt.kind == TY_NULL)) ||
             (rt.kind == TY_NULL && (lt.kind == TY_PTR || lt.kind == TY_CLASS || lt.kind == TY_STRING || lt.kind == TY_NULL)))
             return sema_binary_set_plan(e, KN_BINARY_LOWER_REFERENCE_EQUALITY, bool_type,
@@ -424,7 +699,7 @@ static Type sema_if_expr(Sema *s, Expr *e)
     e->type = merge_branch_types(s, e->line, e->col,
                                  e->v.if_expr.then_expr, tt,
                                  e->v.if_expr.else_expr, et,
-                                 "If expression branches must have compatible types");
+                                 "Expression branches must have compatible types");
     return e->type;
 }
 
@@ -534,9 +809,17 @@ static bool bind_property_update(Sema *s, Expr *e, Type value_type)
 
 static Type sema_unary_expr(Sema *s, Expr *e)
 {
-    Type vt = sema_expr(s, e->v.unary.expr);
+    Expr *operand = e->v.unary.expr;
+    if (operand && (e->v.unary.op == TOK_AMP || e->v.unary.op == TOK_PLUSPLUS || e->v.unary.op == TOK_MINUSMINUS))
+    {
+        operand->addressed = 1;
+    }
+    Type vt = sema_expr(s, operand);
     if (e->v.unary.op == TOK_PLUSPLUS || e->v.unary.op == TOK_MINUSMINUS)
     {
+        if (operand && operand->kind == EXPR_INDEX && operand->v.index.recv->type.kind == TY_STRING)
+            sema_error(s, e->line, e->col, 1, "Invalid Assignment",
+                       "String bytes are read-only. Use ToChars() for a writable array");
         if (!bind_property_update(s, e, vt) && !is_lvalue_expr(e->v.unary.expr))
             sema_error(s, e->line, e->col, 1, "Invalid Assignment", "Increment/decrement target must be assignable");
         if (e->v.unary.expr->kind == EXPR_VAR)
@@ -627,9 +910,28 @@ static Type sema_unary_expr(Sema *s, Expr *e)
     return type_make(TY_UNKNOWN);
 }
 
-static Type sema_index_expr(Sema *s, Expr *e)
+static Type sema_index_expr(Sema *s, Expr *e, Expr *assignment)
 {
+    if (e->v.index.recv && e->v.index.recv->kind == EXPR_VAR)
+        e->v.index.recv->borrow_bytes = !assignment && !e->addressed;
     Type rt = sema_expr(s, e->v.index.recv);
+    if (rt.kind == TY_CLASS)
+    {
+        Expr *call = assignment ? assignment : e;
+        Expr *recv = e->v.index.recv;
+        Expr *index = e->v.index.index;
+        Expr *value = assignment ? assignment->v.assign.value : NULL;
+        const char *method = assignment ? "Store" : e->v.index.foreach_item ? "ItemAt" : "Fetch";
+        if (assignment && assignment->v.assign.is_compound)
+        {
+            sema_error(s, e->line, e->col, 1, "Invalid Update", "Collection indexing supports reads and simple assignment");
+            return type_make(TY_UNKNOWN);
+        }
+        rewrite_expr_to_property_call(call, recv, method, index);
+        call->v.member_call.bound_index_receiver = 1;
+        if (value) exprlist_push(&call->v.member_call.args, value);
+        return sema_expr_impl(s, call);
+    }
     Type it = sema_expr(s, e->v.index.index);
     if (!is_integer_kind(it.kind))
         sema_error(s, e->line, e->col, 1, "Type Mismatch", "Index requires integer type");
@@ -660,6 +962,9 @@ static Type sema_index_expr(Sema *s, Expr *e)
     }
     if (rt.kind == TY_STRING)
     {
+        if (assignment)
+            sema_error(s, e->line, e->col, 1, "Invalid Assignment",
+                       "String bytes are read-only. Use ToChars() for a writable array");
         e->type = type_make(TY_CHAR);
         return e->type;
     }
@@ -693,7 +998,13 @@ static Type sema_cast_expr(Sema *s, Expr *e)
     e->v.cast.custom_method_owner = 0;
     validate_type_ref(s, &cast_type, e->line, e->col, 1);
     e->v.cast.type = cast_type;
-
+    if (cast_type.callable)
+    {
+        if (!type_assignable(s, cast_type, value_type))
+            sema_error(s, e->line, e->col, 1, "Invalid Cast", "A typed function requires a matching safe signature");
+        else check_implicit_conversion(s, cast_type, e->v.cast.expr);
+        return e->type = cast_type;
+    }
     // Validate that cast_type is a valid type
     if (cast_type.kind == TY_UNKNOWN)
         sema_error(s, e->line, e->col, 1, "Unknown Type", "Cast target type is unknown");
@@ -808,7 +1119,7 @@ static Type sema_anon_func_expr(Sema *s, Expr *e)
         params.items = e->v.anon_func.params;
         params.count = e->v.anon_func.param_count;
         params.cap = e->v.anon_func.param_cap;
-        validate_param_defaults(s, &params, e->line, e->col);
+        validate_param_defaults(s, &params, e->line, e->col, 0);
     }
 
     Func fake;
@@ -917,6 +1228,25 @@ static Type sema_block_literal_expr(Sema *s, Expr *e)
     return e->type;
 }
 
+static Type sema_typed_invoke(Sema *s, Expr *e, Type ct)
+{
+    if (call_has_named_args(&e->v.invoke.arg_names))
+        sema_error(s, e->line, e->col, 1, "Invalid Named Argument", "Function values have no parameter names");
+    if (e->v.invoke.args.count != ct.package_count)
+        sema_error(s, e->line, e->col, 1, "Invalid Call", "Argument count differs from function signature");
+    for (int i = 0; i < e->v.invoke.args.count && i < ct.package_count; ++i)
+    {
+        Expr *arg = e->v.invoke.args.items[i];
+        Type expected = ct.package_elems[i];
+        if (arg->kind == EXPR_DEFAULT && !arg->typed_default) arg->type = expected;
+        if (!type_assignable(s, expected, arg->type))
+            sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(expected, arg->type));
+        check_implicit_conversion(s, expected, arg);
+        check_int_to_ptr_safety(s, expected, arg->type, arg);
+    }
+    return e->type = *ct.sub;
+}
+
 static Type sema_invoke_expr(Sema *s, Expr *e)
 {
     Type ct = sema_expr(s, e->v.invoke.callee);
@@ -935,6 +1265,7 @@ static Type sema_invoke_expr(Sema *s, Expr *e)
             args.items[i].src = s->src;
         }
     }
+    if (ct.callable == 1) return sema_typed_invoke(s, e, ct);
     if (is_block_object_type(ct))
         sema_error(s, e->line, e->col, 1, "Invalid Call", "Block object must use Run/Jump APIs");
     else if (!is_function_object_type(s, ct))
@@ -1018,8 +1349,21 @@ static Type sema_new_expr(Sema *s, Expr *e)
 {
     if (sema_is_freestanding_core())
         sema_error(s, e->line, e->col, 1, "Freestanding Core", "New is not available in freestanding core");
-    if (call_has_named_args(&e->v.new_expr.arg_names))
-        sema_error(s, e->line, e->col, 1, "Invalid Named Argument", "Named arguments are not supported for constructors");
+    if (e->v.new_expr.array_element)
+    {
+        Type elem = *e->v.new_expr.array_element;
+        validate_type_ref(s, &elem, e->line, e->col, 0);
+        if (elem.kind == TY_VOID || elem.kind == TY_UNKNOWN)
+            sema_error(s, e->line, e->col, 1, "Invalid Type", "Invalid array element type");
+        if (s->strict_null && !sema_knows_standard_module(s, s->current_unit) && is_nullable_reference(elem) && !elem.nullable)
+            sema_error(s, e->line, e->col, 1, "Invalid Array Initialization",
+                       "New reference arrays require nullable elements under --strict-null");
+        Type length = sema_expr(s, e->v.new_expr.args.items[0]);
+        if (!is_integer_kind(length.kind))
+            sema_error(s, e->line, e->col, 1, "Type Mismatch", "Array length must be an integer");
+        e->type = type_array_of(elem, -1);
+        return e->type;
+    }
     ClassDecl *c = 0;
     if (e->type.kind == TY_CLASS && e->v.new_expr.class_name && name_has_dot(e->v.new_expr.class_name))
         c = find_class(s, e->v.new_expr.class_name);
@@ -1051,15 +1395,18 @@ static Type sema_new_expr(Sema *s, Expr *e)
         }
     }
     int ctor_index = -1;
+    int ambiguous_ctor = 0;
     bool has_explicit_ctor = class_has_explicit_ctor(c);
-    Method *ctor = find_ctor(s, c, &e->v.new_expr.args, &e->v.new_expr.arg_names, &params, &ctor_index);
-    if (!ctor && (has_explicit_ctor || params.count > 0))
+    Method *ctor = find_ctor(s, c, &e->v.new_expr.args, &e->v.new_expr.arg_names, &params, &ctor_index, &ambiguous_ctor);
+    if (ambiguous_ctor)
+        sema_error(s, e->line, e->col, 1, "Ambiguous Method", "Multiple overloaded methods match this call");
+    else if (!ctor && (has_explicit_ctor || params.count > 0))
         sema_error(s, e->line, e->col, 1, "Constructor", "Constructor not found");
     if (ctor)
     {
         const char **param_names = alloc_param_names_from_paramlist(&ctor->params);
         (void)prepare_call_args(s, e->line, e->col, &e->v.new_expr.args, &e->v.new_expr.arg_names,
-                                &params, 0, ctor->params.items, ctor->params.count,
+                                &params, ctor->is_variadic, ctor->params.items, ctor->params.count,
                                 param_names, c->name, 1, 1);
         retype_prepared_args(s, &e->v.new_expr.args, &params, ctor->params.items, ctor->params.count,
                              "Default literal requires parameter type");
@@ -1069,7 +1416,7 @@ static Type sema_new_expr(Sema *s, Expr *e)
             Type pt = ctor->params.items[i].type;
             Type at = params.items[i].type;
             check_int_to_ptr_safety(s, pt, at, e->v.new_expr.args.items[i]);
-            check_byte_literal_range(s, pt, e->v.new_expr.args.items[i]);
+            check_implicit_conversion(s, pt, e->v.new_expr.args.items[i]);
         }
         check_call_safety(s, ctor->safety, e->line, e->col, 1);
     }
@@ -1359,7 +1706,7 @@ static bool sema_try_member_string_array_builtin(Sema *s, Expr *e, const Type *r
             if (!type_assignable(s, elem, at))
                 sema_error(s, e->v.member_call.args.items[0]->line, e->v.member_call.args.items[0]->col, 1,
                            "Type Mismatch", type_mismatch_detail(elem, at));
-            check_byte_literal_range(s, elem, e->v.member_call.args.items[0]);
+            check_implicit_conversion(s, elem, e->v.member_call.args.items[0]);
         }
         e->v.member_call.builtin_id = KN_BUILTIN_ARRAY_ADD;
         e->type = *rt;
@@ -1416,6 +1763,15 @@ static bool sema_try_member_dict_builtin(Sema *s, Expr *e, const Type *rt, Param
                 sema_error_type_must_be_named(s, e->v.member_call.args.items[0]->line, e->v.member_call.args.items[0]->col, 1, "TryFetch", "key", "string");
             e->v.member_call.builtin_id = KN_BUILTIN_IO_DICT_TRY_FETCH;
             e->type = type_make(TY_ANY);
+            lower_member_builtin_to_call(e);
+            return true;
+        }
+        if (kn_strcmp(e->v.member_call.name, "Clear") == 0)
+        {
+            if (e->v.member_call.args.count != 0)
+                sema_error_arg_count_named(s, e->line, e->col, 1, "Clear", 0);
+            e->v.member_call.builtin_id = KN_BUILTIN_IO_DICT_CLEAR;
+            e->type = type_make(TY_VOID);
             lower_member_builtin_to_call(e);
             return true;
         }
@@ -1534,6 +1890,17 @@ static bool sema_try_member_list_builtin(Sema *s, Expr *e, const Type *rt, Param
                 sema_error_arg_count_named(s, e->line, e->col, 1, "Count", 0);
             e->v.member_call.builtin_id = KN_BUILTIN_IO_LIST_COUNT;
             e->type = type_make(TY_INT);
+            lower_member_builtin_to_call(e);
+            return true;
+        }
+        if (kn_strcmp(e->v.member_call.name, "EnsureCapacity") == 0)
+        {
+            if (e->v.member_call.args.count != 1)
+                sema_error_arg_count_named(s, e->line, e->col, 1, "EnsureCapacity", 1);
+            if (e->v.member_call.args.count == 1 && !is_integer_kind(args->items[0].type.kind))
+                sema_error_type_must_be_named(s, e->v.member_call.args.items[0]->line, e->v.member_call.args.items[0]->col, 1, "EnsureCapacity", "minimum", "integer");
+            e->v.member_call.builtin_id = KN_BUILTIN_IO_LIST_ENSURE_CAPACITY;
+            e->type = type_make(TY_BOOL);
             lower_member_builtin_to_call(e);
             return true;
         }
@@ -1688,7 +2055,11 @@ static bool sema_try_member_set_builtin(Sema *s, Expr *e, const Type *rt, ParamL
 static Type sema_call_expr(Sema *s, Expr *e)
 {
     VarSym *fv = scope_find(s->scope, e->v.call.name);
-    if (fv && is_function_object_type(s, fv->type))
+    ClassDecl *owner = NULL;
+    int index = -1;
+    Field *field = !fv && s->current_class
+        ? find_field_hierarchy(s, s->current_class, e->v.call.name, &owner, &index) : NULL;
+    if ((fv && is_function_object_type(s, fv->type)) || (field && field->type.callable == 1))
     {
         if (e->v.call.type_args.count > 0)
             sema_error(s, e->line, e->col, 1, "Invalid Generic Call", "Function object invocation does not accept generic type arguments");
@@ -1767,7 +2138,7 @@ static Type sema_call_expr(Sema *s, Expr *e)
             check_int_to_ptr_safety(s, pt, at, arg);
             if (!type_assignable(s, pt, at))
                 sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(pt, at));
-            check_byte_literal_range(s, pt, arg);
+            check_implicit_conversion(s, pt, arg);
         }
         e->v.call.builtin_id = (int)std->kind;
         e->type = std->ret_type;
@@ -1799,24 +2170,43 @@ static Type sema_call_expr(Sema *s, Expr *e)
         }
     }
 
+    if (kn_template_revision(s->metas->templates) >= 0)
+    {
+        const char *member = resolved_call_name;
+        const char *unit = s->current_unit;
+        int qualified = name_has_dot(resolved_call_name);
+        if (qualified) unit = split_qualified_owner_member(resolved_call_name, &member);
+        const char *symbol = 0;
+        if (!qualified)
+        {
+            for (ClassDecl *c = s->current_class; c && !symbol; c = c->base ? find_class(s, c->base) : 0)
+                symbol = specialize_call(s, e, c->unit, c->name, member, &args,
+                                         &e->v.call.arg_names, &e->v.call.type_args);
+        }
+        if (!symbol && member)
+            symbol = specialize_call(s, e, unit, 0, member, &args,
+                                     &e->v.call.arg_names, &e->v.call.type_args);
+        if (symbol)
+            e->v.call.name = resolved_call_name = qualified ? join_qualified_name(unit, symbol) : symbol;
+    }
     Func *fn = 0;
     int fn_ambiguous = 0;
     if (name_has_dot(resolved_call_name))
     {
         fn = functable_find_visible_qualified_call(&s->funcs, s, resolved_call_name,
                                                    &e->v.call.args, &e->v.call.arg_names,
-                                                   &args, &fn_ambiguous);
+                                                   &args, &e->v.call.type_args, &fn_ambiguous);
     }
     else
     {
         if (s->current_unit && s->current_unit[0])
             fn = functable_find_call_by_name_in_unit(&s->funcs, s, resolved_call_name,
                                                      &e->v.call.args, &e->v.call.arg_names,
-                                                     &args, s->current_unit, &fn_ambiguous);
+                                                     &args, &e->v.call.type_args, s->current_unit, &fn_ambiguous);
         else
             fn = functable_find_call_by_name_without_unit(&s->funcs, s, resolved_call_name,
                                                           &e->v.call.args, &e->v.call.arg_names,
-                                                          &args, &fn_ambiguous);
+                                                          &args, &e->v.call.type_args, &fn_ambiguous);
     }
     if (fn_ambiguous)
     {
@@ -1857,14 +2247,13 @@ static Type sema_call_expr(Sema *s, Expr *e)
 
     if (func_is_generic_template(fn))
     {
-        if (e->v.call.type_args.count <= 0)
-        {
-            sema_error(s, e->line, e->col, 1, "Generic Function", "Generic call requires explicit type arguments");
-            e->type = type_make(TY_UNKNOWN);
-            return e->type;
-        }
-        Type *type_args = copy_and_validate_type_args(s, &e->v.call.type_args, e->line, e->col);
-        Func *inst = instantiate_generic_func(s, fn, type_args, e->v.call.type_args.count, e->line, e->col);
+        int explicit_count = e->v.call.type_args.count;
+        Type *type_args = explicit_count
+            ? copy_and_validate_type_args(s, &e->v.call.type_args, e->line, e->col)
+            : infer_call_types(s, fn, &e->v.call.args, &args, &e->v.call.arg_names, e->line, e->col);
+        if (!type_args) return e->type = type_make(TY_UNKNOWN);
+        Func *inst = instantiate_generic_func(s, fn, type_args,
+            explicit_count ? explicit_count : fn->type_param_count, e->line, e->col);
         if (!inst)
         {
             e->type = type_make(TY_UNKNOWN);
@@ -1900,11 +2289,16 @@ static Type sema_call_expr(Sema *s, Expr *e)
         check_int_to_ptr_safety(s, pt, at, arg);
         if (!type_assignable(s, pt, at))
             sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(pt, at));
-        check_byte_literal_range(s, pt, arg);
+        check_implicit_conversion(s, pt, arg);
     }
     check_call_safety(s, fn->safety, e->line, e->col, 1);
     if (fn->qname)
+    {
+        // Expected-type binding may visit the call again. Its name is now
+        // the concrete symbol, so consume the template arguments once.
         e->v.call.name = fn->qname;
+        if (fn->is_generic_instance) e->v.call.type_args.count = 0;
+    }
     if (fn->is_async)
         return sema_mark_async_task_expr(e, fn->async_result_type);
     e->type = fn->ret_type;
@@ -1929,6 +2323,12 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         e->type = type_make(TY_BOOL);
         return e->type;
     case EXPR_DEFAULT:
+        if (e->typed_default)
+        {
+            validate_type_ref(s, &e->type, e->line, e->col, 1);
+            if (e->type.kind == TY_VOID)
+                sema_error(s, e->line, e->col, 1, "Default Literal", "Default literal requires a target type");
+        }
         return e->type;
     case EXPR_NULL:
         e->type = type_make(TY_NULL);
@@ -1943,12 +2343,6 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         if (!sema_is_in_async(s))
         {
             sema_error(s, e->line, e->col, 1, "Await Outside Async", "Await is only allowed inside Async Function");
-            e->type = type_make(TY_UNKNOWN);
-            return e->type;
-        }
-        if (s->try_depth > 0)
-        {
-            sema_error(s, e->line, e->col, 1, "Await In Try", "Await inside Try/Catch is not supported yet");
             e->type = type_make(TY_UNKNOWN);
             return e->type;
         }
@@ -1984,7 +2378,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                 return e->type;
             }
         }
-        VarSym *v = scope_find(s->scope, e->v.var.name);
+        VarSym *v = resolve_value_name(s, e);
         if (v)
         {
             v->used = 1;
@@ -2092,8 +2486,12 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             {
                 e->kind = EXPR_FUNC_REF;
                 e->v.func_ref.qname = build_method_ref_qname(s->current_class, sm->name, midx);
+                e->resolved_call.kind = KN_CALL_TARGET_STATIC_METHOD;
+                e->resolved_call.owner = class_qname(s->current_class);
+                e->resolved_call.method_index = midx;
                 e->v.func_ref.builtin_id = KN_BUILTIN_NONE;
-                e->type = type_class("IO.Type.Object.Function");
+                e->type = function_signature(sm->ret_type, sm->params.items, sm->params.count,
+                    sm->safety == SAFETY_UNSAFE || sm->is_async || sm->is_variadic);
                 return e->type;
             }
             sema_error(s, e->line, e->col, 1, "Unknown Variable", "Variable not defined");
@@ -2104,6 +2502,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         return e->type;
     }
     case EXPR_FUNC_REF:
+        if (e->type.callable) return e->type;
         e->type = type_class("IO.Type.Object.Function");
         return e->type;
     case EXPR_ANON_FUNC:
@@ -2147,6 +2546,22 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                 qname = build_qualified_call_name(s, recv, e->v.member.name);
             if (qname)
             {
+                size_t unit_len = s->current_unit ? kn_strlen(s->current_unit) : 0;
+                if (unit_len && !kn_strncmp(qname,s->current_unit,unit_len) &&
+                    qname[unit_len]=='.' && !name_has_dot(qname+unit_len+1))
+                {
+                    const char *short_name=qname+unit_len+1;
+                    VarSym *global=scope_find(s->global_scope,short_name);
+                    if (global)
+                    {
+                        global->used=1;
+                        e->kind=EXPR_VAR;
+                        e->v.var.name=short_name;
+                        e->unit_global=1;
+                        e->async_result_type=global->async_result_type;
+                        return e->type=global->type;
+                    }
+                }
                 if (sema_try_lower_target_or_host_constant(s, e, qname))
                     return e->type;
 
@@ -2205,8 +2620,12 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                                 {
                                     e->kind = EXPR_FUNC_REF;
                                     e->v.func_ref.qname = build_method_ref_qname(qc, sm->name, midx);
+                                    e->resolved_call.kind = KN_CALL_TARGET_STATIC_METHOD;
+                                    e->resolved_call.owner = class_qname(qc);
+                                    e->resolved_call.method_index = midx;
                                     e->v.func_ref.builtin_id = KN_BUILTIN_NONE;
-                                    e->type = type_class("IO.Type.Object.Function");
+                                    e->type = function_signature(sm->ret_type, sm->params.items, sm->params.count,
+                                        sm->safety == SAFETY_UNSAFE || sm->is_async || sm->is_variadic);
                                     return e->type;
                                 }
                                 Method *getter = find_property_getter_hierarchy(s, qc, fname, 1, NULL, NULL);
@@ -2304,7 +2723,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         }
         if (recv->kind == EXPR_VAR)
         {
-            VarSym *v = scope_find(s->scope, recv->v.var.name);
+            VarSym *v = resolve_value_name(s, recv);
             if (!v)
             {
                 sema_error(s, recv->line, recv->col, 1, "Unknown Variable", "Variable not defined");
@@ -2312,7 +2731,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                 return e->type;
             }
             v->used = 1;
-            rt = v->type;
+            rt = recv->type = v->type;
             if (v && v->origin && v->origin->kind == EXPR_BLOCK_LITERAL)
                 block_origin = v->origin;
         }
@@ -2424,7 +2843,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         Type vt;
         if (tgt->kind == EXPR_VAR)
         {
-            VarSym *v = scope_find(s->scope, tgt->v.var.name);
+            VarSym *v = resolve_value_name(s, tgt);
             if (!v)
             {
                 // Check if target is a delegate function
@@ -2502,7 +2921,12 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         else if (tgt->kind == EXPR_MEMBER || tgt->kind == EXPR_INDEX ||
                  (tgt->kind == EXPR_UNARY && tgt->v.unary.op == TOK_STAR))
         {
-            vt = sema_expr(s, tgt);
+            if (tgt->kind == EXPR_INDEX)
+            {
+                vt = sema_index_expr(s, tgt, e);
+                if (e->kind == EXPR_MEMBER_CALL || vt.kind == TY_UNKNOWN) return vt;
+            }
+            else vt = sema_expr(s, tgt);
             if (tgt->kind == EXPR_MEMBER && tgt->v.member.is_enum_const)
                 sema_error(s, tgt->line, tgt->col, 1, "Invalid Assignment", "Cannot assign to enum constant");
             if (tgt->kind == EXPR_MEMBER_CALL)
@@ -2514,13 +2938,22 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             vt = type_make(TY_UNKNOWN);
         }
         Type rhs = sema_expr_with_expected(s, e->v.assign.value, vt, "Default literal requires assignment target type");
+        if (is_async_task_type(vt) && tgt->kind == EXPR_VAR)
+        {
+            VarSym *task = scope_find(s->scope, tgt->v.var.name);
+            if (task && task->async_result_type.kind != TY_UNKNOWN &&
+                !type_equal(task->async_result_type, e->v.assign.value->async_result_type))
+                sema_error(s, e->line, e->col, 1, "Task Result Mismatch", "Task assignment must preserve its result type");
+        }
         check_int_to_ptr_safety(s, vt, rhs, e->v.assign.value);
         if (!type_assignable(s, vt, rhs))
             sema_error(s, e->v.assign.value->line, e->v.assign.value->col, 1, "Type Mismatch", type_mismatch_detail(vt, rhs));
-        check_byte_literal_range(s, vt, e->v.assign.value);
+        check_implicit_conversion(s, vt, e->v.assign.value);
         e->type = vt;
         return e->type;
     }
+    case EXPR_CHARACTERS:
+        return e->type = type_array(TY_CHAR, e->character_prefix ? e->v.str_val.len : -1);
     case EXPR_ARRAY:
         return sema_array_literal(s, e, type_make(TY_UNKNOWN), false);
     case EXPR_DICT:
@@ -2558,7 +2991,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         // If receiver is a name, it could be a class or stdlib alias.
         if (recv && recv->kind == EXPR_VAR)
         {
-            VarSym *v = scope_find(s->scope, recv->v.var.name);
+            VarSym *v = resolve_value_name(s, recv);
             if (!v)
             {
                 Type implicit_recv = type_make(TY_UNKNOWN);
@@ -2640,7 +3073,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                             check_int_to_ptr_safety(s, pt, at, arg);
                             if (!type_assignable(s, pt, at))
                                 sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(pt, at));
-                            check_byte_literal_range(s, pt, arg);
+                            check_implicit_conversion(s, pt, arg);
                         }
                         e->v.member_call.builtin_id = (int)std->kind;
                         e->v.member_call.is_static = 1;
@@ -2652,8 +3085,9 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                     ClassDecl *c = find_visible_class(s, recv->v.var.name);
                     if (c)
                     {
+                        specialize_method(s, e, c, &args);
                         if (e->v.member_call.type_args.count > 0)
-                            sema_error(s, e->line, e->col, 1, "Unsupported Generic Method", "Generic methods are not supported");
+                            sema_error(s, e->line, e->col, 1, "Invalid Generic Call", "No matching generic method");
                         ClassDecl *owner = 0;
                         int midx = -1;
                         int method_ambiguous = 0;
@@ -2672,7 +3106,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                         {
                             const char **param_names = alloc_param_names_from_paramlist(&m->params);
                             (void)prepare_call_args(s, e->line, e->col, &e->v.member_call.args, &e->v.member_call.arg_names,
-                                                    &args, 0, m->params.items, m->params.count,
+                                                    &args, m->is_variadic, m->params.items, m->params.count,
                                                     param_names, m->name, 1, 1);
                             retype_prepared_args(s, &e->v.member_call.args, &args, m->params.items, m->params.count,
                                                  "Default literal requires parameter type");
@@ -2720,8 +3154,9 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                         ClassDecl *qc = find_visible_class(s, mod);
                         if (qc)
                         {
+                            fname = specialize_method(s, e, qc, &args);
                             if (e->v.member_call.type_args.count > 0)
-                                sema_error(s, e->line, e->col, 1, "Unsupported Generic Method", "Generic methods are not supported");
+                                sema_error(s, e->line, e->col, 1, "Invalid Generic Call", "No matching generic method");
                             ClassDecl *owner = 0;
                             int midx = -1;
                             int method_ambiguous = 0;
@@ -2734,7 +3169,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                             {
                                 const char **param_names = alloc_param_names_from_paramlist(&m->params);
                                 (void)prepare_call_args(s, e->line, e->col, &e->v.member_call.args, &e->v.member_call.arg_names,
-                                                        &args, 0, m->params.items, m->params.count,
+                                                        &args, m->is_variadic, m->params.items, m->params.count,
                                                         param_names, m->name, 1, 1);
                                 retype_prepared_args(s, &e->v.member_call.args, &args, m->params.items, m->params.count,
                                                      "Default literal requires parameter type");
@@ -2846,7 +3281,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                                 check_int_to_ptr_safety(s, pt, at, arg);
                                 if (!type_assignable(s, pt, at))
                                     sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(pt, at));
-                                check_byte_literal_range(s, pt, arg);
+                                check_implicit_conversion(s, pt, arg);
                             }
                             e->v.member_call.builtin_id = (int)stdq->kind;
                             e->v.member_call.is_static = 1;
@@ -2863,19 +3298,46 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                     }
                 }
 
-                Func *qfn = functable_find_visible_qualified(&s->funcs, s, qname);
+                if (kn_template_revision(s->metas->templates) >= 0)
+                {
+                    const char *member = 0;
+                    const char *unit = split_qualified_owner_member(expand_alias_qualified_name(s,qname), &member);
+                    if (unit && member)
+                    {
+                        const char *symbol = specialize_call(s,e,unit,0,member,&args,
+                                &e->v.member_call.arg_names,&e->v.member_call.type_args);
+                        if (symbol)
+                        {
+                            const char *original = split_qualified_owner_member(qname, 0);
+                            qname = join_qualified_name(original, symbol);
+                        }
+                    }
+                }
+                int ambiguous_call = 0;
+                Func *qfn = functable_find_visible_qualified_call(&s->funcs, s, qname,
+                        &e->v.member_call.args, &e->v.member_call.arg_names, &args,
+                        &e->v.member_call.type_args, &ambiguous_call);
+                if (ambiguous_call)
+                {
+                    sema_error(s, e->line, e->col, 1, "Ambiguous Call", "Multiple overloaded functions match this call");
+                    return e->type = type_make(TY_UNKNOWN);
+                }
+                if (!qfn)
+                {
+                    Func *single = functable_find_visible_qualified(&s->funcs, s, qname);
+                    if (single && !single->is_overload) qfn = single;
+                }
                 if (qfn)
                 {
                     if (func_is_generic_template(qfn))
                     {
-                        if (e->v.member_call.type_args.count <= 0)
-                        {
-                            sema_error(s, e->line, e->col, 1, "Generic Function", "Generic call requires explicit type arguments");
-                            e->type = type_make(TY_UNKNOWN);
-                            return e->type;
-                        }
-                        Type *type_args = copy_and_validate_type_args(s, &e->v.member_call.type_args, e->line, e->col);
-                        Func *inst = instantiate_generic_func(s, qfn, type_args, e->v.member_call.type_args.count, e->line, e->col);
+                        int explicit_count = e->v.member_call.type_args.count;
+                        Type *type_args = explicit_count
+                            ? copy_and_validate_type_args(s, &e->v.member_call.type_args, e->line, e->col)
+                            : infer_call_types(s, qfn, &e->v.member_call.args, &args, &e->v.member_call.arg_names, e->line, e->col);
+                        if (!type_args) return e->type = type_make(TY_UNKNOWN);
+                        Func *inst = instantiate_generic_func(s, qfn, type_args,
+                            explicit_count ? explicit_count : qfn->type_param_count, e->line, e->col);
                         if (!inst)
                         {
                             e->type = type_make(TY_UNKNOWN);
@@ -2913,7 +3375,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                         check_int_to_ptr_safety(s, pt, at, arg);
                         if (!type_assignable(s, pt, at))
                             sema_error(s, arg->line, arg->col, 1, "Type Mismatch", type_mismatch_detail(pt, at));
-                        check_byte_literal_range(s, pt, arg);
+                        check_implicit_conversion(s, pt, arg);
                     }
                     check_call_safety(s, qfn->safety, e->line, e->col, 1);
                     e->v.member_call.is_qual_call = 1;
@@ -2939,9 +3401,6 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             }
         }
 
-        if (e->v.member_call.type_args.count > 0)
-            sema_error(s, e->line, e->col, 1, "Invalid Generic Call", "Type arguments are only valid for generic function calls");
-
         Type rt = type_make(TY_UNKNOWN);
         if (recv)
         {
@@ -2960,25 +3419,70 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             }
             if (recv->kind == EXPR_VAR)
             {
-                VarSym *v = scope_find(s->scope, recv->v.var.name);
+                VarSym *v = resolve_value_name(s, recv);
                 if (!v)
                 {
                     sema_error(s, recv->line, recv->col, 1, "Unknown Variable", "Variable not defined");
                     e->type = type_make(TY_UNKNOWN);
                     return e->type;
                 }
-                rt = v->type;
+                rt = recv->type = v->type;
+                recv->borrow_bytes = !e->addressed && (!kn_strcmp(e->v.member_call.name, "Length") ||
+                    !kn_strcmp(e->v.member_call.name, "Index"));
+                fold_text(s, recv);
             }
             else
             {
-                rt = sema_expr(s, recv);
+                rt = e->v.member_call.bound_index_receiver ? recv->type : sema_expr(s, recv);
             }
         }
 
+        if (rt.kind == TY_CLASS)
+        {
+            ClassDecl *owner = NULL;
+            ClassDecl *cls = find_class(s, rt.name);
+            int index = -1;
+            Field *field = cls ? find_field_hierarchy(s, cls, e->v.member_call.name, &owner, &index) : NULL;
+            if (field && field->type.callable == 1 && !field->is_static)
+            {
+                check_access(s, owner, field->access, e->line, e->col);
+                Expr *callee = new_expr(EXPR_MEMBER, e->line, e->col);
+                callee->v.member.recv = recv;
+                callee->v.member.name = e->v.member_call.name;
+                callee->v.member.field_index = index;
+                callee->v.member.field_owner = owner ? class_qname(owner) : class_qname(cls);
+                callee->type = field->type;
+                ExprList values = e->v.member_call.args;
+                NameList names = e->v.member_call.arg_names;
+                e->kind = EXPR_INVOKE;
+                e->v.invoke.callee = callee;
+                e->v.invoke.args = values;
+                e->v.invoke.arg_names = names;
+                return sema_typed_invoke(s, e, field->type);
+            }
+        }
+        if (rt.kind == TY_CLASS && kn_template_revision(s->metas->templates) >= 0)
+        {
+            ClassDecl *receiver_class = find_class(s, rt.name);
+            if (receiver_class) specialize_method(s, e, receiver_class, &args);
+            else
+            {
+                InterfaceDecl *iface = find_interface(s, rt.name);
+                if (iface)
+                {
+                    const char *symbol = specialize_call(s,e,iface->unit,iface->name,e->v.member_call.name,
+                        &args,&e->v.member_call.arg_names,&e->v.member_call.type_args);
+                    if (symbol) e->v.member_call.name = symbol;
+                }
+            }
+        }
+        if (e->v.member_call.type_args.count > 0)
+            sema_error(s, e->line, e->col, 1, "Invalid Generic Call", "Type arguments are only valid for generic function calls");
         if (sema_try_member_block_builtin(s, e, &rt, &args))
             return e->type;
 
-        if (has_named_member)
+        if (has_named_member && (rt.kind!=TY_CLASS ||
+            (!find_class(s,rt.name) && !find_interface(s,rt.name))))
             sema_error(s, e->line, e->col, 1, "Invalid Named Argument", "Named arguments are not supported for this callable");
 
         if (sema_try_member_common_builtin(s, e, &rt))
@@ -3012,18 +3516,25 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             if (iface)
             {
                 int midx = -1;
-                Method *im = 0;
+                CallCandidate *set = 0;
+                int ambiguous = 0;
                 for (int i = 0; i < iface->methods.count; i++)
                 {
                     Method *m = &iface->methods.items[i];
                     if (kn_strcmp(m->name, e->v.member_call.name) != 0) continue;
                     if (call_args_match_params(s, e->line, e->col, &e->v.member_call.args,
-                                               &e->v.member_call.arg_names, &args, &m->params, 0))
+                                               &e->v.member_call.arg_names, &args, &m->params, m->is_variadic))
                     {
-                        im = m;
-                        midx = i;
-                        break;
+                        add_call_candidate(s, &set, m, 0, i, 0, &e->v.member_call.args,
+                                           &e->v.member_call.arg_names, &args, &m->params, m->is_variadic, 0);
                     }
+                }
+                Method *im = (Method *)select_call_candidate(set, args.count, 0, &midx, &ambiguous);
+                if (ambiguous)
+                {
+                    sema_error(s, e->line, e->col, 1, "Ambiguous Method", "Multiple overloaded methods match this call");
+                    e->type = type_make(TY_UNKNOWN);
+                    return e->type;
                 }
                 if (!im)
                 {
@@ -3034,7 +3545,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
                 {
                     const char **param_names = alloc_param_names_from_paramlist(&im->params);
                     (void)prepare_call_args(s, e->line, e->col, &e->v.member_call.args, &e->v.member_call.arg_names,
-                                            &args, 0, im->params.items, im->params.count,
+                                            &args, im->is_variadic, im->params.items, im->params.count,
                                             param_names, im->name, 1, 1);
                     retype_prepared_args(s, &e->v.member_call.args, &args, im->params.items, im->params.count,
                                          "Default literal requires parameter type");
@@ -3063,6 +3574,31 @@ static Type sema_expr_impl(Sema *s, Expr *e)
             sema_error(s, e->line, e->col, 1, "Ambiguous Method", "Multiple overloaded methods match this call");
         if (!m)
         {
+            // A unique same-arity method gives a better diagnostic than "not found".
+            Method *shape = find_method_named_arity_hierarchy(s, c, e->v.member_call.name,
+                                                             args.count, 0, 0, 0);
+            if (shape && !shape->is_overload && !method_ambiguous)
+            {
+                for (int i = 0; i < args.count; ++i)
+                {
+                    int j = i;
+                    const NameList *names = &e->v.member_call.arg_names;
+                    if (i < names->count && names->items[i] && names->items[i][0])
+                    {
+                        for (j = 0; j < shape->params.count; ++j)
+                            if (!kn_strcmp(names->items[i], shape->params.items[j].name)) break;
+                        if (j == shape->params.count) continue;
+                    }
+                    Type expected = shape->params.items[j].type;
+                    Expr *arg = e->v.member_call.args.items[i];
+                    if (arg && !call_arg_matches_param(s, arg, args.items[i].type, expected))
+                    {
+                        sema_error(s, arg->line, arg->col, 1, "Type Mismatch",
+                                   type_mismatch_detail(expected, args.items[i].type));
+                        return e->type = type_make(TY_UNKNOWN);
+                    }
+                }
+            }
             sema_error(s, e->line, e->col, 1, "Unknown Method", "Method not found");
             e->type = type_make(TY_UNKNOWN);
             return e->type;
@@ -3070,7 +3606,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
         {
             const char **param_names = alloc_param_names_from_paramlist(&m->params);
             (void)prepare_call_args(s, e->line, e->col, &e->v.member_call.args, &e->v.member_call.arg_names,
-                                    &args, 0, m->params.items, m->params.count,
+                                    &args, m->is_variadic, m->params.items, m->params.count,
                                     param_names, m->name, 1, 1);
             retype_prepared_args(s, &e->v.member_call.args, &args, m->params.items, m->params.count,
                                  "Default literal requires parameter type");
@@ -3099,7 +3635,7 @@ static Type sema_expr_impl(Sema *s, Expr *e)
     case EXPR_UNARY:
         return sema_unary_expr(s, e);
     case EXPR_INDEX:
-        return sema_index_expr(s, e);
+        return sema_index_expr(s, e, NULL);
     case EXPR_CAST:
         return sema_cast_expr(s, e);
     default: break;
@@ -3107,5 +3643,3 @@ static Type sema_expr_impl(Sema *s, Expr *e)
     sema_error(s, e->line, e->col, 1, "Unknown Expression", "Unsupported expression");
     return type_make(TY_UNKNOWN);
 }
-
-static bool stmt_guarantees_return(Stmt *st)

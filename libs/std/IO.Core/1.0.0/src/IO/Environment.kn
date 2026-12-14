@@ -1,0 +1,45 @@
+Unit IO.Environment;
+Get IO.Kinal.Runtime;
+Get Native By IO.Kinal.Runtime.Native;
+Get IO.Target;
+Get IO.Text;
+
+[IO.Kinal.Runtime.KncIntrinsic(309)]
+Trusted Function string? Read(string name, string? fallback = null)
+{
+    char* raw = Native.EnvironmentRead(name);
+    If (raw == null) Return fallback;
+    Return IO.Kinal.Runtime.AdoptNativeText(raw);
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(310)]
+Trusted Function bool Write(string name, string? value)
+{
+    Return Native.EnvironmentWrite(name, value) != 0;
+}
+
+Trusted Function bool Remove(string name) { Return Write(name, null); }
+
+[IO.Kinal.Runtime.KncIntrinsic(311)]
+Trusted Function string ExecutablePath() { Return IO.Kinal.Runtime.ExecutablePath(); }
+
+[IO.Kinal.Runtime.KncIntrinsic(325)]
+Trusted Function string UserDirectory()
+{
+    If (IO.Target.OS == IO.Target.OS.Windows) Return Read("USERPROFILE", "");
+    Return Read("HOME", "");
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(326)]
+Trusted Function string TempDirectory()
+{
+    If (IO.Target.OS == IO.Target.OS.Windows)
+    {
+        string path = Read("TEMP");
+        If (IO.Text.IsEmpty(path)) path = Read("TMP");
+        If (IO.Text.IsEmpty(path)) path = UserDirectory();
+        Return path;
+    }
+    string directory = Read("TMPDIR");
+    Return IO.Text.IsEmpty(directory) ? "/tmp" : directory;
+}

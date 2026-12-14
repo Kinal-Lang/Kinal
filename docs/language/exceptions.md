@@ -36,7 +36,7 @@ IO.Error error = New IO.Error("File Error", "File was not found");
 | `Inner` | `IO.Error` | Linked cause; can be null |
 | `Trace` | `string` | Runtime-recorded trace text |
 
-The built-in constructor takes title/message. There is no three-argument `(title, message, inner)` overload. Set `Inner` explicitly when constructing a deterministic cause chain. The runtime can also attach recorded causes/traces during throw processing; avoid relying on implicit chaining when the exact structure matters.
+Use `New IO.Error("Read failed", "File unavailable", cause)` to supply `Inner`. A new error thrown directly inside a `Catch` can inherit the current exception if no cause was supplied. Once the handler ends, an unrelated error does not inherit that exception.
 
 ## Complete Recovery and Chaining Example
 
@@ -99,9 +99,9 @@ The recovery function returns success after handling the error. For an unrecover
 
 ## Catch Representation and Backend Boundaries
 
-`Catch (string message)` can expose an error's message text, including for an `IO.Error` throw. It is not a general arbitrary-type pattern-matching handler. For portable code, catch a thrown string as string and a thrown `IO.Error` as `IO.Error`.
+`Catch (string message)` receives the message of an `IO.Error` or the text of a thrown string.
 
-There is a known cross-backend boundary when catching a raw string as `IO.Error`: Native normalizes it to an error object, while the current VM path can leave the exception pending and exit nonzero. Do not depend on that mixed spelling. Use explicit `IO.Error` construction when structured recovery is required. There is no general user-class exception hierarchy dispatch contract.
+Native and KinalVM both allow `Catch (IO.Error error)` after `Throw "bad"`. The resulting `error.Message` is `"bad"`. Each `Try` supports one `Catch`, typed as `string` or `IO.Error`.
 
 An uncaught exception terminates execution. Exact diagnostic colors and trace spelling are runtime/presentation details; tests should assert the relevant error information and exit status rather than assuming trace paths are portable.
 

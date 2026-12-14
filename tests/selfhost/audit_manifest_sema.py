@@ -52,10 +52,13 @@ def main() -> int:
     excluded_platform_cases = sorted(reference_names - selected_names)
     failures: list[str] = []
     diagnostics: dict[str, str] = {}
+    strict_cases = {row["name"] for row in json.loads((root / "tests/manifest.json").read_text(encoding="utf-8"))
+                    if "--strict-null" in row.get("compiler_args", [])}
     for name, sources, auto_link in cases:
+        flags = ["--strict-null"] if name in strict_cases else []
         command = "check-source-auto" if auto_link else "check-source"
         result = subprocess.run(
-            [str(compiler), command, *(str(source) for source in sources)],
+            [str(compiler), command, *flags, *(str(source) for source in sources)],
             cwd=root,
             text=True,
             capture_output=True,

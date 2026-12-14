@@ -19,6 +19,7 @@ Get IO.Volatile;
 Enum State By u8 { Ready = 7 }
 Struct Pair { int Left; int Right; }
 int GlobalValue = 5;
+string BuildLabel = [f]"compiler={IO.Version}/{IO.Version.Major}/{{VM}}{IO.Version.VM}";
 int AddressCalls = 0;
 Const int Capacity = 3 + 2;
 int[Capacity] GlobalBuffer;
@@ -139,6 +140,8 @@ def check_freestanding(compiler: Path, stage0: Path, root: Path, out: Path,
     # objects as well as IR: target lowering can introduce libc dependencies.
     sys.path.insert(0, str(root))
     from infra.scripts.x.llvm import detect_llvm_dir, llvm_bin_dir
+    from infra.scripts.x.vm_metadata import read_component_version
+    version = read_component_version(root, "kinal")
     nm = llvm_bin_dir(detect_llvm_dir()) / ("llvm-nm.exe" if sys.platform == "win32" else "llvm-nm")
     out.mkdir(parents=True, exist_ok=True)
     (out / "Main.kn").write_text(SOURCE, encoding="utf-8")
@@ -164,6 +167,9 @@ Trusted Static Function void KMain() {}
         invoke(command + ["--emit", "ir", "-o", str(ir_path)], root)
         ir = ir_path.read_text(encoding="utf-8")
         check_runtime_free(ir, wrapper=True, panic="Trap")
+        label = f"compiler={version}/{int(version.split('.')[0])}/{{VM}}"
+        stored = re.search(r'^(@[\w.]+) = private .*constant .* c"' + re.escape(label) + r'\\00"', ir, re.M)
+        assert stored and re.search(r'BuildLabel = global ptr ' + re.escape(stored[1]) + r'\b', ir), alias
         assert f'target triple = "{triple}"' in ir
         for name, value in (("env", 2), ("host_env", 1), ("os", os_id), ("arch", arch)):
             assert f"ret i64 {value}" in function_body(ir, "probe_" + name)
@@ -240,6 +246,7 @@ Trusted Static Function int Main() {
         check_runtime_free(output.read_text(encoding="utf-8"), wrapper=True, panic=panic)
 
     negatives = {
+        "string-join": 'Function string Join(string a, string b) { Return [f]"{a}.{b}"; } Static Function void KMain() {}',
         "string-parse": 'Static Function void KMain() { int value = [int]("42"); }',
         "aggregate-any": "Struct Pair { int Value; } Static Function void KMain() { Pair pair; any value = pair; }",
         "aggregate-any-equals": "Struct Pair { int Value; } Static Function void KMain() { any value = 1; Pair pair; bool same = value.Equals(pair); }",
@@ -249,6 +256,8 @@ Trusted Static Function int Main() {
         "implicit-string": "Static Function string KMain() { Return 42; }",
         "closure": "Static Function void KMain() { Var f = Function int() { Return 1; }; }",
         "collection": "Static Function void KMain() { list values = list.Create(); }",
+        "expand": ("[Variadic] Function int Count(int[] xs) { Return xs.Length(); } "
+                   "Static Function void KMain() { int[3] xs = {1,2,3}; int n = Count(Expand xs); }"),
         "length-runtime": "Static Function void KMain() { int n = 3; int[n] values; }",
         "length-negative": "Static Function void KMain() { int[-1] values; }",
         "length-overflow": "Static Function void KMain() { int[2] values = {1, 2, 3}; }",
@@ -265,12 +274,14 @@ Trusted Static Function int Main() {
                root, error="Return Type" if name == "implicit-string" else
                "Unsafe Pointer" if name == "unsafe-global-pointer" else
                "Unsafe Call" if name == "unsafe-global-call" else
+               "Invalid Expand" if name == "expand" else
                "Array Length" if name.startswith("length-") else "Freestanding Core")
         assert not output.exists(), output
-        if stage0_reference and name.startswith("unsafe-global-"):
+        if stage0_reference and (name.startswith("unsafe-global-") or name == "expand"):
             invoke([str(stage0), "build", "--project", str(project), "--emit", "ir",
                     "-o", str(out / f"stage0-rejected-{name}.ll")], root,
-                   error="Unsafe Pointer" if name.endswith("pointer") else "Unsafe Call")
+                   error="Invalid Expand" if name == "expand" else
+                   "Unsafe Pointer" if name.endswith("pointer") else "Unsafe Call")
 
     for entry, error in (("Missing", "freestanding entry not found"),
                          ("Sum", "freestanding entry must take")):

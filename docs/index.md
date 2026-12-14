@@ -1,6 +1,6 @@
 # Kinal Language Documentation
 
-[Kinal 1.0.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) is the first self-hosted release. It ships a compiler written in Kinal and built by Kinal. Notes for the legacy C compiler and backend-specific features are marked on the relevant pages. Start with installation and Hello World, then use the project, language and API references. [Native/VM support](advanced/backend-support.md) describes backend-specific limits.
+[Kinal 1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) adds generic types, typed collections, variadic calls and Native optimization profiles. Start with the installation guide and Hello World, or read the [migration guide](getting-started/upgrading.md) if you use 1.0. See [Native/VM support](advanced/backend-support.md) for backend-specific limits.
 
 > **Kinal** is a statically typed, object-oriented general-purpose compiled language. It builds native code via LLVM and includes a built-in KNC bytecode virtual machine (KinalVM) for dual-mode execution. Design goals: clear and intuitive syntax, clearly defined safety levels, and a complete toolchain.
 
@@ -12,6 +12,7 @@
 | Document | Description |
 |----------|-------------|
 | [Installation Guide](getting-started/installation.md) | How to install the Kinal compiler and toolchain |
+| [Upgrading from 1.0](getting-started/upgrading.md) | SDK, source and bytecode compatibility |
 | [Hello World](getting-started/hello-world.md) | Write and run your first Kinal program |
 | [Project Structure](getting-started/project-structure.md) | Organizing single-file, multi-file, and package projects |
 
@@ -23,7 +24,7 @@
 | [Variables and Constants](language/variables.md) | `Var`, `Const`, and type inference |
 | [Operators](language/operators.md) | Arithmetic, logical, bitwise, and type conversion operators |
 | [Control Flow](language/control-flow.md) | `If`/`Else`, `While`, `For`, `Switch`, `Break`/`Continue` |
-| [Functions](language/functions.md) | Function declarations, default parameters, named arguments, type parameters, anonymous functions |
+| [Functions](language/functions.md) | Function declarations, defaults, named arguments, variadic parameters, `Expand`, type parameters, anonymous functions |
 | [Classes and Inheritance](language/classes.md) | `Class`, constructors, access control, inheritance, virtual methods |
 | [Interfaces](language/interfaces.md) | `Interface` declarations and implementations |
 | [Structs and Enums](language/structs-enums.md) | `Struct`, `Enum`, and underlying types |
@@ -52,11 +53,13 @@
 | [IO.System](stdlib/system.md) | System calls and dynamic libraries |
 | [IO.Meta](stdlib/meta.md) | Runtime metadata queries |
 | [IO.Core](stdlib/core.md) | `IO.Char` and `IO.Math` |
+| [IO.Core utilities](stdlib/utilities.md) | UTF-8, conversions, random numbers, environment and processes |
 | [IO.Json](stdlib/json.md) | JSON objects, lists, formatting and wrappers |
 | [IO.Request](stdlib/request.md) | Outbound HTTP client |
 | [IO.UI](stdlib/ui.md) | Native desktop UI package |
 | [IO.UI custom controls](stdlib/ui-custom-controls.md) | Drawing, input, animation and Studio registration |
 | [IO.UI 2.0 reference](stdlib/ui-reference.md) | Controls, events, drawing APIs and troubleshooting |
+| [IO.UI 1.0 reference](stdlib/ui-legacy.md) | API for projects that still use version 1.0 |
 | [IO.Web](stdlib/web.md) | Embedded HTTP server package |
 | [IO.Cat](stdlib/cat.md) | Sample package |
 
@@ -69,6 +72,7 @@
 | [KinalVM](cli/vm.md) | Bytecode virtual machine and `.knc` format |
 | [Code Formatter](cli/fmt.md) | `kinal fmt` usage |
 | [Package System](cli/packages.md) | `.knpkg.json`, `.klib`, and package management |
+| [CLI design](cli/cli-spec.md) | Developer conventions for extending the command line |
 
 ### ⚙️ Advanced Topics
 | Document | Description |
@@ -79,6 +83,7 @@
 | [Diagnostic Code Reference](advanced/error-codes/index.md) | Shared compiler and LSP diagnostic codes, examples, explanations, and fixes |
 | [Freestanding / Embedded](advanced/freestanding.md) | `--freestanding`, `--runtime`, hostless environments |
 | [Cross-Compilation](advanced/cross-compilation.md) | `--target`, target triples, and platform aliases |
+| [Native optimization](cli/compiler.md#native-optimization) | Optimization levels, CPU, PGO, stripping and optimization reports |
 | [Linking and LTO](advanced/linking.md) | Linker backends, LTO, static/dynamic libraries |
 | [Runtime Environment Constants](advanced/runtime-environment-constants.md) | Compile-time constants for distinguishing KinalVM vs. native runtime |
 | [IO.Version Constants](advanced/version-constants.md) | Compile-time constants for compiler and KinalVM version information |

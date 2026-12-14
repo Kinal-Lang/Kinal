@@ -2,59 +2,67 @@ Unit IO.Kinal.Compiler.Project.Glob;
 
 Get IO.Text;
 
-Safe Function bool MatchAt(char[] pattern, int patternIndex, char[] path, int pathIndex)
+Safe Function bool Separator(char value)
 {
-    If (patternIndex >= pattern.Length()) Return pathIndex >= path.Length();
+    Return value == '/' || value == '\\';
+}
 
-    int current = [int](pattern[patternIndex]);
-    If (current == 42)
+Safe Function bool MatchAt(string pattern, int at, int patternLength, string path, int offset, int pathLength)
+{
+    While (at < patternLength)
     {
-        int afterStars = patternIndex + 1;
-        While (afterStars < pattern.Length() && [int](pattern[afterStars]) == 42)
+        char current = pattern[at];
+        at = at + 1;
+        If (current != '*')
         {
-            afterStars = afterStars + 1;
+            If (offset == pathLength) Return false;
+            char actual = path[offset];
+            If (current == '?')
+            {
+                If (Separator(actual)) Return false;
+            }
+            ElseIf (current != actual && !(Separator(current) && Separator(actual))) Return false;
+            offset = offset + 1;
+            Continue;
         }
 
-        bool recursive = afterStars > patternIndex + 1;
-        If (recursive)
+        bool recursive = at < patternLength && pattern[at] == '*';
+        While (at < patternLength && pattern[at] == '*') at = at + 1;
+        If (recursive && at < patternLength && Separator(pattern[at]))
         {
-            // A **/ prefix also matches zero directory levels.
-            If (afterStars < pattern.Length() && [int](pattern[afterStars]) == 47 &&
-                MatchAt(pattern, afterStars + 1, path, pathIndex)) Return true;
-
-            int scan = pathIndex;
-            While (scan <= path.Length())
+            // **/ can match zero levels or consume through any following separator.
+            at = at + 1;
+            If (MatchAt(pattern, at, patternLength, path, offset, pathLength)) Return true;
+            While (offset < pathLength)
             {
-                If (MatchAt(pattern, afterStars, path, scan)) Return true;
-                scan = scan + 1;
+                char skipped = path[offset];
+                offset = offset + 1;
+                If (Separator(skipped) && MatchAt(pattern, at, patternLength, path, offset, pathLength))
+                    Return true;
             }
             Return false;
         }
-
-        If (MatchAt(pattern, afterStars, path, pathIndex)) Return true;
-        int scan = pathIndex;
-        While (scan < path.Length() && [int](path[scan]) != 47)
+        If (at == patternLength)
         {
-            scan = scan + 1;
-            If (MatchAt(pattern, afterStars, path, scan)) Return true;
+            If (recursive) Return true;
+            While (offset < pathLength)
+            {
+                If (Separator(path[offset])) Return false;
+                offset = offset + 1;
+            }
+            Return true;
         }
-        Return false;
+        While (true)
+        {
+            If (MatchAt(pattern, at, patternLength, path, offset, pathLength)) Return true;
+            If (offset == pathLength || (!recursive && Separator(path[offset]))) Return false;
+            offset = offset + 1;
+        }
     }
-
-    If (pathIndex >= path.Length()) Return false;
-    If (current == 63)
-    {
-        Return [int](path[pathIndex]) != 47 &&
-               MatchAt(pattern, patternIndex + 1, path, pathIndex + 1);
-    }
-    Return current == [int](path[pathIndex]) &&
-           MatchAt(pattern, patternIndex + 1, path, pathIndex + 1);
+    Return offset == pathLength;
 }
 
 Safe Function bool Match(string pattern, string path)
 {
-    string separator = [string]([char](92));
-    string normalizedPattern = IO.Text.Replace(pattern, separator, "/");
-    string normalizedPath = IO.Text.Replace(path, separator, "/");
-    Return MatchAt(normalizedPattern.ToChars(), 0, normalizedPath.ToChars(), 0);
+    Return MatchAt(pattern, 0, IO.Text.Length(pattern), path, 0, IO.Text.Length(path));
 }

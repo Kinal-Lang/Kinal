@@ -1,0 +1,13 @@
+Unit Tests.CollectionErrors;
+
+Class MissingValue
+{
+    Public Function int Length() { Return 1; }
+    Public Function void ItemAt(int index) {}
+}
+
+Static Function int Main()
+{
+    Foreach (Var item In New MissingValue()) {}
+    Return 0;
+}

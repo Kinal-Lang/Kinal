@@ -27,6 +27,7 @@ static const KnStdFunc g_dict_funcs[] = {
     { "IO.Collection.dict", "Fetch",    KN_BUILTIN_IO_DICT_GET,      { TY_ANY, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" }, { TY_STRING, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.dict", "TryFetch", KN_BUILTIN_IO_DICT_TRY_FETCH, { TY_ANY, TY_UNKNOWN, 0 }, 3, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" }, { TY_STRING, TY_UNKNOWN, 0 }, { TY_ANY, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.dict", "Contains", KN_BUILTIN_IO_DICT_CONTAINS, { TY_BOOL, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" }, { TY_STRING, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
+    { "IO.Collection.dict", "Clear", KN_BUILTIN_IO_DICT_CLEAR, { TY_VOID, TY_UNKNOWN, 0 }, 1, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" } }, SAFETY_SAFE },
     { "IO.Collection.dict", "Count",    KN_BUILTIN_IO_DICT_COUNT,    { TY_INT, TY_UNKNOWN, 0 }, 1, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" } }, SAFETY_SAFE },
     { "IO.Collection.dict", "Remove",   KN_BUILTIN_IO_DICT_REMOVE,   { TY_BOOL, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" }, { TY_STRING, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.dict", "IsEmpty",  KN_BUILTIN_IO_DICT_IS_EMPTY, { TY_BOOL, TY_UNKNOWN, 0 }, 1, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.dict" } }, SAFETY_SAFE },
@@ -42,6 +43,7 @@ static const KnStdFunc g_list_funcs[] = {
     { "IO.Collection.list", "Insert", KN_BUILTIN_IO_LIST_INSERT, { TY_VOID, TY_UNKNOWN, 0 }, 3, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" }, { TY_INT, TY_UNKNOWN, 0 }, { TY_ANY, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.list", "TryFetch", KN_BUILTIN_IO_LIST_TRY_FETCH, { TY_ANY, TY_UNKNOWN, 0 }, 3, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" }, { TY_INT, TY_UNKNOWN, 0 }, { TY_ANY, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.list", "Count",  KN_BUILTIN_IO_LIST_COUNT, { TY_INT, TY_UNKNOWN, 0 }, 1, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" } }, SAFETY_SAFE },
+    { "IO.Collection.list", "EnsureCapacity", KN_BUILTIN_IO_LIST_ENSURE_CAPACITY, { TY_BOOL, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" }, { TY_INT, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.list", "Clear",  KN_BUILTIN_IO_LIST_CLEAR, { TY_VOID, TY_UNKNOWN, 0 }, 1, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" } }, SAFETY_SAFE },
     { "IO.Collection.list", "RemoveAt", KN_BUILTIN_IO_LIST_REMOVE_AT, { TY_ANY, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" }, { TY_INT, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Collection.list", "Contains", KN_BUILTIN_IO_LIST_CONTAINS, { TY_BOOL, TY_UNKNOWN, 0 }, 2, { { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Collection.list" }, { TY_ANY, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
@@ -137,7 +139,7 @@ static const KnStdFunc g_error_funcs[] = {
     { "IO.Error", "LastTrace",    KN_BUILTIN_IO_ERROR_LASTTRACE, { TY_STRING, TY_UNKNOWN, 0 }, 0, { { TY_UNKNOWN, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Error", "HasException", KN_BUILTIN_IO_ERROR_HAS,       { TY_BOOL, TY_UNKNOWN, 0 }, 0, { { TY_UNKNOWN, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
     { "IO.Error", "Clear",        KN_BUILTIN_IO_ERROR_CLEAR,     { TY_VOID, TY_UNKNOWN, 0 }, 0, { { TY_UNKNOWN, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
-    { "IO.Error", "Current",      KN_BUILTIN_IO_ERROR_CURRENT,   { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Error" }, 0, { { TY_UNKNOWN, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
+    { "IO.Error", "Current",      KN_BUILTIN_IO_ERROR_CURRENT,   { TY_CLASS, TY_UNKNOWN, 0, 0, "IO.Error", 0, 0, 0, 1 }, 0, { { TY_UNKNOWN, TY_UNKNOWN, 0 } }, SAFETY_SAFE },
 };
 
 static const KnStdFunc g_gc_funcs[] = {
@@ -293,6 +295,8 @@ static unsigned builtin_profile_mask(KnBuiltinKind kind)
     case KN_BUILTIN_IO_LIST_INSERT:
     case KN_BUILTIN_IO_LIST_TRY_FETCH:
     case KN_BUILTIN_IO_LIST_COUNT:
+    case KN_BUILTIN_IO_DICT_CLEAR:
+    case KN_BUILTIN_IO_LIST_ENSURE_CAPACITY:
     case KN_BUILTIN_IO_LIST_CLEAR:
     case KN_BUILTIN_IO_LIST_REMOVE_AT:
     case KN_BUILTIN_IO_LIST_CONTAINS:
@@ -525,6 +529,7 @@ static const KnBuiltinLoweringRange g_builtin_lowering_ranges[] = {
     { KN_BUILTIN_STRING_INDEX, KN_BUILTIN_STRING_INDEX, KN_BUILTIN_LOWERING_COLLECTIONS },
     { KN_BUILTIN_TYPEOF, KN_BUILTIN_BLOCK_JUMP_AND_RUN_UNTIL, KN_BUILTIN_LOWERING_DYNAMIC },
     { KN_BUILTIN_IO_MEMORY_COPY, KN_BUILTIN_IO_PANIC_HALT, KN_BUILTIN_LOWERING_PLATFORM },
+    { KN_BUILTIN_IO_DICT_CLEAR, KN_BUILTIN_IO_LIST_ENSURE_CAPACITY, KN_BUILTIN_LOWERING_COLLECTIONS },
 };
 
 typedef struct
@@ -585,6 +590,8 @@ static const KnBuiltinVmMapping g_builtin_vm_mappings[] = {
     { KN_BUILTIN_IO_LIST_TRY_FETCH, 224 },
     { KN_BUILTIN_IO_LIST_COUNT, 225 },
     { KN_BUILTIN_IO_LIST_CLEAR, 226 },
+    { KN_BUILTIN_IO_DICT_CLEAR, 323 },
+    { KN_BUILTIN_IO_LIST_ENSURE_CAPACITY, 324 },
     { KN_BUILTIN_IO_LIST_REMOVE_AT, 227 },
     { KN_BUILTIN_IO_LIST_CONTAINS, 228 },
     { KN_BUILTIN_IO_LIST_POP, 229 },

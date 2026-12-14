@@ -1,0 +1,8 @@
+Unit Tests.NullContract;
+Class User { Public int Id; }
+Static Function int Main()
+{
+    User x;
+    Function<int()> read = Function int() { Return x.Id; };
+    Return read();
+}

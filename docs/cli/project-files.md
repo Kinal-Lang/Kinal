@@ -134,14 +134,41 @@ With source sets but no explicit mode, the default is `ReachableUnits`. Otherwis
 | `EntrySymbol` | Entry symbol override; normal entries are `Main` or freestanding `KMain` |
 | `Linker` | `LLD`, `Zig`, `MSVC` |
 | `LinkerPath` | Linker executable selection; specify `Linker` as well |
+| `Optimization` | `O0`, `O1`, `O2`, `O3`, `Os` or `Oz`. Omit to keep the compiler default. |
+| `LTO` | `Off` (default), `Thin` or `Full`. |
+| `CPU` | `"generic"`, `"native"` or an LLVM target CPU name. |
+| `FastMath`, `Strip`, `OptReport` | Booleans, default false. Control relaxed floating point, symbol stripping and optimization remarks. |
+| `PgoGenerate`, `PgoUse` | Boolean instrumentation switch or a path to merged `.profdata`, absolute or relative to the project directory. Mutually exclusive. |
 | `Superloop` | VM superloop boolean |
+| `StrictNull` | Boolean, default `false`. Enables [strict null checking](../language/variables.md) in the selected profile, including LSP diagnostics. The CLI flag is `--strict-null`. |
 | `HideConsole` | Boolean, default `false`. On Windows, `true` selects the GUI subsystem for native and VM-packed executables. |
 
 `Source.Entry` starts source discovery. `Build.EntrySymbol` selects the function to execute among the active sources. If two units define `Main`, set e.g. `EntrySymbol = "App.Desktop.Main";` to select one. Native build/run and VM build/run/pack use this same selection. A semantic check can include multiple units with their own entry functions.
 
 An omitted field leaves the command's normal default in effect. `kinal build`/`run` require a Native-compatible profile; `kinal vm build`/`run`/`pack` require a VM-compatible profile. The command does not silently switch backends because a profile requests another backend.
 
-`Runtime` and `Panic` are freestanding options, not hosted GC tuning. `Backend = VM` does not provide a bare-metal VM. There are no `Emit`, `LTO`, `CRT`, optimization-level, or warning fields in the current C `.knproj` grammar; use supported CLI options for such controls.
+`Runtime` and `Panic` configure freestanding builds. VM requires hosted execution. The following example selects explicit [native optimizations](compiler.md#native-optimization). Profile names such as Release have no implicit behavior. CLI options override individual fields and CLI profile data paths resolve from the working directory.
+
+```kinal
+Profile "Release"
+{
+    Source { Entry = "src/Main.kn"; Sets = ["app"]; }
+    Build
+    {
+        Backend = Native;
+        Optimization = O2;
+        LTO = Thin;
+        CPU = "generic";
+        FastMath = false;
+        Strip = true;
+        OptReport = false;
+    }
+}
+```
+
+```sh
+kinal build --project . --profile Release -O3 --lto=off --no-strip
+```
 
 ## Packages and Link Fields
 

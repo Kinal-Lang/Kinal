@@ -97,13 +97,13 @@ Trusted Function string __TextSliceChars(char* source, int sourceLength,
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(152)]
-Trusted Function int Length(string text)
+Trusted Function int Length(string? text)
 {
     Return __TextLengthChars([char*](text));
 }
 
 [IO.Kinal.Runtime.KncIntrinsic(153)]
-Trusted Function bool IsEmpty(string text)
+Trusted Function bool IsEmpty(string? text)
 {
     char* characters = [char*](text);
     Return characters == null || characters[0] == '\0';

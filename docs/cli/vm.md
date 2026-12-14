@@ -6,7 +6,22 @@
 
 The compiler emits KNC2 wire revision 4. Immediately after the magic, little-endian u16 revision and u16 flags comes the producer compiler version (u32 byte length followed by UTF-8). The remaining layout matches revision 3. KinalVM reads revisions 2 and 3 as well. Revision 2 uses signed 32-bit integer constants. Revisions 3 and 4 use signed 64-bit constants.
 
+The compilers can emit `LoadChars` (opcode 141) for constant character arrays. The self-hosted compiler can also emit `ConcatRange` (142) for multi-part string concatenation and interpolation. Use a VM that supports the instructions in the image. The wire revision stays at 4. Existing images run on the updated VM. Repack standalone applications to include the updated interpreter.
+
 A different producer compiler version is allowed. Successful execution is silent. If decoding or execution fails after the producer is known, the diagnostic includes the current compiler version expected by the runner and the KNC producer version. A guest returning a nonzero integer is a normal return. Legacy images contain no producer metadata. Runners that understand only revisions 2 and 3 require an update to read revision 4.
+
+## Run the portable interpreter as KNC
+
+From the Kinal repository root, build both the host and the guest interpreter with the matching selfhost compiler. The inner interpreter accepts a KNC file, forwards its arguments and returns its exit code.
+
+```sh
+kinal build --project apps/kinalvm/kinal.knproj --profile release -o out/kinalvm/host
+kinal vm build --project apps/kinalvm/kinal.knproj --profile vm -o out/kinalvm/kinalvm.knc
+kinal vm build tests/common/hello.kn --no-module-discovery -o out/kinalvm/hello.knc
+./out/kinalvm/host out/kinalvm/kinalvm.knc out/kinalvm/hello.knc
+```
+
+On Windows use `host.exe` as the native output and command. This profile includes the portable intrinsic table. It uses host intrinsic IDs 294–297 for primitive array storage, binary file input and bit-preserving float conversions. Pass `--disasm` before the inner program path to inspect its bytecode.
 
 ## Compile and run in a Native host
 
@@ -37,8 +52,8 @@ For imports in runtime-compiled code, deploy the guest's standard-library packag
 
 KinalVM allocates a contiguous zeroed buffer for an integer, character, floating-point
 or boolean array. Booleans use one byte per element. String and object arrays create
-storage in 64-element pages on the first write. An untouched string element reads as
-`""`, and an untouched object element reads as `null`.
+storage in 64-element pages on the first write. Untouched string and object elements
+read as `null`. Assign `""` explicitly to store an empty string.
 
 Assigning an array to another variable shares its indexed storage. `array.Add(value)`
 returns an independent array. Either array can subsequently replace an element.

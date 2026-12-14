@@ -20,6 +20,13 @@ FRONTEND_CASES = {"declarations-13000": 13000, "call-chain-6500": 6500,
                   "named-types-2400": 2400, "property-access-120": 120}
 ALIAS_PROJECT = "module-aliases-64"
 ALIAS_CALLS = 1800
+UNIT_CHAIN = "unit-chain-210"
+CHAIN_LENGTH = 210
+GLOBAL_LOOKUP = "global-lookup-3000"
+VARIADIC_CALL = "variadic-12000"
+VARIADIC_COUNT = 12000
+GLOBAL_COUNT = 3000
+GLOBAL_FIELD_READS = 2100
 PROPERTY_UPDATES = 16
 LEXER_CASE = "lexer-spans-1200"
 LEXER_FUNCTIONS = 1200
@@ -75,6 +82,42 @@ def write_alias_project(directory):
     (directory / "Entry.kn").write_text("\n".join(lines) + "\n", encoding="ascii")
 
 
+def write_unit_chain(directory):
+    directory.mkdir()
+    files = []
+    for i in reversed(range(CHAIN_LENGTH)):
+        name = f"N{i}.kn"
+        files.append(name)
+        dependency = f"Get Net.N{i + 1}; " if i + 1 < CHAIN_LENGTH else ""
+        body = f"Unit Net.N{i}; {dependency}Function int Value{i}() {{ Return {i}; }}\n"
+        if i == 0:
+            body += "Static Function int Main() { Return 0; }\n"
+        (directory / name).write_text(body, encoding="ascii")
+    # Preserve reverse order across filesystems while staying under the C seed's per-set limit.
+    manifest = ['Project Chain {', 'DefaultProfile="test";']
+    for i in range(0, len(files), 48):
+        manifest.append(f'SourceSet "s{i // 48}" {{ Files={json.dumps(files[i:i + 48])}; }}')
+    manifest.append('Profile "test" { Source { Entry="N0.kn"; Mode=ReachableUnits; } } }')
+    (directory / "kinal.knproj").write_text("\n".join(manifest) + "\n", encoding="ascii")
+
+
+def variadic_source():
+    arguments = ",".join(["1"] * VARIADIC_COUNT)
+    return ("Unit Bench.Variadic;\n"
+            "[Variadic] Function int Size(int head, int[] rest) { Return head+rest.Length(); }\n"
+            f"Static Function int Main() {{ Return Size({arguments}) == {VARIADIC_COUNT} ? 0 : 1; }}\n")
+
+
+def global_lookup_source():
+    lines = ["Unit Bench.GlobalLookup;", "Get IO.Console;", "Get IO.Text;"]
+    lines.extend(f"int Global{i} = {i};" for i in range(GLOBAL_COUNT))
+    lines.extend(["Class Counter {", "    Public int Seed;",
+                  "    Public Function int Read() {", "        int total = 0;"])
+    lines.extend(["        total += Seed;"] * GLOBAL_FIELD_READS)
+    lines.extend(["        Return total;", "    }", "}", "Static Function int Main() { Return 0; }"])
+    return "\n".join(lines) + "\n"
+
+
 def scale_source():
     lines = ["Unit Bench.Scale;", "Get Console By IO.Console;"]
     for i in range(1000):
@@ -103,10 +146,13 @@ def prepare(case, mode, trial, out, project):
     if case == LEXER_CASE:
         src = out / (case + ".kn")
         return src, [src, "--no-module-discovery", "--emit", "ast", "--time"], LEXER_FUNCTIONS
+    if case == UNIT_CHAIN:
+        src = out / case / "kinal.knproj"
+        return src, ["--project", src, "--emit", mode, "--time"], CHAIN_LENGTH
     if case == "compiler-ast":
         src = REPO / "apps/kinal-selfhost/kinal.knproj"
         return src, ["--project", src, "--profile", "stage1", "--emit", "ast", "--time"], None
-    if case in FRONTEND_CASES:
+    if case in FRONTEND_CASES or case in (GLOBAL_LOOKUP, VARIADIC_CALL):
         src = out / f"{case}.kn"
         return src, [src, "--no-module-discovery", "--emit", "check", "--time"], None
     if mode == "check":
@@ -158,11 +204,22 @@ def verify_output(case, artifact, expected):
         if case == LEXER_CASE:
             if (fields["unit"], int(fields["sources"]), int(fields["functions"])) != ("Bench.LexerSpans", 1, expected):
                 raise ValueError("Incomplete lexer workload")
+        elif case == UNIT_CHAIN:
+            counts = tuple(int(fields[key]) for key in ("sources", "imports", "functions"))
+            if fields["unit"] != "Net.N0" or counts != (expected, expected - 1, expected + 1):
+                raise ValueError("Incomplete reachable Unit chain")
         elif int(fields["sources"]) < 2 or int(fields["functions"]) < 1:
             raise ValueError("Incomplete compiler project AST")
         return
     if artifact.suffix == ".kcheck":
         fields = dict(line.split("=", 1) for line in artifact.read_text("utf8").splitlines())
+        if case == GLOBAL_LOOKUP and int(fields["globals"]) < GLOBAL_COUNT:
+            raise ValueError("Incomplete global table")
+        if case == UNIT_CHAIN and (int(fields["functions"]) < CHAIN_LENGTH + 1 or
+                                   int(fields["imports"]) < CHAIN_LENGTH - 1):
+            raise ValueError("Incomplete reachable Unit chain")
+        if case == VARIADIC_CALL and int(fields["functions"]) < 2:
+            raise ValueError("Missing variadic call target")
         if case == ALIAS_PROJECT and int(fields["imports"]) < 64:
             raise ValueError("Incomplete module alias imports")
         if case in FRONTEND_CASES and int(fields["functions"]) < FRONTEND_CASES[case] + 1:
@@ -176,7 +233,7 @@ def verify_output(case, artifact, expected):
                 raise ValueError("Unexpected C frontend call resolution")
             if case == ALIAS_PROJECT and int(fields["hir_function_calls"]) != ALIAS_CALLS + 1:
                 raise ValueError("Incomplete module alias calls")
-            if case in FRONTEND_CASES:
+            if case in FRONTEND_CASES or case == VARIADIC_CALL:
                 calls = FRONTEND_CASES[case] if case == "call-chain-6500" else 1
                 if int(fields["hir_function_calls"]) != calls:
                     raise ValueError("Incomplete call graph")
@@ -275,6 +332,10 @@ def main():
         workloads = [(name, "check") for name in FRONTEND_CASES]
         (out / (LEXER_CASE + ".kn")).write_bytes(lexer_source().encode("utf-8"))
         workloads.append((LEXER_CASE, "ast"))
+        (out / (GLOBAL_LOOKUP + ".kn")).write_text(global_lookup_source(), encoding="ascii")
+        workloads.append((GLOBAL_LOOKUP, "check"))
+        (out / (VARIADIC_CALL + ".kn")).write_text(variadic_source(), encoding="ascii")
+        workloads.append((VARIADIC_CALL, "check"))
         for name, count in FRONTEND_CASES.items():
             (out / f"{name}.kn").write_text(frontend_source(name, count), encoding="ascii")
     else:
@@ -284,7 +345,7 @@ def main():
     projects = []
     if args.frontend_only:
         write_alias_project(out / ALIAS_PROJECT)
-        projects.append((ALIAS_PROJECT, "check"))
+        projects.extend([(ALIAS_PROJECT, "check"), (UNIT_CHAIN, "ast"), (UNIT_CHAIN, "check")])
     if project:
         projects.append(("project-check", "check") if args.frontend_only else ("project", "full"))
     if args.projects:
@@ -300,6 +361,8 @@ def main():
             parser.error("unavailable workload in this matrix: " + ", ".join(sorted(unknown)))
         workloads = [pair for pair in workloads if pair[0] in selected]
         projects = [pair for pair in projects if pair[0] in selected]
+    if (UNIT_CHAIN, "ast") in projects:
+        write_unit_chain(out / UNIT_CHAIN)
     rows = []
     measure(workloads, tools, out, project, 2, args.rounds, False, rows)
     if projects:

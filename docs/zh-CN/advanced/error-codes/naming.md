@@ -28,6 +28,7 @@
 | `E-NAM-00016` | Name Conflict | Interface conflicts with enum name |
 | `E-NAM-00017` | Name Conflict | Interface conflicts with struct name |
 | `E-NAM-00018` | Name Conflict | Struct conflicts with enum name |
+| `E-NAM-00019` | Ambiguous Name | Qualify the member or the Unit variable explicitly |
 
 ---
 
@@ -723,3 +724,9 @@ Enum ValueKind
 原因：类型名共享同一个命名空间；类、接口、结构体和枚举之间不能同名共存。
 
 修复方式：为冲突实体改名，保持每个公开类型名全局唯一。
+
+---
+
+## E-NAM-00019 — Ambiguous Name
+
+成员和 Unit 变量都叫 `Count` 时，用 `This.Count` 指定成员，或用 `Models.Count` 这样的限定名指定 Unit 变量。继承的成员也参与检查。

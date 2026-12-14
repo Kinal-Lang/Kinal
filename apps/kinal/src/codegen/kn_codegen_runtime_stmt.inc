@@ -3188,7 +3188,7 @@ static void init_global_aggregate_storage(Codegen *g, Type type, LLVMValueRef gl
     {
         Type elem = type_immediate_elem(type);
         if (field_needs_array_storage(g, elem))
-            init_array_elements(g, elem, LLVMGetOperand(LLVMGetInitializer(global), 0), 0, type.array_len);
+            init_array_elements(g, elem, LLVMGetOperand(LLVMGetInitializer(global), 0), 0, LLVMConstInt(g->i64, type.array_len, 0));
     }
 }
 

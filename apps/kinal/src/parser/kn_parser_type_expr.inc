@@ -1,7 +1,15 @@
 ﻿// Internal parser fragment: type parsing and expressions
 
+static Type parse_type_core(Parser *p, bool array_suffix);
+
 static Type parse_type(Parser *p)
 {
+    return parse_type_core(p, true);
+}
+
+static Type parse_type_core(Parser *p, bool array_suffix)
+{
+    int is_test = p->pos > 0 && p->toks[p->pos - 1].type == TOK_IS;
     Type t = type_make(TY_UNKNOWN);
     if (match(p, TOK_LT))
     {
@@ -90,6 +98,34 @@ static Type parse_type(Parser *p)
             else
             t = type_class(qname);
         }
+        if (raw_name && !kn_strcmp(raw_name, "Function") && match(p, TOK_LT))
+        {
+            t = type_class("IO.Type.Object.Function");
+            t.callable = 1;
+            t.sub = (Type *)kn_malloc(sizeof(Type));
+            *t.sub = parse_type(p);
+            expect(p, TOK_LPAREN, "Expected '('", "Missing '(' in function type");
+            TypeList params = {0};
+            if (cur(p)->type != TOK_RPAREN)
+            {
+                do
+                {
+                    Type param = parse_type(p);
+                    if (param.kind == TY_UNKNOWN) break;
+                    typelist_push(&params,param);
+                } while (match(p,TOK_COMMA));
+            }
+            expect(p, TOK_RPAREN, "Expected ')'", "Missing ')' in function type");
+            expect(p, TOK_GT, "Expected '>'", "Function type is not closed");
+            t.package_elems = params.items;
+            t.package_count = params.count;
+            t.package_cap = params.cap;
+        }
+        else if (qname && kn_strcmp(qname, "IO.Async.Task") == 0 && match(p, TOK_LT))
+        {
+            t = type_task_of(parse_type(p));
+            expect(p, TOK_GT, "Expected '>'", "Task requires a single result type");
+        }
     }
 
     // pointer declarator (multi-level)
@@ -108,7 +144,8 @@ static Type parse_type(Parser *p)
         }
     }
 
-    while (t.kind != TY_UNKNOWN && match(p, TOK_LBRACKET))
+    if (!is_test && t.kind != TY_UNKNOWN && match(p, TOK_QUESTION)) t.nullable = 1;
+    while (array_suffix && t.kind != TY_UNKNOWN && match(p, TOK_LBRACKET))
     {
         int64_t len = -1;
         Expr *len_expr = parse_array_len_suffix(p, &len);
@@ -205,8 +242,36 @@ static bool scan_ordinary_type_at(Parser *p, int *off_io)
             return false;
         off++;
     }
+    if (peek(p, off)->type == TOK_LT && off - *off_io == 1 &&
+        token_text_eq(peek(p, off - 1), "Function"))
+    {
+        ++off;
+        if (!scan_type_at(p, &off) || peek(p, off)->type != TOK_LPAREN) return false;
+        ++off;
+        if (peek(p, off)->type != TOK_RPAREN)
+        {
+            for (;;)
+            {
+                if (!scan_type_at(p, &off)) return false;
+                if (peek(p, off)->type != TOK_COMMA) break;
+                ++off;
+            }
+        }
+        if (peek(p, off)->type != TOK_RPAREN || peek(p, off + 1)->type != TOK_GT) return false;
+        off += 2;
+    }
+    else if (peek(p, off)->type == TOK_LT && off - *off_io == 5 &&
+        kn_strcmp(tok_text(peek(p, off - 1)), "Task") == 0 &&
+        kn_strcmp(tok_text(peek(p, off - 3)), "Async") == 0 &&
+        kn_strcmp(tok_text(peek(p, off - 5)), "IO") == 0)
+    {
+        off++;
+        if (!scan_type_at(p, &off) || peek(p, off)->type != TOK_GT) return false;
+        off++;
+    }
     while (peek(p, off)->type == TOK_STAR)
         off++;
+    if (peek(p, off)->type == TOK_QUESTION) ++off;
     if (!scan_array_suffixes(p, &off))
         return false;
     *off_io = off;
@@ -398,7 +463,10 @@ static ParamList parse_param_list(Parser *p, int allow_default_value, const char
             Param prm = parse_param_decl(p, allow_default_value);
             if (prm.default_value)
                 saw_default = 1;
-            else if (allow_default_value && saw_default)
+            // Attributes are attached after parsing. Sema checks whether
+            // this final array is a legal variadic parameter.
+            else if (allow_default_value && saw_default &&
+                     !(prm.type.kind == TY_ARRAY && cur(p)->type == TOK_RPAREN))
             {
                 Token *bad = cur(p);
                 kn_diag_report(p->src, KN_STAGE_PARSER, bad->line, bad->col, (int)(bad->length ? bad->length : 1),
@@ -636,14 +704,23 @@ static int parse_named_arg_prefix(Parser *p, const char **out_name)
 static void parse_call_arg_list(Parser *p, ExprList *args, NameList *arg_names, const char *missing_rparen_detail)
 {
     int saw_named = 0;
+    int saw_expansion = 0;
     if (!match(p, TOK_RPAREN))
     {
         for (;;)
         {
             const char *arg_name = 0;
+            Token *start = cur(p);
             int is_named = parse_named_arg_prefix(p, &arg_name);
+            if (is_named && saw_expansion)
+                kn_diag_report(p->src, KN_STAGE_PARSER, start->line, start->col, (int)start->length,
+                               "Invalid Named Argument", "Place named parameters before Expand", arg_name);
+            // Keep Expand(...) and indexing a variable called Expand unambiguous.
+            int expand = !is_named && kn_starts_expansion_operand(peek(p, 1)->type) &&
+                         match_contextual(p, "Expand");
+            if (expand) saw_expansion = 1;
             if (is_named) saw_named = 1;
-            else if (saw_named)
+            else if (saw_named && !expand)
             {
                 Token *bad = cur(p);
                 kn_diag_report(p->src, KN_STAGE_PARSER, bad->line, bad->col, (int)(bad->length ? bad->length : 1),
@@ -651,6 +728,10 @@ static void parse_call_arg_list(Parser *p, ExprList *args, NameList *arg_names, 
             }
 
             Expr *arg = parse_expr(p);
+            if (arg && arg->kind == EXPR_DEFAULT && !arg->typed_default)
+                kn_diag_warn(p->src, KN_STAGE_PARSER, 1, arg->line, arg->col, 7,
+                             "Legacy Default Argument", "Omit the argument to use the parameter default or pass default(Type) for the type default");
+            if (arg) arg->is_expansion = expand;
             exprlist_push(args, arg);
             namelist_push(arg_names, arg_name);
 
@@ -676,18 +757,6 @@ static Expr *build_string_literal_expr(int line, int col, const char *ptr, int l
 static Expr *build_empty_string_expr(int line, int col)
 {
     return build_string_literal_expr(line, col, "", 0);
-}
-
-static Expr *build_char_array_literal_expr(int line, int col, const char *ptr, int len)
-{
-    Expr *arr = new_expr(EXPR_ARRAY, line, col);
-    for (int i = 0; i < len; i++)
-    {
-        Expr *ch = new_expr(EXPR_CHAR, line, col);
-        ch->v.int_val = (unsigned char)ptr[i];
-        exprlist_push(&arr->v.array.items, ch);
-    }
-    return arr;
 }
 
 static Expr *build_string_concat_expr(Expr *left, Expr *right)
@@ -818,7 +887,7 @@ static Expr *parse_expr_from_slice(Parser *p, const char *text, int len, int lin
             break;
     }
 
-    Parser sub;
+    Parser sub = *p;
     sub.toks = toks;
     sub.count = tok_count;
     sub.pos = 0;
@@ -1010,8 +1079,11 @@ static Expr *parse_prefixed_string_expr(Parser *p, int prefix_flags, int prefix_
     if (!(prefix_flags & KN_STRING_PREFIX_CHARS))
         return base;
     if (base->kind == EXPR_STRING)
-        return build_char_array_literal_expr(start_tok->line, start_tok->col, base->v.str_val.ptr, base->v.str_val.len);
-    return build_string_to_chars_expr(base);
+        base->kind = EXPR_CHARACTERS;
+    else
+        base = build_string_to_chars_expr(base);
+    base->character_prefix = 1;
+    return base;
 }
 
 static Expr *parse_primary(Parser *p)
@@ -1228,6 +1300,12 @@ static Expr *parse_primary(Parser *p)
     else if (match(p, TOK_DEFAULT))
     {
         Expr *e = new_expr(EXPR_DEFAULT, t->line, t->col);
+        if (match(p, TOK_LPAREN))
+        {
+            e->typed_default = 1;
+            e->type = parse_type(p);
+            expect(p, TOK_RPAREN, "Expected ')'", "Missing ')' after default type");
+        }
         expr = e;
     }
     else if (match(p, TOK_NULL))
@@ -1247,12 +1325,43 @@ static Expr *parse_primary(Parser *p)
     }
     else if (match(p, TOK_NEW))
     {
-        const char *qname = normalize_type_alias(parse_qualified_name(p));
         Expr *e = new_expr(EXPR_NEW, t->line, t->col);
-        e->v.new_expr.class_name = qname;
         e->v.new_expr.ctor_index = -1;
-        expect(p, TOK_LPAREN, "Expected '('", "Missing '(' after class name");
-        parse_call_arg_list(p, &e->v.new_expr.args, &e->v.new_expr.arg_names, "Missing ')' in constructor call");
+        int off = 1;
+        while (peek(p, off)->type == TOK_DOT) off += 2;
+        if (peek(p, off)->type != TOK_LPAREN || cur(p)->type == TOK_LT)
+        {
+            Type elem = parse_type_core(p, false);
+            // A specialized element may itself be an array. Leave the final
+            // bracket pair for the runtime count.
+            while (cur(p)->type == TOK_LBRACKET)
+            {
+                int depth = 1, end = 1;
+                while (depth && peek(p, end)->type != TOK_EOF)
+                {
+                    TokenType kind = peek(p, end++)->type;
+                    if (kind == TOK_LBRACKET) depth++;
+                    else if (kind == TOK_RBRACKET) depth--;
+                }
+                if (depth || peek(p, end)->type != TOK_LBRACKET) break;
+                p->pos++;
+                int64_t len = -1;
+                Expr *bound = parse_array_len_suffix(p, &len);
+                apply_array_type(&elem, len);
+                elem.array_len_expr = bound;
+            }
+            e->v.new_expr.array_element = (Type *)kn_malloc(sizeof(Type));
+            *e->v.new_expr.array_element = elem;
+            expect(p, TOK_LBRACKET, "Expected '['", "Missing array length");
+            exprlist_push(&e->v.new_expr.args, parse_expr(p));
+            expect(p, TOK_RBRACKET, "Expected ']'", "Array length is not closed");
+        }
+        else
+        {
+            e->v.new_expr.class_name = normalize_type_alias(parse_qualified_name(p));
+            expect(p, TOK_LPAREN, "Expected '('", "Missing '(' after class name");
+            parse_call_arg_list(p, &e->v.new_expr.args, &e->v.new_expr.arg_names, "Missing ')' in constructor call");
+        }
         expr = e;
     }
     else if (match(p, TOK_ID))
@@ -1323,6 +1432,8 @@ postfix:
             expr = call;
             continue;
         }
+        int safe_access = cur(p)->type == TOK_QUESTION && peek(p, 1)->type == TOK_DOT;
+        if (safe_access) ++p->pos;
         if (match(p, TOK_DOT))
         {
             const char *mname = parse_name_token(p, "Expected Identifier", "Expected member name");
@@ -1333,6 +1444,7 @@ postfix:
             if (match(p, TOK_LPAREN))
             {
                 Expr *mc = new_expr(EXPR_MEMBER_CALL, expr->line, expr->col);
+                mc->null_safe = safe_access;
                 mc->v.member_call.recv = expr;
                 mc->v.member_call.name = mname;
                 mc->v.member_call.builtin_id = KN_BUILTIN_NONE;
@@ -1352,6 +1464,7 @@ postfix:
                     kn_diag_report(p->src, KN_STAGE_PARSER, cur(p)->line, cur(p)->col, 1,
                                    "Invalid Generic Member", "Generic type arguments on member access require a call", tok_got(p));
                 Expr *mem = new_expr(EXPR_MEMBER, expr->line, expr->col);
+                mem->null_safe = safe_access;
                 mem->v.member.recv = expr;
                 mem->v.member.name = mname;
                 mem->v.member.is_static = 0;
@@ -1404,6 +1517,13 @@ static Expr *parse_unary(Parser *p)
         Expr *e = new_expr(EXPR_UNARY, t->line, t->col);
         e->v.unary.op = (int)t->type;
         e->v.unary.expr = parse_unary(p);
+        Expr *target = e->v.unary.expr;
+        if (p->metas_out && t->type == TOK_AMP && target)
+        {
+            const char *name = target->kind == EXPR_VAR ? target->v.var.name :
+                target->kind == EXPR_MEMBER ? target->v.member.name : NULL;
+            if (name) namelist_push(&p->metas_out->addressed_names, name);
+        }
         e->v.unary.is_postfix = 0;
         return e;
     }
@@ -1476,7 +1596,17 @@ static Expr *parse_expr(Parser *p)
     Expr *lhs = parse_unary(p);
     lhs = parse_bin_rhs(p, 1, lhs);
 
-    if (match(p, TOK_QUESTION))
+    if (cur(p)->type == TOK_QUESTION && peek(p, 1)->type == TOK_QUESTION)
+    {
+        p->pos += 2;
+        Expr *coalesce = new_expr(EXPR_BINARY, lhs->line, lhs->col);
+        coalesce->coalesce = 1;
+        coalesce->v.binary.op = TOK_QUESTION;
+        coalesce->v.binary.left = lhs;
+        coalesce->v.binary.right = parse_expr(p);
+        lhs = coalesce;
+    }
+    else if (match(p, TOK_QUESTION))
     {
         Expr *then_expr = parse_expr(p);
         expect(p, TOK_COLON, "Expected ':'", "Missing ':' in conditional expression");

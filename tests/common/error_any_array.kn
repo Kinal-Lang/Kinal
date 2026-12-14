@@ -1,0 +1,8 @@
+Unit Tests.AnyArray;
+
+Static Function int Main()
+{
+    any value = "abc";
+    int[] invalid = value;
+    Return invalid.Length();
+}

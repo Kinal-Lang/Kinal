@@ -234,6 +234,12 @@ Extern Function byte* NativeBuildConditionalBranch(byte* module, byte* condition
 Extern Function byte* NativeBuildPhi(byte* module, byte* type, string name) By C;
 [LinkName("kn_sh_llvm_phi_add_incoming")]
 Extern Function int NativePhiAddIncoming(byte* phi, byte* value, byte* block) By C;
+[LinkName("kn_sh_llvm_prepare_unoptimized_lto")]
+Extern Function i32 NativePrepareUnoptimizedLto(byte* module) By C;
+
+[LinkName("kn_sh_llvm_ir_options")]
+Extern Function void NativeIrOptions(byte* module, string cpu, i32 fastMath) By C;
+
 [LinkName("kn_sh_llvm_verify_module")]
 Extern Function int NativeVerifyModule(byte* module) By C;
 
@@ -584,6 +590,16 @@ Class LlvmModule
     {
         Return NativePhiAddIncoming(phi, value, block) != 0;
     }
+    Public Trusted Function bool PrepareUnoptimizedLto()
+    {
+        Return NativePrepareUnoptimizedLto(This.Handle) != 0;
+    }
+
+    Public Trusted Function void ConfigureIr(string cpu, bool fastMath)
+    {
+        NativeIrOptions(This.Handle, cpu, [i32](fastMath ? 1 : 0));
+    }
+
     Public Trusted Function bool Verify() { Return NativeVerifyModule(This.Handle) != 0; }
 
     Public Trusted Function void Dispose()

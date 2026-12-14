@@ -5,7 +5,7 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init);
 static LLVMValueRef build_array_from_package_value(Codegen *g, CGValue pkg, Type arr_type);
 static LLVMValueRef build_dict_value(Codegen *g, Expr *init);
 static LLVMValueRef build_heap_array_value(Codegen *g, Type arr_type);
-static void init_array_elements(Codegen *g, Type elem, LLVMValueRef data, int64_t first, int64_t length);
+static void init_array_elements(Codegen *g, Type elem, LLVMValueRef data, int64_t first, LLVMValueRef length);
 static bool field_needs_array_storage(Codegen *g, Type type);
 static void init_aggregate_storage(Codegen *g, Type type, LLVMValueRef storage, bool embedded);
 static LLVMValueRef build_array_append_value(Codegen *g, CGValue arr, CGValue item);
@@ -39,6 +39,11 @@ static LLVMValueRef ensure_func_wrapper(Codegen *g, FuncSymbol *fs);
 static ClosureInfo *ensure_closure_info(Codegen *g, Expr *e, int is_block);
 static LLVMValueRef build_closure_env(Codegen *g, ClosureInfo *ci);
 static LLVMValueRef build_callable_object(Codegen *g, const char *class_name, LLVMValueRef invoke_ptr, LLVMValueRef env_ptr);
+static LLVMValueRef build_closure_object(Codegen *g, const char *class_name, LLVMValueRef invoke_ptr, LLVMValueRef env_ptr, LLVMValueRef typed_entry);
+static LLVMValueRef load_callable_env_ptr(Codegen *g, CGValue fnobj);
+static LLVMValueRef ensure_typed_entry(Codegen *g, FuncSymbol *fs, Type signature);
+static LLVMTypeRef typed_entry_type(Codegen *g, Type signature);
+static LLVMValueRef typed_entry_slot(Codegen *g, LLVMValueRef object);
 static LLVMValueRef build_pseudo_block_object(Codegen *g, LLVMValueRef invoke_ptr, LLVMValueRef env_ptr, Safety safety);
 static void call_block_entry(Codegen *g, CGValue blkobj, LLVMValueRef mode, LLVMValueRef a, LLVMValueRef b);
 static LLVMValueRef call_callable_wrapper(Codegen *g, CGValue fnobj, LLVMValueRef args_ptr, LLVMValueRef argc);
@@ -698,7 +703,7 @@ static LLVMValueRef gen_lvalue(Codegen *g, Expr *e, Type *out_type)
 {
     if (e->kind == EXPR_VAR)
     {
-        VarSymbol *v = scope_find(g->scope, e->v.var.name);
+        VarSymbol *v = scope_find(e->unit_global ? g->global_scope : g->scope, e->v.var.name);
         if (!v)
         {
             // Check for delegate function
@@ -728,6 +733,44 @@ static LLVMValueRef gen_lvalue(Codegen *g, Expr *e, Type *out_type)
     }
     kn_die("invalid lvalue");
     return 0;
+}
+
+static void emit_runtime_error(Codegen *g, const char *title_text, const char *message_text);
+
+static void guard_or_throw(Codegen *g, LLVMValueRef valid, const char *title, const char *message)
+{
+    LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(g->builder));
+    LLVMBasicBlockRef ok = LLVMAppendBasicBlockInContext(g->ctx, fn, "check.ok");
+    LLVMBasicBlockRef bad = LLVMAppendBasicBlockInContext(g->ctx, fn, "check.error");
+    LLVMBuildCondBr(g->builder, valid, ok, bad);
+    LLVMPositionBuilderAtEnd(g->builder, bad);
+    if (g->env_kind == KN_ENV_HOSTED && g->fn_exc_set)
+        emit_runtime_error(g, title, message);
+    else
+    {
+        LLVMTypeRef type = LLVMFunctionType(LLVMVoidTypeInContext(g->ctx), 0, 0, 0);
+        LLVMValueRef trap = ensure_function(g->mod, "llvm.trap", type);
+        LLVMBuildCall2(g->builder, type, trap, 0, 0, "");
+        LLVMBuildUnreachable(g->builder);
+    }
+    LLVMPositionBuilderAtEnd(g->builder, ok);
+}
+
+static void guard_array_index(Codegen *g, CGValue array, LLVMValueRef data, LLVMValueRef index)
+{
+    LLVMValueRef length = LLVMBuildExtractValue(g->builder, array.value, 1, "bound");
+    LLVMValueRef valid = LLVMBuildICmp(g->builder, LLVMIntULT, index, length, "index.valid");
+    if (array.type.array_len < 0)
+    {
+        // The C array ABI returns a non-null borrow with unknown length.
+        LLVMValueRef zero = LLVMConstInt(g->i64, 0, 0);
+        LLVMValueRef unknown = LLVMBuildICmp(g->builder, LLVMIntEQ, length, zero, "unbounded");
+        LLVMValueRef present = LLVMBuildIsNotNull(g->builder, data, "has.data");
+        LLVMValueRef positive = LLVMBuildICmp(g->builder, LLVMIntSGE, index, zero, "nonnegative");
+        LLVMValueRef foreign = LLVMBuildAnd(g->builder, unknown, present, "borrowed");
+        valid = LLVMBuildOr(g->builder, valid, LLVMBuildAnd(g->builder, foreign, positive, ""), "");
+    }
+    guard_or_throw(g, valid, "Index Out Of Range", "Array index out of range");
 }
 
 static LLVMValueRef gen_index_ptr(Codegen *g, Expr *e, Type *out_type)
@@ -783,6 +826,7 @@ static LLVMValueRef gen_index_ptr(Codegen *g, Expr *e, Type *out_type)
     if (out_type) *out_type = elem;
     LLVMValueRef idxv = cast_value(g, idx, type_make(TY_I64));
     LLVMTypeRef elem_ty = llvm_type(g, elem);
+    if (recv.type.kind == TY_ARRAY) guard_array_index(g, recv, base_ptr, idxv);
     return LLVMBuildInBoundsGEP2(g->builder, elem_ty, base_ptr, &idxv, 1, "idx");
 }
 
@@ -827,8 +871,9 @@ static CGValue gen_new(Codegen *g, Expr *e)
         LLVMValueRef *argv = (LLVMValueRef *)kn_malloc(sizeof(LLVMValueRef) * (size_t)argc);
         LLVMValueRef this_arg = LLVMBuildBitCast(g->builder, obj, g->i8ptr, "this");
         argv[0] = this_arg;
-        for (int i = 0; i < e->v.new_expr.args.count; i++)
+        for (int step = 0; step < e->v.new_expr.args.count; step++)
         {
+            int i = kn_argument_slot(&e->v.new_expr.args, step);
             Type pt = ctor->params.items[i].type;
             argv[i + 1] = gen_rooted_call_arg(g, temp_frame, e->v.new_expr.args.items[i], pt);
         }
@@ -1016,9 +1061,9 @@ static void update_error_trace_field(Codegen *g, LLVMValueRef err_i8)
     LLVMPositionBuilderAtEnd(g->builder, end_bb);
 }
 
-static void link_error_inner_from_last(Codegen *g, LLVMValueRef err_i8)
+static void link_caught_error(Codegen *g, LLVMValueRef err_i8)
 {
-    if (!g || !g->error_class || g->error_inner_index < 0 || !g->fn_exc_last) return;
+    if (!g || !g->error_class || g->error_inner_index < 0 || !g->caught_error) return;
     LLVMValueRef isnull = LLVMBuildICmp(g->builder, LLVMIntEQ, err_i8, LLVMConstNull(g->i8ptr), "err.inner.null");
     LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(g->builder));
     LLVMBasicBlockRef do_bb = LLVMAppendBasicBlockInContext(g->ctx, fn, "err.inner.do");
@@ -1037,7 +1082,7 @@ static void link_error_inner_from_last(Codegen *g, LLVMValueRef err_i8)
     LLVMBuildCondBr(g->builder, inner_is_null, set_bb, done_bb);
 
     LLVMPositionBuilderAtEnd(g->builder, set_bb);
-    LLVMValueRef prev = LLVMBuildCall2(g->builder, g->fn_exc_last_ty, g->fn_exc_last, 0, 0, "exc.prev");
+    LLVMValueRef prev = g->caught_error;
     LLVMValueRef prev_not_null = LLVMBuildICmp(g->builder, LLVMIntNE, prev, LLVMConstNull(g->i8ptr), "exc.prev.nn");
     LLVMValueRef not_self = LLVMBuildICmp(g->builder, LLVMIntNE, prev, err_i8, "exc.prev.self");
     LLVMValueRef can_link = LLVMBuildAnd(g->builder, prev_not_null, not_self, "exc.prev.link");
@@ -1069,7 +1114,7 @@ static void emit_runtime_error(Codegen *g, const char *title_text, const char *m
     LLVMValueRef message = build_string_const(g, message_text ? message_text : "",
                                               (int)kn_strlen(message_text ? message_text : ""));
     LLVMValueRef errp = build_error_object(g, title, message);
-    link_error_inner_from_last(g, errp);
+    link_caught_error(g, errp);
     if (g->fn_exc_set)
         LLVMBuildCall2(g->builder, g->fn_exc_set_ty, g->fn_exc_set, &errp, 1, "");
     trace_push_current_func(g);
@@ -1343,8 +1388,9 @@ static CGValue gen_resolved_function_call(Codegen *g, Expr *site, ExprList *call
     int argc = call_args ? call_args->count : 0;
     LLVMValueRef *args = (LLVMValueRef *)kn_malloc(sizeof(LLVMValueRef) * (size_t)argc);
     LLVMValueRef temp_frame = gc_push_temp_frame(g, "gc.call.frame");
-    for (int i = 0; i < argc; i++)
+    for (int step = 0; step < argc; step++)
     {
+        int i = kn_argument_slot(call_args, step);
         Type param_type = fs->func->params.items[i].type;
         args[i] = gen_rooted_call_arg(g, temp_frame, call_args->items[i], param_type);
     }
@@ -1472,9 +1518,12 @@ static CGValue gen_resolved_method_call(Codegen *g, Expr *site, const CGValue *l
                     LLVMValueRef raw_fn = LLVMBuildLoad2(g->builder, g->i8ptr, slot_ptr, "vfn");
                     LLVMValueRef fn_ptr = LLVMBuildBitCast(g->builder, raw_fn,
                                                            LLVMPointerType(fn_type, 0), "vfnc");
-                    for (int i = 0; i < site->v.member_call.args.count; i++)
-                        args[arg_index++] = gen_method_call_arg(g, temp_frame, site, i,
+                    for (int step = 0; step < site->v.member_call.args.count; step++)
+                    {
+                        int i = kn_argument_slot(&site->v.member_call.args, step);
+                        args[arg_index + i] = gen_method_call_arg(g, temp_frame, site, i,
                                                                method->params.items[i].type, &recv, prepared_args);
+                    }
                     const char *call_name = method->ret_type.kind == TY_VOID ? "" : "vcall";
                     out.value = LLVMBuildCall2(g->builder, fn_type, fn_ptr, args, (unsigned)argc, call_name);
                     gc_pop_temp_frame(g, temp_frame);
@@ -1484,9 +1533,12 @@ static CGValue gen_resolved_method_call(Codegen *g, Expr *site, const CGValue *l
                 }
             }
         }
-        for (int i = 0; i < site->v.member_call.args.count; i++)
-            args[arg_index++] = gen_method_call_arg(g, temp_frame, site, i,
+        for (int step = 0; step < site->v.member_call.args.count; step++)
+        {
+            int i = kn_argument_slot(&site->v.member_call.args, step);
+            args[arg_index + i] = gen_method_call_arg(g, temp_frame, site, i,
                                                    method->params.items[i].type, &recv, prepared_args);
+        }
         const char *call_name = method->ret_type.kind == TY_VOID ? "" : "call";
         out.value = LLVMBuildCall2(g->builder, fn_type, fn, args, (unsigned)argc, call_name);
         gc_pop_temp_frame(g, temp_frame);
@@ -1507,9 +1559,12 @@ static CGValue gen_resolved_method_call(Codegen *g, Expr *site, const CGValue *l
     CGValue recv = loaded_recv ? *loaded_recv : gen_expr(g, site->v.member_call.recv);
     recv = gc_root_temp_value(g, temp_frame, recv, "gc.icall.recv");
     args[0] = LLVMBuildBitCast(g->builder, recv.value, g->i8ptr, "this");
-    for (int i = 0; i < site->v.member_call.args.count; i++)
+    for (int step = 0; step < site->v.member_call.args.count; step++)
+    {
+        int i = kn_argument_slot(&site->v.member_call.args, step);
         args[i + 1] = gen_method_call_arg(g, temp_frame, site, i,
                                          method->params.items[i].type, &recv, prepared_args);
+    }
     int slot = vslot_find_method(&g->vslots, method);
     if (slot < 0) kn_die("missing interface slot");
     ClassSymbol *recv_symbol = classtable_find(&g->classes, recv.type.name);
@@ -1528,7 +1583,33 @@ static CGValue gen_resolved_method_call(Codegen *g, Expr *site, const CGValue *l
     return out;
 }
 
+static CGValue gen_expr_raw(Codegen *g, Expr *e);
+
 static CGValue gen_expr(Codegen *g, Expr *e)
+{
+    if (e && e == g->guard_input)
+        return (CGValue){ g->guard_value, e->type };
+    CGValue value = gen_expr_raw(g, e);
+    if (e->implicit_unbox == TY_VOID || value.type.kind != TY_ANY) return value;
+    Type dst = type_make(e->implicit_unbox);
+    LLVMValueRef matches = gen_is_any(g, value, dst);
+    if (is_integer_kind(dst.kind) && dst.kind != TY_CHAR && int_bits(dst.kind) < 64)
+    {
+        LLVMValueRef payload = LLVMBuildExtractValue(g->builder, value.value, 1, "unbox.payload");
+        LLVMValueRef small = LLVMBuildTrunc(g->builder, payload, llvm_type(g, dst), "");
+        LLVMValueRef restored = is_unsigned_kind(dst.kind)
+            ? LLVMBuildZExt(g->builder, small, g->i64, "")
+            : LLVMBuildSExt(g->builder, small, g->i64, "");
+        matches = LLVMBuildAnd(g->builder, matches,
+            LLVMBuildICmp(g->builder, LLVMIntEQ, restored, payload, ""), "unbox.fits");
+    }
+    guard_or_throw(g, matches, "Invalid Cast", cg_invalid_cast_detail(value.type, dst));
+    value.value = any_to_type(g, value.value, dst);
+    value.type = dst;
+    return value;
+}
+
+static CGValue gen_expr_raw(Codegen *g, Expr *e)
 {
     CGValue out;
     out.value = 0;
@@ -1578,6 +1659,7 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         out.value = build_string_const(g, e->v.str_val.ptr, e->v.str_val.len);
         out.type = type_make(TY_STRING);
         return out;
+    case EXPR_CHARACTERS:
     case EXPR_ARRAY:
         out.value = build_array_value(g, e->type, e);
         out.type = e->type;
@@ -1601,7 +1683,7 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         return out;
     case EXPR_VAR:
     {
-        VarSymbol *v = scope_find(g->scope, e->v.var.name);
+        VarSymbol *v = scope_find(e->unit_global ? g->global_scope : g->scope, e->v.var.name);
         if (!v)
         {
             kn_write_str("unknown variable: ");
@@ -1630,7 +1712,8 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         }
         LLVMValueRef wrap = ensure_func_wrapper(g, fs);
         LLVMValueRef inv = LLVMBuildBitCast(g->builder, wrap, g->i8ptr, "fnref.inv");
-        LLVMValueRef obj = build_callable_object(g, "IO.Type.Object.Function", inv, LLVMConstNull(g->i8ptr));
+        LLVMValueRef obj = build_closure_object(g, "IO.Type.Object.Function", inv, LLVMConstNull(g->i8ptr),
+            e->type.callable == 1 ? ensure_typed_entry(g, fs, e->type) : 0);
         out.value = obj;
         out.type = type_class("IO.Type.Object.Function");
         return out;
@@ -1641,7 +1724,8 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         if (!ci || !ci->wrapper_fn) kn_die("anonymous function wrapper not generated");
         LLVMValueRef env = build_closure_env(g, ci);
         LLVMValueRef inv = LLVMBuildBitCast(g->builder, ci->wrapper_fn, g->i8ptr, "lam.inv");
-        LLVMValueRef obj = build_callable_object(g, "IO.Type.Object.Function", inv, env);
+        LLVMValueRef obj = build_closure_object(g, "IO.Type.Object.Function", inv, env,
+            e->type.callable == 1 ? ci->body_fn : 0);
         out.value = obj;
         out.type = type_class("IO.Type.Object.Function");
         return out;
@@ -1718,6 +1802,19 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         }
 
         CGValue val = gen_expr(g, e->v.cast.expr);
+        if (is_float_kind(val.type.kind) && is_integer_kind(out.type.kind))
+        {
+            bool uns = is_unsigned_kind(out.type.kind);
+            double limit = uns ? 2.0 : 1.0;
+            limit *= (double)(UINT64_C(1) << (int_bits(out.type.kind) - 1));
+            LLVMTypeRef ft = LLVMTypeOf(val.value);
+            LLVMValueRef lo = LLVMBuildFCmp(g->builder, LLVMRealOGE, val.value,
+                LLVMConstReal(ft, uns ? 0.0 : -limit), "float.lower");
+            LLVMValueRef hi = LLVMBuildFCmp(g->builder, LLVMRealOLT, val.value,
+                LLVMConstReal(ft, limit), "float.upper");
+            guard_or_throw(g, LLVMBuildAnd(g->builder, lo, hi, ""),
+                "Invalid Cast", cg_invalid_cast_detail(val.type, out.type));
+        }
         // Special case: [Object.Function](ptr) — wrap raw pointer as callable object.
         if (e->v.cast.type.kind == TY_CLASS && e->v.cast.type.name &&
             kn_strcmp(e->v.cast.type.name, "IO.Type.Object.Function") == 0 &&
@@ -1742,6 +1839,8 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         return out;
     }
     case EXPR_NEW:
+        if (e->v.new_expr.array_element)
+            return (CGValue){build_array_value(g, e->type, e), e->type};
         return gen_new(g, e);
     case EXPR_ASSIGN:
     {
@@ -1829,6 +1928,24 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         CGValue callee = gen_expr(g, e->v.invoke.callee);
         callee = gc_root_temp_value(g, temp_frame, callee, "gc.invoke.callee");
         int argc = e->v.invoke.args.count;
+        Type signature = e->v.invoke.callee->type;
+        if (signature.callable == 1)
+        {
+            LLVMValueRef *args = (LLVMValueRef *)kn_malloc(sizeof(LLVMValueRef) * ((size_t)argc + 1));
+            args[0] = load_callable_env_ptr(g, callee);
+            for (int i = 0; i < argc; ++i)
+                args[i + 1] = gen_rooted_call_arg(g, temp_frame, e->v.invoke.args.items[i], signature.package_elems[i]);
+            LLVMValueRef target = LLVMBuildLoad2(g->builder, g->i8ptr,
+                typed_entry_slot(g, callee.value), "typed.entry");
+            LLVMValueRef result = LLVMBuildCall2(g->builder, typed_entry_type(g, signature), target, args,
+                (unsigned)(argc + 1), e->type.kind == TY_VOID ? "" : "typed.call");
+            kn_free(args);
+            gc_pop_temp_frame(g, temp_frame);
+            maybe_propagate_exception(g);
+            out.type = e->type;
+            out.value = e->type.kind == TY_VOID ? 0 : result;
+            return out;
+        }
         LLVMValueRef arr_ptr = argc > 0 ? LLVMBuildAlloca(g->builder, LLVMArrayType(g->any_ty, (unsigned)argc), "fn.args.arr") : 0;
         LLVMValueRef args_ptr = argc > 0
             ? LLVMBuildInBoundsGEP2(g->builder, LLVMArrayType(g->any_ty, (unsigned)argc), arr_ptr,
@@ -1914,7 +2031,8 @@ static CGValue gen_expr(Codegen *g, Expr *e)
     case EXPR_IF:
     {
         CGValue c = gen_expr(g, e->v.if_expr.cond);
-        LLVMValueRef cond = cast_value(g, c, type_make(TY_BOOL));
+        LLVMValueRef cond = e->coalesce ? LLVMBuildIsNotNull(g->builder, c.value, "guard") :
+            cast_value(g, c, type_make(TY_BOOL));
         LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(g->builder));
         LLVMBasicBlockRef then_bb = LLVMAppendBasicBlockInContext(g->ctx, fn, "ifexpr.then");
         LLVMBasicBlockRef else_bb = LLVMAppendBasicBlockInContext(g->ctx, fn, "ifexpr.else");
@@ -1922,18 +2040,32 @@ static CGValue gen_expr(Codegen *g, Expr *e)
         LLVMBuildCondBr(g->builder, cond, then_bb, else_bb);
 
         LLVMPositionBuilderAtEnd(g->builder, then_bb);
+        Expr *saved_input = g->guard_input;
+        LLVMValueRef saved_value = g->guard_value;
+        if (e->coalesce)
+        {
+            g->guard_input = e->v.if_expr.cond;
+            g->guard_value = c.value;
+        }
         CGValue tv = gen_expr(g, e->v.if_expr.then_expr);
-        LLVMValueRef tvc = cast_value(g, tv, e->type);
+        g->guard_input = saved_input;
+        g->guard_value = saved_value;
+        LLVMValueRef tvc = e->type.kind == TY_VOID ? NULL : cast_value(g, tv, e->type);
         LLVMBuildBr(g->builder, merge_bb);
         LLVMBasicBlockRef then_end = LLVMGetInsertBlock(g->builder);
 
         LLVMPositionBuilderAtEnd(g->builder, else_bb);
-        CGValue ev = gen_expr(g, e->v.if_expr.else_expr);
-        LLVMValueRef evc = cast_value(g, ev, e->type);
+        LLVMValueRef evc = NULL;
+        if (e->v.if_expr.else_expr)
+        {
+            CGValue ev = gen_expr(g, e->v.if_expr.else_expr);
+            if (e->type.kind != TY_VOID) evc = cast_value(g, ev, e->type);
+        }
         LLVMBuildBr(g->builder, merge_bb);
         LLVMBasicBlockRef else_end = LLVMGetInsertBlock(g->builder);
 
         LLVMPositionBuilderAtEnd(g->builder, merge_bb);
+        if (e->type.kind == TY_VOID) return (CGValue){ NULL, e->type };
         LLVMValueRef phi = LLVMBuildPhi(g->builder, llvm_type(g, e->type), "ifexpr");
         LLVMValueRef vals[2] = { tvc, evc };
         LLVMBasicBlockRef bbs[2] = { then_end, else_end };
@@ -2271,9 +2403,45 @@ static void zero_freestanding_storage(Codegen *g, LLVMValueRef memory, uint64_t 
     LLVMPositionBuilderAtEnd(g->builder, done);
 }
 
+// Walk one array descriptor at a time. The destination is already rooted,
+// including across element conversions which can allocate an any box.
+static LLVMValueRef emit_expanded_segment(Codegen *g, CGValue source, Type element,
+                                          LLVMValueRef data, LLVMValueRef offset)
+{
+    LLVMBuilderRef b = g->builder;
+    LLVMValueRef values = LLVMBuildExtractValue(b, source.value, 0, "");
+    LLVMValueRef count = LLVMBuildExtractValue(b, source.value, 1, "");
+    Type item = type_immediate_elem(source.type);
+    LLVMTypeRef from = llvm_type(g, item);
+    LLVMBasicBlockRef before = LLVMGetInsertBlock(b);
+    LLVMValueRef fn = LLVMGetBasicBlockParent(before);
+    LLVMBasicBlockRef test = LLVMAppendBasicBlockInContext(g->ctx, fn, "expand.test");
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(g->ctx, fn, "expand.copy");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(g->ctx, fn, "expand.end");
+    LLVMBuildBr(b, test);
+    LLVMPositionBuilderAtEnd(b, test);
+    LLVMValueRef index = LLVMBuildPhi(b, g->i64, "expand.index");
+    LLVMValueRef zero = LLVMConstInt(g->i64, 0, 0);
+    LLVMAddIncoming(index, &zero, &before, 1);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, index, count, ""), body, done);
+    LLVMPositionBuilderAtEnd(b, body);
+    LLVMValueRef src = LLVMBuildInBoundsGEP2(b, from, values, &index, 1, "");
+    CGValue value = {LLVMBuildLoad2(b, from, src, ""), item};
+    LLVMValueRef position = LLVMBuildAdd(b, offset, index, "");
+    LLVMValueRef dst = LLVMBuildInBoundsGEP2(b, llvm_type(g, element), data, &position, 1, "");
+    LLVMBuildStore(b, cast_value(g, value, element), dst);
+    LLVMValueRef next = LLVMBuildAdd(b, index, LLVMConstInt(g->i64, 1, 0), "");
+    LLVMBasicBlockRef back = LLVMGetInsertBlock(b);
+    LLVMAddIncoming(index, &next, &back, 1);
+    LLVMBuildBr(b, test);
+    LLVMPositionBuilderAtEnd(b, done);
+    return LLVMBuildAdd(b, offset, count, "");
+}
+
 static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
 {
-    int64_t init_count = 0;
+    int characters = init && init->kind == EXPR_CHARACTERS;
+    int64_t init_count = characters ? init->v.str_val.len : 0;
     if (init && init->kind == EXPR_ARRAY)
         init_count = init->v.array.items.count;
 
@@ -2286,8 +2454,39 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
     LLVMValueRef data_ptr = LLVMConstNull(LLVMPointerType(elem_ty, 0));
     LLVMValueRef len_val = LLVMConstInt(g->i64, (uint64_t)alloc_len, 0);
     LLVMValueRef root_slot = 0;
+    LLVMValueRef frame = 0;
+    CGValue *operands = 0;
+    int dynamic_length = init && init->kind == EXPR_NEW && init->v.new_expr.array_element;
+    if (dynamic_length)
+    {
+        CGValue count = gen_expr(g, init->v.new_expr.args.items[0]);
+        len_val = cast_value(g, count, type_make(TY_INT));
+        uint64_t width = LLVMABISizeOfType(g->target_data, elem_ty);
+        LLVMValueRef limit = LLVMConstInt(g->i64, 2147483647ULL / (width ? width : 1), 0);
+        guard_or_throw(g, LLVMBuildICmp(g->builder, LLVMIntULE, len_val, limit, "arr.valid"),
+                       "Invalid Array Length", "Array allocation size out of range");
+    }
+    if (init && init->kind == EXPR_ARRAY && init->v.array.has_expansion)
+    {
+        frame = gc_push_temp_frame(g, "expand.frame");
+        operands = (CGValue *)kn_malloc(sizeof(CGValue) * (size_t)init_count);
+        len_val = LLVMConstInt(g->i64, 0, 0);
+        for (int i = 0; i < init_count; ++i)
+        {
+            Expr *item = init->v.array.items.items[i];
+            CGValue value = gen_expr(g, item);
+            if (!item->is_expansion)
+                value = (CGValue){cast_value(g, value, elem_type), elem_type};
+            operands[i] = gc_root_temp_value(g, frame, value, "expand.operand");
+            LLVMValueRef size = item->is_expansion ? LLVMBuildExtractValue(g->builder, value.value, 1, "") :
+                                                   LLVMConstInt(g->i64, 1, 0);
+            len_val = LLVMBuildAdd(g->builder, len_val, size, "expand.length");
+        }
+    }
 
-    if (alloc_len > 0)
+    if (characters && init->borrow_bytes && init_count > 0)
+        data_ptr = build_string_const(g, init->v.str_val.ptr, (int)init_count);
+    else if (alloc_len > 0 || dynamic_length)
     {
         LLVMTypeRef arr_ty = LLVMArrayType(elem_ty, (unsigned)alloc_len);
         uint64_t arr_bytes = g->target_data ? LLVMABISizeOfType(g->target_data, arr_ty) : 0;
@@ -2295,7 +2494,6 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
 
         if (use_heap)
         {
-            LLVMValueRef len_val = LLVMConstInt(g->i64, (uint64_t)alloc_len, 0);
             LLVMValueRef elem_size = LLVMSizeOf(elem_ty);
             if (LLVMGetTypeKind(LLVMTypeOf(elem_size)) != LLVMIntegerTypeKind || LLVMGetIntTypeWidth(LLVMTypeOf(elem_size)) != 64)
                 elem_size = LLVMBuildZExtOrBitCast(g->builder, elem_size, g->i64, "arr.elem_sz");
@@ -2305,6 +2503,10 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
             LLVMValueRef raw_i8 = LLVMBuildBitCast(g->builder, data_ptr, g->i8ptr, "arr.mem.i8");
             unsigned zero_align = g->target_data ? LLVMABIAlignmentOfType(g->target_data, elem_ty) : 1;
             LLVMBuildMemSet(g->builder, raw_i8, LLVMConstInt(g->i8, 0, 0), bytes, zero_align);
+            // A non-null pointer with length zero denotes an unbounded FFI view.
+            if (dynamic_length || operands)
+                data_ptr = LLVMBuildSelect(g->builder, LLVMBuildIsNull(g->builder, len_val, ""),
+                                           LLVMConstNull(LLVMTypeOf(data_ptr)), data_ptr, "arr.buffer");
         }
         else
         {
@@ -2351,8 +2553,29 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
             }
         }
 
-        // init provided elements
-        if (init && init->kind == EXPR_ARRAY)
+        if (operands)
+        {
+            LLVMValueRef offset = LLVMConstInt(g->i64, 0, 0);
+            for (int i = 0; i < init_count; ++i)
+            {
+                if (init->v.array.items.items[i]->is_expansion)
+                    offset = emit_expanded_segment(g, operands[i], elem_type, data_ptr, offset);
+                else
+                {
+                    LLVMValueRef ptr = LLVMBuildInBoundsGEP2(g->builder, elem_ty, data_ptr, &offset, 1, "");
+                    LLVMBuildStore(g->builder, operands[i].value, ptr);
+                    offset = LLVMBuildAdd(g->builder, offset, LLVMConstInt(g->i64, 1, 0), "");
+                }
+            }
+            gc_pop_temp_frame(g, frame);
+            kn_free(operands);
+        }
+        else if (characters)
+        {
+            LLVMValueRef bytes = build_string_const(g, init->v.str_val.ptr, (int)init_count);
+            LLVMBuildMemCpy(g->builder, data_ptr, 1, bytes, 1, LLVMConstInt(g->i64, init_count, 0));
+        }
+        else if (init && init->kind == EXPR_ARRAY)
         {
             for (int64_t i = 0; i < init_count; i++)
             {
@@ -2363,8 +2586,8 @@ static LLVMValueRef build_array_value(Codegen *g, Type arr_type, Expr *init)
                 LLVMBuildStore(g->builder, cv, ptr);
             }
         }
-        if (use_heap)
-            init_array_elements(g, elem_type, data_ptr, init_count, alloc_len);
+        if (use_heap && (dynamic_length || init_count < alloc_len))
+            init_array_elements(g, elem_type, data_ptr, init_count, len_val);
     }
 
     LLVMValueRef out = LLVMGetUndef(arr_struct);
@@ -2554,7 +2777,7 @@ static void init_array_field(Codegen *g, Type type, LLVMValueRef slot, bool embe
     if (embedded) LLVMSetAlignment(store, 1);
     Type elem = type_immediate_elem(type);
     if (type.array_len > 0 && field_needs_array_storage(g, elem))
-        init_array_elements(g, elem, LLVMBuildExtractValue(g->builder, array, 0, "arr.elements"), 0, type.array_len);
+        init_array_elements(g, elem, LLVMBuildExtractValue(g->builder, array, 0, "arr.elements"), 0, LLVMConstInt(g->i64, type.array_len, 0));
 }
 
 static void init_aggregate_storage(Codegen *g, Type type, LLVMValueRef storage, bool embedded)
@@ -2576,25 +2799,24 @@ static void init_aggregate_storage(Codegen *g, Type type, LLVMValueRef storage, 
     }
 }
 
-static void init_array_elements(Codegen *g, Type elem, LLVMValueRef data, int64_t first, int64_t length)
+static void init_array_elements(Codegen *g, Type elem, LLVMValueRef data, int64_t first, LLVMValueRef length)
 {
-    if (first >= length || !field_needs_array_storage(g, elem)) return;
+    if (!field_needs_array_storage(g, elem)) return;
     LLVMBasicBlockRef entry = LLVMGetInsertBlock(g->builder);
     LLVMValueRef fn = LLVMGetBasicBlockParent(entry);
     LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(g->ctx, fn, "arr.defaults");
     LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(g->ctx, fn, "arr.ready");
-    LLVMBuildBr(g->builder, body);
+    LLVMValueRef start = LLVMConstInt(g->i64, (uint64_t)first, 0);
+    LLVMBuildCondBr(g->builder, LLVMBuildICmp(g->builder, LLVMIntULT, start, length, ""), body, done);
     LLVMPositionBuilderAtEnd(g->builder, body);
     LLVMValueRef index = LLVMBuildPhi(g->builder, g->i64, "arr.index");
-    LLVMValueRef start = LLVMConstInt(g->i64, (uint64_t)first, 0);
     LLVMAddIncoming(index, &start, &entry, 1);
     LLVMValueRef slot = LLVMBuildInBoundsGEP2(g->builder, llvm_type(g, elem), data, &index, 1, "arr.item");
     init_aggregate_storage(g, elem, slot, false);
     LLVMBasicBlockRef tail = LLVMGetInsertBlock(g->builder);
     LLVMValueRef next = LLVMBuildAdd(g->builder, index, LLVMConstInt(g->i64, 1, 0), "arr.next");
     LLVMAddIncoming(index, &next, &tail, 1);
-    LLVMValueRef more = LLVMBuildICmp(g->builder, LLVMIntULT, next,
-                                     LLVMConstInt(g->i64, (uint64_t)length, 0), "arr.more");
+    LLVMValueRef more = LLVMBuildICmp(g->builder, LLVMIntULT, next, length, "arr.more");
     LLVMBuildCondBr(g->builder, more, body, done);
     LLVMPositionBuilderAtEnd(g->builder, done);
 }
@@ -3031,9 +3253,9 @@ static CGValue gen_builtin_collections(Codegen *g, KnBuiltinKind kind, ExprList 
     if ((kind >= KN_BUILTIN_IO_STRING_LENGTH && kind <= KN_BUILTIN_IO_STRING_TOCHARS) ||
         kind == KN_BUILTIN_STRING_INDEX)
         return gen_collection_string(g, kind, args, recv);
-    if (kind >= KN_BUILTIN_IO_DICT_NEW && kind <= KN_BUILTIN_IO_DICT_VALUES)
+    if ((kind >= KN_BUILTIN_IO_DICT_NEW && kind <= KN_BUILTIN_IO_DICT_VALUES) || kind == KN_BUILTIN_IO_DICT_CLEAR)
         return gen_collection_dict(g, kind, args, recv);
-    if (kind >= KN_BUILTIN_IO_LIST_NEW && kind <= KN_BUILTIN_IO_LIST_IS_EMPTY)
+    if ((kind >= KN_BUILTIN_IO_LIST_NEW && kind <= KN_BUILTIN_IO_LIST_IS_EMPTY) || kind == KN_BUILTIN_IO_LIST_ENSURE_CAPACITY)
         return gen_collection_list(g, kind, args, recv);
     if (kind >= KN_BUILTIN_IO_SET_NEW && kind <= KN_BUILTIN_IO_SET_VALUES)
         return gen_collection_set(g, kind, args, recv);
@@ -3251,6 +3473,17 @@ static CGValue gen_collection_dict(Codegen *g, KnBuiltinKind kind, ExprList *arg
         out.type = type_make(TY_BOOL);
         return out;
     }
+    case KN_BUILTIN_IO_DICT_CLEAR:
+    {
+        int inst = recv && args->count == 0;
+        CGValue dict = gen_expr(g, inst ? recv : args->items[0]);
+        LLVMValueRef ptr = dict_as_i8ptr(g, dict);
+        LLVMTypeRef ty = g->fn_list_clear_ty;
+        LLVMValueRef fn = ensure_function(g->mod, "__kn_dict_clear", ty);
+        LLVMBuildCall2(g->builder, ty, fn, &ptr, 1, "");
+        out.type = type_make(TY_VOID);
+        return out;
+    }
     case KN_BUILTIN_IO_DICT_COUNT:
     {
         int inst = (recv && args->count == 0) ? 1 : 0;
@@ -3445,6 +3678,19 @@ static CGValue gen_collection_list(Codegen *g, KnBuiltinKind kind, ExprList *arg
         LLVMValueRef lp = list_as_i8ptr(g, lv);
         out.value = LLVMBuildCall2(g->builder, g->fn_list_count_ty, g->fn_list_count, &lp, 1, "list.count");
         out.type = type_make(TY_INT);
+        return out;
+    }
+    case KN_BUILTIN_IO_LIST_ENSURE_CAPACITY:
+    {
+        int inst = recv && args->count == 1;
+        CGValue list = gen_expr(g, inst ? recv : args->items[0]);
+        CGValue minimum = gen_expr(g, args->items[inst ? 0 : 1]);
+        LLVMTypeRef types[] = { g->i8ptr, g->i64 };
+        LLVMTypeRef ty = LLVMFunctionType(g->i32, types, 2, 0);
+        LLVMValueRef fn = ensure_function(g->mod, "__kn_list_ensure_capacity", ty);
+        LLVMValueRef argv[] = { list_as_i8ptr(g, list), cast_value(g, minimum, type_make(TY_I64)) };
+        out.value = cg_from_runtime_bool(g, LLVMBuildCall2(g->builder, ty, fn, argv, 2, "reserve.c"), "reserve");
+        out.type = type_make(TY_BOOL);
         return out;
     }
     case KN_BUILTIN_IO_LIST_CLEAR:
@@ -4933,6 +5179,7 @@ static CGValue gen_dynamic_intrinsic(Codegen *g, KnBuiltinKind kind, ExprList *a
         Type elem = type_immediate_elem(arr.type);
         LLVMTypeRef elem_ty = llvm_type(g, elem);
         LLVMValueRef data = LLVMBuildExtractValue(g->builder, arr.value, 0, "arr.data");
+        guard_array_index(g, arr, data, idxv);
         LLVMValueRef ptr = LLVMBuildInBoundsGEP2(g->builder, elem_ty, data, &idxv, 1, "arr.idx");
         out.value = LLVMBuildLoad2(g->builder, elem_ty, ptr, "arr.val");
         out.type = elem;
@@ -5409,6 +5656,52 @@ static LLVMValueRef call_callable_wrapper(Codegen *g, CGValue fnobj, LLVMValueRe
 
 static LLVMValueRef build_callable_object(Codegen *g, const char *class_name, LLVMValueRef invoke_ptr, LLVMValueRef env_ptr)
 {
+    return build_closure_object(g, class_name, invoke_ptr, env_ptr, 0);
+}
+
+// Keep the dynamic Object.Function prefix intact. Only a typed closure
+// carries the additional native entry point after that prefix.
+static LLVMValueRef typed_entry_slot(Codegen *g, LLVMValueRef object)
+{
+    ClassSymbol *carrier = classtable_find(&g->classes, "IO.Type.Object.Function");
+    return LLVMBuildGEP2(g->builder, carrier->struct_ty, object,
+        (LLVMValueRef[]){ LLVMConstInt(g->i32, 1, 0) }, 1, "typed.slot");
+}
+
+static LLVMTypeRef typed_entry_type(Codegen *g, Type signature)
+{
+    int count = signature.package_count + 1;
+    LLVMTypeRef *params = (LLVMTypeRef *)kn_malloc(sizeof(LLVMTypeRef) * (size_t)count);
+    params[0] = g->i8ptr;
+    for (int i = 1; i < count; ++i)
+        params[i] = llvm_type(g, signature.package_elems[i - 1]);
+    LLVMTypeRef fn = LLVMFunctionType(llvm_type(g, *signature.sub), params, (unsigned)count, 0);
+    kn_free(params);
+    return fn;
+}
+
+static LLVMValueRef ensure_typed_entry(Codegen *g, FuncSymbol *fs, Type signature)
+{
+    const char *name = mangle_helper_name("__kn_typed", fs->qname, -1);
+    LLVMValueRef entry = LLVMGetNamedFunction(g->mod, name);
+    if (entry) return entry;
+    entry = LLVMAddFunction(g->mod, name, typed_entry_type(g, signature));
+    LLVMBasicBlockRef saved = LLVMGetInsertBlock(g->builder);
+    LLVMPositionBuilderAtEnd(g->builder, LLVMAppendBasicBlockInContext(g->ctx, entry, "entry"));
+    int count = signature.package_count;
+    LLVMValueRef *args = count ? (LLVMValueRef *)kn_malloc(sizeof(LLVMValueRef) * (size_t)count) : 0;
+    for (int i = 0; i < count; ++i) args[i] = LLVMGetParam(entry, (unsigned)(i + 1));
+    int empty = signature.sub->kind == TY_VOID;
+    LLVMValueRef value = cg_build_func_call(g, fs, fs->fn, args, count, empty ? "" : "typed.result");
+    if (empty) LLVMBuildRetVoid(g->builder);
+    else LLVMBuildRet(g->builder, value);
+    if (args) kn_free(args);
+    if (saved) LLVMPositionBuilderAtEnd(g->builder, saved);
+    return entry;
+}
+
+static LLVMValueRef build_closure_object(Codegen *g, const char *class_name, LLVMValueRef invoke_ptr, LLVMValueRef env_ptr, LLVMValueRef typed_entry)
+{
     if (class_name && kn_strcmp(class_name, "IO.Type.Object.Block") == 0)
         return build_pseudo_block_object(g, invoke_ptr, env_ptr, SAFETY_SAFE);
 
@@ -5418,9 +5711,12 @@ static LLVMValueRef build_callable_object(Codegen *g, const char *class_name, LL
     LLVMValueRef sizev = LLVMSizeOf(cs->struct_ty);
     if (LLVMGetTypeKind(LLVMTypeOf(sizev)) != LLVMIntegerTypeKind || LLVMGetIntTypeWidth(LLVMTypeOf(sizev)) != 64)
         sizev = LLVMBuildZExtOrBitCast(g->builder, sizev, g->i64, "fobjsz");
+    if (typed_entry)
+        sizev = LLVMBuildAdd(g->builder, sizev, LLVMSizeOf(g->i8ptr), "typed.size");
     LLVMValueRef mem = LLVMBuildCall2(g->builder, g->fn_gc_alloc_ty, g->fn_gc_alloc,
                                       (LLVMValueRef[]){ sizev }, 1, "fobj.mem");
     LLVMValueRef obj = LLVMBuildBitCast(g->builder, mem, cs->ptr_ty, "fobj");
+    if (typed_entry) LLVMBuildStore(g->builder, typed_entry, typed_entry_slot(g, obj));
 
     ClassSymbol *root = class_root(g, cs);
     LLVMValueRef root_ptr = LLVMBuildBitCast(g->builder, obj, root->ptr_ty, "fobj.root");
@@ -6349,6 +6645,9 @@ static void gen_stmt(Codegen *g, Stmt *s)
     }
     case ST_FOR:
     {
+        Scope loop = {0};
+        loop.parent = g->scope;
+        g->scope = &loop;
         if (s->v.fors.init) gen_stmt(g, s->v.fors.init);
         LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(g->builder));
         LLVMBasicBlockRef cond_bb = LLVMAppendBasicBlockInContext(g->ctx, fn, "for.cond");
@@ -6379,6 +6678,7 @@ static void gen_stmt(Codegen *g, Stmt *s)
         LLVMBuildBr(g->builder, cond_bb);
         g->loop_depth--;
         LLVMPositionBuilderAtEnd(g->builder, end_bb);
+        g->scope = loop.parent;
         return;
     }
     case ST_TRY:
@@ -6405,6 +6705,8 @@ static void gen_stmt(Codegen *g, Stmt *s)
             g->try_depth--;
 
         LLVMPositionBuilderAtEnd(g->builder, catch_bb);
+        LLVMValueRef outer_error = g->caught_error;
+        g->caught_error = LLVMBuildLoad2(g->builder, g->i8ptr, exc_slot, "caught.error");
         if (g->fn_exc_clear)
             LLVMBuildCall2(g->builder, g->fn_exc_clear_ty, g->fn_exc_clear, 0, 0, "");
         if (s->v.trys.has_param && s->v.trys.catch_name)
@@ -6442,6 +6744,7 @@ static void gen_stmt(Codegen *g, Stmt *s)
         {
             gen_stmt(g, s->v.trys.catch_block);
         }
+        g->caught_error = outer_error;
         if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(g->builder)))
             LLVMBuildBr(g->builder, after_bb);
         LLVMPositionBuilderAtEnd(g->builder, after_bb);
@@ -6476,7 +6779,7 @@ static void gen_stmt(Codegen *g, Stmt *s)
                 errp = build_error_object(g, title, msg);
             }
         }
-        link_error_inner_from_last(g, errp);
+        link_caught_error(g, errp);
         if (g->fn_exc_set)
             LLVMBuildCall2(g->builder, g->fn_exc_set_ty, g->fn_exc_set, &errp, 1, "");
         trace_push_current_func(g);

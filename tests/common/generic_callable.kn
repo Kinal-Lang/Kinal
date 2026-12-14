@@ -1,0 +1,15 @@
+Unit Tests.GenericCallable;
+Get IO.Console;
+Function T Identity<T>(T arg) { Return arg; }
+Delegate Function T Forward<T>(T arg) By Kinal;
+
+Trusted Static Function int Main()
+{
+    Object.Function f = Identity<int>;
+    If ([int](f(42)) != 42) Return 1;
+    Forward<int> = Identity<int>;
+    Forward<string> = Identity<string>;
+    If (Forward<int>(42) != 42 || Forward<string>("ok") != "ok") Return 2;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

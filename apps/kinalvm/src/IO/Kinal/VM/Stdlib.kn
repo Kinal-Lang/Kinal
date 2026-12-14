@@ -1,12 +1,19 @@
 Unit IO.Kinal.VM.Stdlib;
 
 Get Bytecode By IO.Kinal.VM.Bytecode;
+Get Binary By IO.Kinal.VM.Binary;
+Get IO.Runtime;
 Get Console By IO.Console;
 Get File By IO.File;
 Get Text By IO.Text;
 Get Meta By IO.Meta;
 Get IO.Math;
 Get IO.Json;
+Get IO.Process;
+Get IO.Environment;
+Get IO.Random;
+Get IO.Utf8;
+Get IO.Kinal.Runtime.Native;
 Get JsonHost By IO.Kinal.VM.JsonHost;
 Get IO.Directory;
 Get IO.Path;
@@ -112,19 +119,23 @@ Public Class StdlibRegistry
     Public Unsafe Static Function StdlibRegistry BuildDefault()
     {
         StdlibRegistry registry = New StdlibRegistry();
-        list owners = Meta.Query("VmBuiltin");
-        For (int i = 0; i < owners.Count(); i = i + 1)
+        If (IO.Runtime.IsVM) RegisterCommonBuiltins(registry);
+        Else
         {
-            dict item = Meta.Find([string](owners.Fetch(i)), "VmBuiltin");
-            registry.RegisterMeta(item, 0);
-        }
-        owners = Meta.Query("VmRangeBuiltin");
-        For (int rangeIndex = 0; rangeIndex < owners.Count(); rangeIndex++)
-        {
-            dict item = Meta.Find([string](owners.Fetch(rangeIndex)), "VmRangeBuiltin");
-            int arity = [int](item.Fetch("arg.arity"));
-            If (arity <= 4 || arity > 255) Throw "Invalid VM range intrinsic arity";
-            registry.RegisterMeta(item, arity);
+            list owners = Meta.Query("VmBuiltin");
+            For (int i = 0; i < owners.Count(); i = i + 1)
+            {
+                dict item = Meta.Find([string](owners.Fetch(i)), "VmBuiltin");
+                registry.RegisterMeta(item, 0);
+            }
+            owners = Meta.Query("VmRangeBuiltin");
+            For (int rangeIndex = 0; rangeIndex < owners.Count(); rangeIndex++)
+            {
+                dict item = Meta.Find([string](owners.Fetch(rangeIndex)), "VmRangeBuiltin");
+                int arity = [int](item.Fetch("arg.arity"));
+                If (arity <= 4 || arity > 255) Throw "Invalid VM range intrinsic arity";
+                registry.RegisterMeta(item, arity);
+            }
         }
         Return registry;
     }
@@ -134,14 +145,17 @@ Public Class StdlibRegistry
         int id = [int](item.Fetch("arg.id"));
         byte* owner = [byte*](item.Fetch("owner_ptr"));
         IO.Type.Object.Function fn = [Object.Function](owner);
-
+        Register(id, [string](item.Fetch("arg.name")), fn, arity);
+    }
+    Public Function void Register(int id, string name, IO.Type.Object.Function fn, int arity)
+    {
         EnsureSlot(id);
 
         If (This.Present[id]) Throw "Duplicate VM intrinsic id: " + [string](id);
         This.Handlers[id] = fn;
         This.RangeArity[id] = arity;
         This.Present[id] = true;
-        This.Names[id] = [string](item.Fetch("arg.name"));
+        This.Names[id] = name;
     }
 
     Public Function void Invoke(Context.ExecutionContext ctx, int builtinId, int dst, int a0, int a1, int a2, int a3)
@@ -164,6 +178,40 @@ Public Class StdlibRegistry
         IO.Type.Object.Function fn = This.Handlers[id];
         fn(ctx, dst, first);
     }
+}
+
+[VmBuiltin(294, "IO.Kinal.VM.Binary.PrimitiveArray")]
+Static Trusted Function void BuiltinPrimitiveArray(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    int kind = ctx.GetInt(a1);
+    If (kind != [int](Bytecode.ValueKind.Int) && kind != [int](Bytecode.ValueKind.Float) &&
+        kind != [int](Bytecode.ValueKind.Bool)) Throw "Invalid primitive array kind";
+    int handle = ctx.NewArray(ctx.GetInt(a0), kind);
+    ctx.CurrentFrame().ImportValue(dst, Context.VMValue.FromArray(handle));
+}
+
+[VmBuiltin(295, "IO.Kinal.VM.Binary.FloatFromBits")]
+Static Trusted Function void BuiltinFloatFromBits(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    ctx.SetFloat(dst, Binary.FloatFromBits(ctx.GetInt(a0)));
+}
+
+[VmBuiltin(296, "IO.Kinal.VM.Binary.ReadAllBytes")]
+Static Trusted Function void BuiltinReadAllBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    byte[] data;
+    Try { data = Binary.BinaryFile.ReadAllBytes(ctx.GetString(a0)); }
+    Catch (IO.Error error) { ctx.RaiseException(Context.VMValue.FromString(error.Message)); Return; }
+    int handle = ctx.NewArray(data.Length(), [int](Bytecode.ValueKind.Int));
+    int* elements = [int*](ctx.RequireArray(handle).RawBuffer);
+    For (int i = 0; i < data.Length(); i++) elements[i] = [int](data[i]);
+    ctx.CurrentFrame().ImportValue(dst, Context.VMValue.FromArray(handle));
+}
+
+[VmBuiltin(297, "IO.Kinal.VM.Binary.FloatBits")]
+Static Trusted Function void BuiltinFloatBits(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    ctx.SetInt(dst, [int](Binary.FloatBits(ctx.GetFloat(a0))));
 }
 
 [VmBuiltin(0, "IO.Console.PrintLine")]
@@ -372,30 +420,30 @@ Static Trusted Function void BuiltinTextBuilderBuild(Context.ExecutionContext ct
 [VmBuiltin(19, "IO.Type.string.Length")]
 Static Function void BuiltinStringLength(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    ctx.SetInt(dst, ctx.GetString(a0).Length());
+    ctx.SetInt(dst, TextArgument(ctx, a0).Length());
 }
 
 [VmBuiltin(20, "IO.Type.string.Concat")]
 Static Function void BuiltinStringConcat(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    ctx.SetString(dst, ctx.Stringify(a0) + ctx.Stringify(a1));
+    // Older producers also pass character and scalar registers directly to Concat.
+    string left = ctx.KindAt(a0) == [int](Bytecode.ValueKind.Null) ? "" : ctx.Stringify(a0);
+    string right = ctx.KindAt(a1) == [int](Bytecode.ValueKind.Null) ? "" : ctx.Stringify(a1);
+    ctx.SetString(dst, left + right);
 }
 
 [VmBuiltin(21, "IO.Type.string.Equals")]
 Static Function void BuiltinStringEquals(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    ctx.SetBool(dst, ctx.GetString(a0) == ctx.GetString(a1));
+    ctx.SetBool(dst, TextArgument(ctx, a0) == TextArgument(ctx, a1));
 }
 
 [VmBuiltin(22, "IO.Type.string.ToChars")]
 Static Unsafe Function void BuiltinStringToChars(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    char[] chars = ctx.GetString(a0).ToChars();
-    int handle = ctx.NewArray(chars.Length(), [int](Bytecode.ValueKind.Char));
-    For (int i = 0; i < chars.Length(); i = i + 1)
-    {
-        ctx.ArraySetValue(handle, i, Context.VMValue.FromChar(chars.Index(i)));
-    }
+    // Guest strings are immutable. Reuse their bytes until the first write.
+    string text = TextArgument(ctx, a0);
+    int handle = ctx.NewLiteralCharacters(text, text.Length());
     ctx.CurrentFrame().ImportValue(dst, Context.VMValue.FromArray(handle));
 }
 
@@ -857,7 +905,7 @@ Static Function void BuiltinAnyIsNull(Context.ExecutionContext ctx, int dst, int
 [VmBuiltin(131, "IO.Type.any.ToString")]
 Static Function void BuiltinAnyToString(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
-    ctx.SetString(dst, ctx.Stringify(a0));
+    ctx.SetString(dst, ctx.KindAt(a0) == [int](Bytecode.ValueKind.Null) ? "<any>" : ctx.Stringify(a0));
 }
 
 [VmBuiltin(132, "IO.Type.any.Equals")]
@@ -1299,4 +1347,344 @@ Static Function void BuiltinMathIsNaN(Context.ExecutionContext ctx, int dst, int
 Static Function void BuiltinMathHypot(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
 {
     ctx.SetFloat(dst, IO.Math.Hypot(ctx.GetFloat(a0), ctx.GetFloat(a1)));
+}
+
+// Never turn a guest register into a native pointer. Validate element kinds
+// and transfer bytes using normal traced arrays on both sides.
+Static Function Context.HeapArray ArgumentArray(Context.ExecutionContext ctx, int reg, int kind)
+{
+    Context.FunctionFrame frame = ctx.CurrentFrame();
+    If (frame.Kinds[reg] != [int](Bytecode.ValueKind.Array)) Throw "Expected array";
+    Context.HeapArray array = ctx.RequireArray(frame.IntRegisters[reg]);
+    If (array.ElementKind != kind && array.Length != 0) Throw "Invalid array element type";
+    Return array;
+}
+
+Static Trusted Function void ExportBytes(Context.ExecutionContext ctx, int dst, byte[] data)
+{
+    int handle = ctx.NewArray(data.Length(), [int](Bytecode.ValueKind.Int));
+    int* elements = [int*](ctx.RequireArray(handle).RawBuffer);
+    For (int i = 0; i < data.Length(); i++) elements[i] = [int](data[i]);
+    ctx.CurrentFrame().ImportValue(dst, Context.VMValue.FromArray(handle));
+}
+
+Static Trusted Function byte[] ImportBytes(Context.ExecutionContext ctx, int reg)
+{
+    Context.HeapArray array = ArgumentArray(ctx, reg, [int](Bytecode.ValueKind.Int));
+    If (array.Length == 0) Return {};
+    int* values = [int*](array.RawBuffer);
+    If (IO.Runtime.IsVM)
+    {
+        byte[] bytes = [byte[]](Binary.PrimitiveArray(array.Length, [int](Bytecode.ValueKind.Int)));
+        For (int i = 0; i < array.Length; i++) bytes[i] = [byte](values[i]);
+        Return bytes;
+    }
+    Else
+    {
+        byte* buffer = IO.Kinal.Runtime.Native.HeapAllocate([u64](array.Length));
+        If (buffer == null) Throw New IO.Error("IO.File", "Cannot allocate byte buffer");
+        For (int i = 0; i < array.Length; i++) buffer[i] = [byte](values[i]);
+        Return File.__TakeBytes(buffer, [u64](array.Length));
+    }
+}
+
+[VmBuiltin(298, "IO.File.ReadAllBytes")]
+Static Trusted Function void BuiltinFileReadAllBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ExportBytes(ctx, dst, File.ReadAllBytes(TextArgument(ctx, a0)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(299, "IO.File.WriteAllBytes")]
+Static Trusted Function void BuiltinFileWriteAllBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, File.WriteAllBytes(TextArgument(ctx, a0), ImportBytes(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(300, "IO.File.AppendBytes")]
+Static Trusted Function void BuiltinFileAppendBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, File.AppendBytes(TextArgument(ctx, a0), ImportBytes(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(301, "IO.File.WriteAllBytesAtomic")]
+Static Trusted Function void BuiltinFileWriteAllBytesAtomic(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, File.WriteAllBytesAtomic(TextArgument(ctx, a0), ImportBytes(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(302, "IO.File.WriteAllTextAtomic")]
+Static Trusted Function void BuiltinFileWriteAllTextAtomic(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, File.WriteAllTextAtomic(TextArgument(ctx, a0), TextArgument(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(303, "IO.File.Open")]
+Static Trusted Function void BuiltinFileOpen(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetInt(dst, ctx.StoreStream(New File.Stream(TextArgument(ctx, a0), ctx.GetInt(a1))));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(304, "IO.File.Read")]
+Static Trusted Function void BuiltinFileRead(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ExportBytes(ctx, dst, ctx.StreamAt(ctx.GetInt(a0)).Read(ctx.GetInt(a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(305, "IO.File.Write")]
+Static Trusted Function void BuiltinFileWrite(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, ctx.StreamAt(ctx.GetInt(a0)).Write(ImportBytes(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(306, "IO.File.Position")]
+Static Trusted Function void BuiltinFilePosition(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        File.Stream file = ctx.StreamAt(ctx.GetInt(a0));
+        int offset = ctx.GetInt(a1);
+        If (offset < 0) ctx.SetInt(dst, file.Position());
+        Else ctx.SetInt(dst, file.Seek(offset) ? offset : -1);
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(307, "IO.File.Flush")]
+Static Trusted Function void BuiltinFileFlush(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, ctx.StreamAt(ctx.GetInt(a0)).Flush());
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(308, "IO.File.Close")]
+Static Trusted Function void BuiltinFileClose(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, ctx.StreamAt(ctx.GetInt(a0), true).Close());
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(309, "IO.Environment.Read")]
+Static Trusted Function void BuiltinEnvironmentRead(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        SetNullableText(ctx, dst, IO.Environment.Read(TextArgument(ctx, a0), TextArgument(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(310, "IO.Environment.Write")]
+Static Trusted Function void BuiltinEnvironmentWrite(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, IO.Environment.Write(TextArgument(ctx, a0), TextArgument(ctx, a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(311, "IO.Environment.ExecutablePath")]
+Static Trusted Function void BuiltinEnvironmentExecutablePath(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetString(dst, IO.Environment.ExecutablePath());
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(312, "IO.Process.Start")]
+Static Trusted Function void BuiltinProcessStart(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        Context.HeapArray array = ArgumentArray(ctx, a1, [int](Bytecode.ValueKind.String));
+        string[] args = {};
+        For (int i = 0; i < array.Length; i++) args = args.Add(array.ReadString(i));
+        ctx.SetInt(dst, ctx.StoreChild(IO.Process.Start(TextArgument(ctx, a0), args, TextArgument(ctx, a2))));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(313, "IO.Process.Wait")]
+Static Trusted Function void BuiltinProcessWait(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, ctx.ChildAt(ctx.GetInt(a0)).Wait(ctx.GetInt(a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(314, "IO.Process.Code")]
+Static Trusted Function void BuiltinProcessCode(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetInt(dst, ctx.ChildAt(ctx.GetInt(a0)).ExitCode);
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(315, "IO.Process.Output")]
+Static Trusted Function void BuiltinProcessOutput(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        IO.Process.Child child = ctx.ChildAt(ctx.GetInt(a0));
+        ctx.SetString(dst, ctx.GetInt(a1) == 0 ? child.Stdout : child.Stderr);
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(316, "IO.Process.Terminate")]
+Static Trusted Function void BuiltinProcessTerminate(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetBool(dst, ctx.ChildAt(ctx.GetInt(a0)).Terminate());
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(317, "IO.Process.Close")]
+Static Trusted Function void BuiltinProcessClose(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.ChildAt(ctx.GetInt(a0), true).Close();
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(318, "IO.Text.View.Init")]
+Static Trusted Function void BuiltinTextViewInit(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.TextViewAt(a0).View = New Text.View(TextArgument(ctx, a1));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(319, "IO.Text.View.Slice")]
+Static Trusted Function void BuiltinTextViewSlice(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetString(dst, ctx.TextViewAt(a0).View.Slice(ctx.GetInt(a1), ctx.GetInt(a2)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(320, "IO.Text.View.IndexOf")]
+Static Trusted Function void BuiltinTextViewIndexOf(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ctx.SetInt(dst, ctx.TextViewAt(a0).View.IndexOf(TextArgument(ctx, a1), ctx.GetInt(a2)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(321, "IO.Utf8.Units")]
+Static Trusted Function void BuiltinUtf8Units(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        int size = ctx.GetInt(a0);
+        If (size < 0 || size > 1073741823) Throw New IO.Error("IO.Utf8","Invalid UTF-16 length");
+        int handle = ctx.NewArray(size, [int](Bytecode.ValueKind.Int));
+        ctx.CurrentFrame().ImportValue(dst, Context.VMValue.FromArray(handle));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(322, "IO.Random.SecureBytes")]
+Static Trusted Function void BuiltinRandomSecureBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        ExportBytes(ctx, dst, IO.Random.SecureBytes(ctx.GetInt(a0)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(323, "IO.Collection.dict.Clear")]
+Static Trusted Function void BuiltinDictClear(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        Context.HeapDict values = ctx.DictAt(a0);
+        If (values != null) values.Clear();
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(324, "IO.Collection.list.EnsureCapacity")]
+Static Trusted Function void BuiltinListEnsureCapacity(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try
+    {
+        Context.HeapList values = ctx.ListAt(a0);
+        ctx.SetBool(dst, values != null && values.EnsureCapacity(ctx.GetInt(a1)));
+    }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
+}
+
+[VmBuiltin(325, "IO.Environment.UserDirectory")]
+Static Function void BuiltinEnvironmentUserDirectory(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    ctx.SetString(dst, IO.Environment.UserDirectory());
+}
+
+[VmBuiltin(326, "IO.Environment.TempDirectory")]
+Static Function void BuiltinEnvironmentTempDirectory(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    ctx.SetString(dst, IO.Environment.TempDirectory());
+}
+
+[VmBuiltin(327, "IO.Utf8.ToBytes")]
+Static Trusted Function void BuiltinUtf8ToBytes(Context.ExecutionContext ctx, int dst, int a0, int a1, int a2, int a3)
+{
+    Try { ExportBytes(ctx, dst, IO.Utf8.ToBytes(TextArgument(ctx, a0))); }
+    Catch (IO.Error error) { ctx.RaiseHostError(error); }
 }

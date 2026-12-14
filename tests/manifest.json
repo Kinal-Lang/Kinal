@@ -563,6 +563,94 @@
     "expected": "true\n"
   },
   {
+    "name": "typed_async_task",
+    "file": "tests/common/typed_async_task.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "array_bounds",
+    "file": "tests/common/array_bounds.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "implicit_any",
+    "file": "tests/common/implicit_any.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "value_contracts",
+    "file": "tests/common/value_contracts.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_task_branch",
+    "file": "tests/common/error_task_branch.kn",
+    "expect_error": "Type Mismatch"
+  },
+  {
+    "name": "error_any_array",
+    "file": "tests/common/error_any_array.kn",
+    "expect_error": "Type Mismatch"
+  },
+  {
+    "name": "error_task_result_mismatch",
+    "file": "tests/common/error_task_result_mismatch.kn",
+    "expect_error": "Task Result Mismatch"
+  },
+  {
+    "name": "error_mutable_row_alias",
+    "file": "tests/common/error_mutable_row_alias.kn",
+    "expect_error": "Type Mismatch"
+  },
+  {
+    "name": "error_byte_reassign",
+    "file": "tests/common/error_byte_reassign.kn",
+    "expect_error": "Byte Overflow"
+  },
+  {
+    "name": "error_lossy_integer",
+    "file": "tests/common/error_lossy_integer.kn",
+    "expect_error": "Lossy Conversion"
+  },
+  {
+    "name": "error_lossy_signedness",
+    "file": "tests/common/error_lossy_signedness.kn",
+    "expect_error": "Lossy Conversion"
+  },
+  {
+    "name": "error_u64_negative",
+    "file": "tests/common/error_u64_negative.kn",
+    "expect_error": "Integer Overflow"
+  },
+  {
+    "name": "error_u8_range",
+    "file": "tests/common/error_u8_range.kn",
+    "expect_error": "Integer Overflow"
+  },
+  {
+    "name": "error_embedded_nul",
+    "file": "tests/common/error_embedded_nul.kn",
+    "expect_error": "Invalid String Escape"
+  },
+  {
+    "name": "stdlib_integrity",
+    "file": "tests/common/stdlib_integrity.kn",
+    "expected": "",
+    "auto_link": true
+  },
+  {
+    "name": "stdlib_core_tools",
+    "file": "tests/common/stdlib_core_tools.kn",
+    "expected": "ok\n",
+    "auto_link": true
+  },
+  {
+    "name": "stdlib_algorithms",
+    "file": "tests/common/stdlib_algorithms.kn",
+    "expected": "ok\n",
+    "auto_link": true
+  },
+  {
     "name": "stdlib_collections_roundtrip",
     "file": "tests/common/stdlib_collections_roundtrip.kn",
     "expected": "3\nblue\ntrue\ncyan\n3\nfalse\n2\n2\n7\n2\ntrue\nfalse\n1\ntrue\ntrue\n"
@@ -861,7 +949,7 @@
   {
     "name": "block_features",
     "file": "tests/common/block_features.kn",
-    "expected": "jump-3\nflow-1\nflow-2\nflow-3\nflow-2\n2\nflow-2\nafter\n7\n"
+    "expected": "jump-3\njump-3\njump-2\nlabels\n2\n9\n10\n5\nflow-1\nflow-2\nflow-3\nflow-2\n2\nflow-2\nafter\n7\n"
   },
   {
     "name": "virtual",
@@ -1029,6 +1117,316 @@
     "expected": "7\n5\n"
   },
   {
+    "name": "scope_binding",
+    "file": "tests/common/scope_binding.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "overload_ranking",
+    "file": "tests/common/overload_ranking.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "argument_order",
+    "file": "tests/common/argument_order.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_ambiguous_member",
+    "file": "tests/common/error_ambiguous_member.kn",
+    "expect_error": "[Sema] Ambiguous Name"
+  },
+  {
+    "name": "generic_inference",
+    "file": "tests/common/generic_inference.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "typed_functions",
+    "file": "tests/common/typed_functions.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "runtime_arrays",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/runtime_arrays.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "collection_growth",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/collection_growth.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "collection_protocol",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/collection_protocol.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_foreach_element",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_foreach_element.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_foreach_key",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_foreach_key.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_collection_index",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_collection_index.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_collection_update",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_collection_update.kn",
+    "expect_error": "[Sema] Invalid Update"
+  },
+  {
+    "name": "error_runtime_length",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_runtime_length.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_runtime_reference",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_runtime_reference.kn",
+    "expect_error": "[Sema] Invalid Array Initialization"
+  },
+  {
+    "name": "error_runtime_bound",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_runtime_bound.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_foreach_void",
+    "file": "tests/common/error_foreach_void.kn",
+    "expect_error": "[Sema] Invalid Type"
+  },
+  {
+    "name": "error_foreach_source",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_foreach_source.kn",
+    "expect_error": "[Sema] Invalid Foreach"
+  },
+  {
+    "name": "string_constants",
+    "file": "tests/common/string_constants.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "typed_collections",
+    "file": "tests/common/typed_collections.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_typed_signature",
+    "file": "tests/common/error_typed_signature.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "error_typed_unsafe",
+    "file": "tests/common/error_typed_unsafe.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
+    "name": "nullable_refs",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/nullable_refs.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_null_read",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_read.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_continue",
+    "compiler_args": [
+      "--strict-null"
+    ],
+    "file": "tests/common/error_null_continue.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_break",
+    "compiler_args": [
+      "--strict-null"
+    ],
+    "file": "tests/common/error_null_break.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_captured",
+    "compiler_args": [
+      "--strict-null"
+    ],
+    "file": "tests/common/error_null_captured.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_capture_read",
+    "compiler_args": [
+      "--strict-null"
+    ],
+    "file": "tests/common/error_null_capture_read.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_join",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_join.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_constructor",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_constructor.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_implicit_ctor",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_implicit_ctor.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_array",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_array.kn",
+    "expect_error": "[Sema] Uninitialized Reference"
+  },
+  {
+    "name": "error_null_optional",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_optional.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_deref",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_deref.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_return",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_return.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_invalidate",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_invalidate.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_default",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_default.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "error_null_generic",
+    "compiler_args": ["--strict-null"],
+    "file": "tests/common/error_null_generic.kn",
+    "expect_error": "[Sema] Possible Null"
+  },
+  {
+    "name": "variadic_expand",
+    "file": "tests/common/variadic_expand.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "variadic_members",
+    "file": "tests/common/variadic_members.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_expand_scalar",
+    "file": "tests/common/error_expand_scalar.kn",
+    "expect_error": "[Sema] Invalid Expand"
+  },
+  {
+    "name": "error_expand_type",
+    "file": "tests/common/error_expand_type.kn",
+    "expect_error": "[Sema] Invalid Expand"
+  },
+  {
+    "name": "error_expand_fixed",
+    "file": "tests/common/error_expand_fixed.kn",
+    "expect_error": "[Sema] Invalid Expand"
+  },
+  {
+    "name": "error_variadic_bound",
+    "file": "tests/common/error_variadic_bound.kn",
+    "expect_error": "[Sema] Invalid Variadic"
+  },
+  {
+    "name": "error_variadic_tail_default",
+    "file": "tests/common/error_variadic_tail_default.kn",
+    "expect_error": "[Sema] Invalid Variadic"
+  },
+  {
+    "name": "error_expand_named_order",
+    "file": "tests/common/error_expand_named_order.kn",
+    "expect_error": "[Parser] Invalid Named Argument"
+  },
+  {
+    "name": "generic_types",
+    "file": "tests/common/generic_types.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_resolution",
+    "file": "tests/common/generic_resolution.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_collections",
+    "file": "tests/common/generic_collections.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_callable",
+    "file": "tests/common/generic_callable.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_constraint",
+    "file": "tests/common/generic_constraint.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "generic_tasks",
+    "file": "tests/common/generic_tasks.kn",
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_generic_constraint",
+    "file": "tests/common/error_generic_constraint.kn",
+    "expect_error": "[Sema] Generic constraint"
+  },
+  {
+    "name": "error_generic_conflict",
+    "file": "tests/common/error_generic_conflict.kn",
+    "expect_error": "[Sema] Generic Function"
+  },
+  {
+    "name": "error_generic_element",
+    "file": "tests/common/error_generic_element.kn",
+    "expect_error": "[Sema] Type Mismatch"
+  },
+  {
     "name": "generic_basic",
     "file": "tests/common/generic_basic.kn",
     "expected": "7\nok\n3\n"
@@ -1088,6 +1486,24 @@
       "tests/common/qual_static_method_main.kn"
     ],
     "expected": "ok\n"
+  },
+  {
+    "name": "generic_units",
+    "files": [
+      "tests/common/generic_unit_library.kn",
+      "tests/common/generic_unit_caller.kn"
+    ],
+    "expected": "ok\n"
+  },
+  {
+    "name": "error_generic_type_constraint",
+    "file": "tests/common/error_generic_type_constraint.kn",
+    "expect_error": "Generic constraint"
+  },
+  {
+    "name": "error_generic_duplicate",
+    "file": "tests/common/error_generic_duplicate.kn",
+    "expect_error": "Duplicate type parameter"
   },
   {
     "name": "multifile",
@@ -1493,6 +1909,16 @@
     "name": "error_block_safe",
     "file": "tests/common/error_block_safe.kn",
     "expect_error": "[Sema] Unsafe Block"
+  },
+  {
+    "name": "error_block_return",
+    "file": "tests/common/error_block_return.kn",
+    "expect_error": "[Sema] Invalid Return"
+  },
+  {
+    "name": "error_block_arguments",
+    "file": "tests/common/error_block_arguments.kn",
+    "expect_error": "[Sema] Argument Count"
   },
   {
     "name": "error_block_not_function",

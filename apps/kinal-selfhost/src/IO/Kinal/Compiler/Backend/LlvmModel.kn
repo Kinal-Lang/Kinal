@@ -58,6 +58,7 @@ Class LlvmTypeBinding
 
 Class LlvmFunctionBinding
 {
+    Public string LinkName;
     Public FunctionSymbol Symbol;
     Public byte* FunctionType;
     Public byte* Function;
@@ -68,6 +69,7 @@ Class LlvmFunctionBinding
     Public byte* AsyncRunnerFunction;
     Public byte* CallableWrapperType;
     Public byte* CallableWrapper;
+    Public byte* TypedEntry;
     Public bool UsesCAbi;
     Public list ScalarCallers;
     Public bool ScalarEligible;
@@ -87,6 +89,7 @@ Class LlvmFunctionBinding
         This.AsyncRunnerFunction = null;
         This.CallableWrapperType = null;
         This.CallableWrapper = null;
+        This.TypedEntry = null;
         This.UsesCAbi = usesCAbi;
         This.Next = null;
     }
@@ -217,63 +220,42 @@ Class LlvmRecordBinding
     Public string Name;
     Public int Ordinal;
     Public byte* Block;
-    Public LlvmRecordBinding Next;
 
     Public Safe Constructor(string name, int ordinal)
     {
         This.Name = name;
         This.Ordinal = ordinal;
         This.Block = null;
-        This.Next = null;
     }
 }
 
 Class LlvmBlockBinding
 {
-    Public string Name;
-    Public HirStatement Statement;
-    Public LlvmRecordBinding FirstRecord;
-    Public LlvmRecordBinding LastRecord;
+    Public list Records;
     Public byte* StartBlock;
     Public byte* DoneBlock;
-    Public bool Emitted;
-    Public LlvmBlockBinding Next;
+    Public bool HasComputedJump;
+    Public byte* DispatchBlock;
+    Public byte* DispatchOrdinal;
 
-    Public Safe Constructor(string name, HirStatement statement)
+    Public Safe Constructor()
     {
-        This.Name = name;
-        This.Statement = statement;
-        This.FirstRecord = null;
-        This.LastRecord = null;
+        This.Records = list.Create();
         This.StartBlock = null;
         This.DoneBlock = null;
-        This.Emitted = false;
-        This.Next = null;
     }
 
     Public Safe Function void AddRecord(LlvmRecordBinding record)
     {
-        If (This.FirstRecord == null)
-        {
-            This.FirstRecord = record;
-            This.LastRecord = record;
-        }
-        Else
-        {
-            This.LastRecord.Next = record;
-            This.LastRecord = record;
-        }
+        // Target-condition folding can leave gaps in the source ordinals.
+        While (This.Records.Count() < record.Ordinal) This.Records.Add(null);
+        This.Records.Set(record.Ordinal - 1, record);
     }
 
-    Public Safe Function LlvmRecordBinding FindRecord(string name)
+    Public Safe Function LlvmRecordBinding FindRecord(int ordinal)
     {
-        LlvmRecordBinding current = This.FirstRecord;
-        While (current != null)
-        {
-            If (current.Name == name) Return current;
-            current = current.Next;
-        }
-        Return null;
+        If (ordinal <= 0 || ordinal > This.Records.Count()) Return null;
+        Return [LlvmRecordBinding](This.Records.Fetch(ordinal - 1));
     }
 }
 
@@ -296,11 +278,11 @@ Class LlvmFunctionContext
     Public LlvmCaptureRoot FirstCaptureRoot;
     Private list LocalRoots;
     Public LlvmLocalRoot FirstReusableArray;
-    Public LlvmBlockBinding FirstBlock;
     Public LlvmBlockBinding ActiveBlock;
     Public byte* BreakTarget;
     Public byte* ContinueTarget;
     Public byte* CatchTarget;
+    Public byte* CaughtError;
     Public byte* PropagationBlock;
     Public byte* ExceptionSlot;
     Public byte* GcFrame;
@@ -318,11 +300,11 @@ Class LlvmFunctionContext
         This.Binding = binding;
         This.FirstVariable = null;
         This.FirstCaptureRoot = null;
-        This.FirstBlock = null;
         This.ActiveBlock = null;
         This.BreakTarget = null;
         This.ContinueTarget = null;
         This.CatchTarget = null;
+        This.CaughtError = null;
         This.PropagationBlock = null;
         This.ExceptionSlot = null;
         This.GcFrame = null;
@@ -432,23 +414,6 @@ Class LlvmFunctionContext
         int size = This.ExpressionRoots.Count();
         expression.NativeRootHint = [i32](size <= 2147483647 ? size : -1);
         Return root;
-    }
-
-    Public Safe Function void AddBlock(LlvmBlockBinding binding)
-    {
-        binding.Next = This.FirstBlock;
-        This.FirstBlock = binding;
-    }
-
-    Public Safe Function LlvmBlockBinding FindBlock(string name)
-    {
-        LlvmBlockBinding current = This.FirstBlock;
-        While (current != null)
-        {
-            If (current.Name == name) Return current;
-            current = current.Next;
-        }
-        Return null;
     }
 
     Public Safe Function string VariableNames()

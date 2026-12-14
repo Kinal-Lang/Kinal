@@ -11,26 +11,12 @@ Get IO.Kinal.Compiler.Lex.Lexer;
 Get IO.Kinal.Compiler.Lex.Token;
 Get IO.Kinal.Compiler.Lex.TokenKind;
 
-Class FormatToken
-{
-    Public Token Token;
-    Public int Start;
-    Public int End;
-    Public Safe Constructor(Token token, int start, int end)
-    {
-        This.Token = token;
-        This.Start = start;
-        This.End = end;
-    }
-}
-
 Class FormatState
 {
     Public string Source;
-    Public char[] Chars;
     Public string Newline;
-    Public list Lines;
-    Public string Line;
+    Public list Pieces;
+    Public int LineStartPiece;
     Public string Error;
     Public int Indent;
     Public int ParenDepth;
@@ -46,22 +32,22 @@ Class FormatState
     Public Safe Constructor(string source)
     {
         This.Source = source;
-        This.Chars = source.ToChars();
+        int length = IO.Text.Length(source);
         This.Newline = "\r\n";
         int index = 0;
-        While (index < This.Chars.Length())
+        While (index < length)
         {
-            If (This.Chars[index] == '\n') { This.Newline = "\n"; Break; }
-            If (This.Chars[index] == '\r')
+            If (source[index] == '\n') { This.Newline = "\n"; Break; }
+            If (source[index] == '\r')
             {
-                If (index + 1 >= This.Chars.Length() || This.Chars[index + 1] != '\n')
+                If (index + 1 >= length || source[index + 1] != '\n')
                     This.Newline = "\n";
                 Break;
             }
             index = index + 1;
         }
-        This.Lines = list.Create();
-        This.Line = "";
+        This.Pieces = list.Create();
+        This.LineStartPiece = 0;
         This.Error = "";
         This.Indent = 0;
         This.ParenDepth = 0;
@@ -79,16 +65,14 @@ Class FormatState
     {
         If (!This.LineStart) Return;
         int index = 0;
-        While (index < This.Indent) { This.Line = This.Line + "    "; index = index + 1; }
+        While (index < This.Indent) { This.Pieces.Add("    "); index = index + 1; }
         This.LineStart = false;
     }
 
     Public Safe Function void EmitNewline()
     {
-        While (IO.Text.EndsWith(This.Line, " ") || IO.Text.EndsWith(This.Line, "\t"))
-            This.Line = IO.Text.Slice(This.Line, 0, IO.Text.Length(This.Line) - 1);
-        This.Lines.Add(This.Line + This.Newline);
-        This.Line = "";
+        This.Pieces.Add(This.Newline);
+        This.LineStartPiece = This.Pieces.Count();
         This.LineStart = true;
         This.ForceSpace = false;
     }
@@ -97,19 +81,19 @@ Class FormatState
     {
         If (!This.PendingBlank) Return;
         If (!This.LineStart) This.EmitNewline();
-        If (This.Lines.Count() > 0 || This.Line != "") This.EmitNewline();
+        If (This.Pieces.Count() > 0) This.EmitNewline();
         This.PendingBlank = false;
     }
 
     Public Safe Function void EmitSpace()
     {
-        If (!This.LineStart && !IO.Text.EndsWith(This.Line, " ")) This.Line = This.Line + " ";
+        If (!This.LineStart) This.Pieces.Add(" ");
     }
 
     Public Safe Function string Finish()
     {
-        If (This.Line != "" || This.Lines.Count() == 0) This.EmitNewline();
-        Return IO.Text.Join(This.Lines, "");
+        If (This.Pieces.Count() != This.LineStartPiece || This.Pieces.Count() == 0) This.EmitNewline();
+        Return IO.Text.Join(This.Pieces, "");
     }
 }
 
@@ -197,33 +181,36 @@ Safe Function bool NeedSpace(FormatState state, TokenKind kind, char first)
     Return false;
 }
 
-Safe Function void ProcessGap(FormatState state, int begin, int end)
+Trusted Function void ProcessGap(FormatState state, int begin, int end)
 {
     int newlines = 0;
     int position = begin;
     While (position < end)
     {
-        char current = state.Chars[position];
-        If (current == '/' && position + 1 < end && state.Chars[position + 1] == '/')
+        char current = state.Source[position];
+        If (current == '/' && position + 1 < end && state.Source[position + 1] == '/')
         {
             int start = position;
             position = position + 2;
-            While (position < end && state.Chars[position] != '\n' && state.Chars[position] != '\r')
+            While (position < end && state.Source[position] != '\n' && state.Source[position] != '\r')
                 position = position + 1;
             If (newlines >= 2) state.PendingBlank = true;
             state.EmitBlank();
             state.EmitSpace();
             state.EmitIndent();
-            state.Line = state.Line + IO.Text.Slice(state.Source, start, position - start);
+            int trimmed = position;
+            While (trimmed > start && (state.Source[trimmed - 1] == ' ' || state.Source[trimmed - 1] == '\t'))
+                trimmed = trimmed - 1;
+            state.Pieces.Add(IO.Kinal.Compiler.Source.SourceFile.CopyTextSpan(state.Source, start, trimmed - start));
             state.EmitNewline();
-            If (position < end && state.Chars[position] == '\r' &&
-                position + 1 < end && state.Chars[position + 1] == '\n') position = position + 2;
-            ElseIf (position < end && (state.Chars[position] == '\r' || state.Chars[position] == '\n'))
+            If (position < end && state.Source[position] == '\r' &&
+                position + 1 < end && state.Source[position + 1] == '\n') position = position + 2;
+            ElseIf (position < end && (state.Source[position] == '\r' || state.Source[position] == '\n'))
                 position = position + 1;
             newlines = 0;
             Continue;
         }
-        If (current == '/' && position + 1 < end && state.Chars[position + 1] == '*')
+        If (current == '/' && position + 1 < end && state.Source[position + 1] == '*')
         {
             int start = position;
             bool hasNewline = false;
@@ -231,8 +218,8 @@ Safe Function void ProcessGap(FormatState state, int begin, int end)
             position = position + 2;
             While (position < end)
             {
-                If (state.Chars[position] == '\n' || state.Chars[position] == '\r') hasNewline = true;
-                If (state.Chars[position] == '*' && position + 1 < end && state.Chars[position + 1] == '/')
+                If (state.Source[position] == '\n' || state.Source[position] == '\r') hasNewline = true;
+                If (state.Source[position] == '*' && position + 1 < end && state.Source[position + 1] == '/')
                 { position = position + 2; closed = true; Break; }
                 position = position + 1;
             }
@@ -241,7 +228,7 @@ Safe Function void ProcessGap(FormatState state, int begin, int end)
             state.EmitBlank();
             state.EmitSpace();
             state.EmitIndent();
-            state.Line = state.Line + IO.Text.Slice(state.Source, start, position - start);
+            state.Pieces.Add(IO.Kinal.Compiler.Source.SourceFile.CopyTextSpan(state.Source, start, position - start));
             If (hasNewline) state.EmitNewline();
             newlines = 0;
             Continue;
@@ -249,7 +236,7 @@ Safe Function void ProcessGap(FormatState state, int begin, int end)
         If (current == '\r')
         {
             newlines = newlines + 1;
-            If (position + 1 < end && state.Chars[position + 1] == '\n') position = position + 1;
+            If (position + 1 < end && state.Source[position + 1] == '\n') position = position + 1;
         }
         ElseIf (current == '\n') newlines = newlines + 1;
         position = position + 1;
@@ -257,7 +244,7 @@ Safe Function void ProcessGap(FormatState state, int begin, int end)
     If (newlines >= 2) state.PendingBlank = true;
 }
 
-Safe Function void EmitToken(FormatState state, Token token, TokenKind next)
+Safe Function void EmitToken(FormatState state, Token token, char last, TokenKind next)
 {
     TokenKind kind = token.Kind;
     If (kind == TokenKind.RightBrace)
@@ -269,10 +256,9 @@ Safe Function void EmitToken(FormatState state, Token token, TokenKind next)
         state.EmitNewline();
     If (BlockBrace(state, kind) && !state.LineStart) state.EmitNewline();
     state.EmitBlank();
-    char[] spelling = token.Text.ToChars();
-    If (NeedSpace(state, kind, spelling[0])) state.EmitSpace();
+    If (NeedSpace(state, kind, token.Text[0])) state.EmitSpace();
     state.EmitIndent();
-    state.Line = state.Line + token.Text;
+    state.Pieces.Add(token.Text);
     state.LineStart = false;
     state.ForceSpace = false;
     If (kind == TokenKind.LeftParen) state.ParenDepth = state.ParenDepth + 1;
@@ -298,7 +284,7 @@ Safe Function void EmitToken(FormatState state, Token token, TokenKind next)
     ElseIf (IsBinary(kind, state.HasPrevious, state.Previous)) state.ForceSpace = true;
     state.PreviousCase = kind == TokenKind.KwCase || kind == TokenKind.KwDefault;
     state.Previous = kind;
-    state.PreviousEnd = spelling[spelling.Length() - 1];
+    state.PreviousEnd = last;
     state.HasPrevious = true;
 }
 
@@ -310,46 +296,28 @@ Safe Function string FormatSource(FormatState state)
     If (lexer.Length >= 3 && [int](lexer.Text[0]) == 239 &&
         [int](lexer.Text[1]) == 187 && [int](lexer.Text[2]) == 191)
     {
-        state.Line = IO.Text.Slice(state.Source, 0, 3);
+        state.Pieces.Add(IO.Text.Slice(state.Source, 0, 3));
         lexer.Position = 3;
         cursor = 3;
     }
-    list tokens = list.Create();
+    Token pending = null;
+    int pendingEnd = cursor;
     While (true)
     {
         IO.Kinal.Compiler.Lex.Lexer.SkipTrivia(lexer);
         int start = lexer.Position;
-        char current = IO.Kinal.Compiler.Lex.Lexer.Current(lexer);
-        Token token = null;
-        If (current == '\0') token = New Token(TokenKind.Eof, "", lexer.Line, lexer.Column);
-        ElseIf (IO.Kinal.Compiler.Lex.Lexer.IsIdentifierStart(current))
-            token = IO.Kinal.Compiler.Lex.Lexer.ReadIdentifier(lexer, lexer.Line, lexer.Column);
-        ElseIf (IO.Kinal.Compiler.Lex.Lexer.IsDigit(current))
-            token = IO.Kinal.Compiler.Lex.Lexer.ReadNumber(lexer, lexer.Line, lexer.Column);
-        ElseIf (current == '"') token = IO.Kinal.Compiler.Lex.Lexer.ReadString(lexer, lexer.Line, lexer.Column);
-        ElseIf (current == '\'') token = IO.Kinal.Compiler.Lex.Lexer.ReadCharacter(lexer, lexer.Line, lexer.Column);
-        Else token = IO.Kinal.Compiler.Lex.Lexer.ReadSymbol(lexer, lexer.Line, lexer.Column);
+        Token token = IO.Kinal.Compiler.Lex.Lexer.ReadToken(lexer);
         If (token.Kind == TokenKind.BadString || token.Kind == TokenKind.BadCharacter ||
-            (token.Kind == TokenKind.Eof && current != '\0'))
+            (token.Kind == TokenKind.Eof && lexer.Position != start))
         {
             state.Error = "invalid token at " + [string](token.Line) + ":" + [string](token.Column);
             Return "";
         }
-        // Lexer tokens retain the original spelling, including quotes and
-        // escapes. Never decode/re-encode their payloads during formatting.
-        tokens.Add(New FormatToken(token, start, lexer.Position));
+        If (pending != null) EmitToken(state, pending, state.Source[pendingEnd - 1], token.Kind);
+        If (start > pendingEnd) ProcessGap(state, pendingEnd, start);
         If (token.Kind == TokenKind.Eof) Break;
-    }
-    int index = 0;
-    While (index < tokens.Count())
-    {
-        FormatToken current = [FormatToken](tokens.Fetch(index));
-        If (current.Start > cursor) ProcessGap(state, cursor, current.Start);
-        If (current.Token.Kind == TokenKind.Eof) Break;
-        FormatToken next = [FormatToken](tokens.Fetch(index + 1));
-        EmitToken(state, current.Token, next.Token.Kind);
-        cursor = current.End;
-        index = index + 1;
+        pending = token;
+        pendingEnd = lexer.Position;
     }
     Return state.Finish();
 }

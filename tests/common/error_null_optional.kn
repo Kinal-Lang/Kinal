@@ -1,0 +1,7 @@
+Unit Tests.NullContract;
+Get IO.Collections;
+Class User { Public int Id; }
+Static Function int Main()
+{
+    Optional<User> result = Optional<User>.Some(null); Return 0;
+}

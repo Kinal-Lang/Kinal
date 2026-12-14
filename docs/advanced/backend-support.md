@@ -1,6 +1,6 @@
 # Native and KinalVM Support
 
-This page describes Native and KNC support in the Kinal toolchain. Kinal 1.0.0 ships the self-hosted compiler. The tables call out behavior specific to the legacy C compiler or to a platform-specific VM.
+This page describes Native and KNC support in the Kinal toolchain. Kinal 1.1.0 ships the self-hosted compiler. The tables call out behavior specific to the legacy C compiler or to a platform-specific VM.
 
 ## Choose an Execution Path
 
@@ -23,6 +23,9 @@ The Windows x64 selfhost SDK builds its bundled interpreter with ThinLTO. Existi
 | Feature | Native | KNC / VM |
 |---------|--------|----------|
 | Basic control flow, functions, strings, arrays | Supported | Supported within emitter/runtime limits |
+| [Runtime array allocation](../language/types.md) | Hosted. Count times ABI element size is limited to 2,147,483,647 bytes | Same limit using 1 byte per bool slot and 8 per other slot. Nested allocations are separate. |
+| [Typed collections](../stdlib/collections.md), class indexing and traversal | Supported | Uses ordinary method calls and existing array instructions |
+| [Variadic parameters and Expand](../language/functions.md) | Hosted calls pack a fresh final array | Same binding and evaluation order. Uses existing array instructions. |
 | IO.UI 2.0 windows | Windows DX11 surface | Build with the selfhost compiler and the updated IO.UI 2.0 package. The Windows desktop VM executes forms, events, custom controls and mesh projection as bytecode. |
 | `IO.Math` | Supported | Both compilers support the full public API, including trigonometry, rounding, classification, and `Hypot`, with the matching IO.Core package and VM. |
 | `IO.Time` | Supported | Both compilers support timers, sleep, UTC calendar snapshots, and formatting. |
@@ -30,8 +33,8 @@ The Windows x64 selfhost SDK builds its bundled interpreter with ThinLTO. Existi
 | `IO.Text.Builder` | Supported | Both compilers support length and capacity queries, reservation, appending, reuse after clearing, and string snapshots. |
 | Filesystem paths and directories | Full `IO.Path` and `IO.Directory` APIs | All path and directory operations, including recursive file enumeration. |
 | `Async` / `Await`, Task Run | Native task lowering | General Await emission and Run builtin are currently unsupported |
-| Collections and JSON | list, dict, set and IO.Json | All 14 list, 10 dictionary and 8 set operations. Parse and format JSON, including nested collections, scalar roots and typed errors. |
-| Generic functions | Instantiated by shared Sema | Same frontend instantiation; generated body must be VM-supported |
+| Collections and JSON | list, dict, set and IO.Json | All 15 list, 11 dictionary and 8 set operations. Parse and format JSON, including nested collections, scalar roots and typed errors. |
+| Generic functions, types, methods and Kinal delegates | Compile-time specialization | Same specialization rules. Bodies must use VM-supported operations. |
 | Closures and mutable captures | Managed capture storage | VM cells; common closure forms supported |
 | Classes, structs, Package values | Native layouts | VM representations; some method/cast paths remain restricted |
 | Interface receiver calls | Native dispatch | Dispatches methods, including inherited and overloaded implementations, and property accessors through an interface reference. |
@@ -50,7 +53,7 @@ The table compares default values, array lengths and reflection results across t
 
 | Expression / declaration | Native | VM |
 |--------------------------|--------|----|
-| `string text;` then `text.IsNull()` | `true` | `false` (empty string) |
+| `string text;` then `text.IsNull()` | `true` | `true` |
 | Fixed array `values.TypeOf()` | Static bounds, e.g. `int[3]` | Same static bound spelling |
 | Fixed array `values.TypeName()` | Bound-erased name, e.g. `int[]` | Runtime tag name `array` |
 | Initial length of `int[3] Cells` in a default struct local, global, static field, object field or struct array element | 3 in hosted programs | 3 |
@@ -86,7 +89,7 @@ their conditions and for expressions passed to `Return` or `Throw`.
 
 The writer emits format **3**, retaining the magic `KNC2`. Version 3 stores integer constants as signed 64-bit little-endian entries. Current loaders also accept version 2's signed 32-bit entries. Old version-2-only VMs reject version 3; compiler and VM updates should be deployed together.
 
-`FloatToF32` (137) and `IntToF32` (138) perform binary32 conversions. Selfhost emits `CallRange` (139) for calls exceeding four physical arguments. The C emitter also uses it for constructors and direct, virtual and interface instance calls with four or more explicit arguments. The receiver occupies the first argument register. Both compilers emit `UIntToFloat` (140) to convert unsigned 64-bit values directly to binary64. Distributing these programs requires a matching VM. A loader accepting a header is not sufficient if its interpreter lacks the instructions used by a program. Component versions (`kinal`, `kinalvm`) and bytecode format versions are separate contracts.
+`FloatToF32` (137) and `IntToF32` (138) perform binary32 conversions. Selfhost emits `CallRange` (139) for calls exceeding four physical arguments. The C emitter also uses it for constructors and direct, virtual and interface instance calls with four or more explicit arguments. The receiver occupies the first argument register. Both compilers emit `UIntToFloat` (140) to convert unsigned 64-bit values directly to binary64. Constant character arrays can use `LoadChars` (141), which refers to a UTF-8 string pool entry. The self-hosted compiler can combine several string fragments into one `ConcatRange` (142) instruction. Distributing these programs requires a matching VM. A loader accepting a header is not sufficient if its interpreter lacks the instructions used by a program. Component versions (`kinal`, `kinalvm`) and bytecode format versions are separate contracts.
 
 `--listing` produces a compiler-time listing with local names; disassembly of an existing `.knc` cannot recover local source names that were not stored in the bytecode. See [VM CLI](../cli/vm.md).
 

@@ -148,6 +148,57 @@ Use `--emit tokens` to inspect spelling. Each token row contains its kind, one-b
 | `bare64` | `x86_64-unknown-none-elf` |
 | `bare-arm64` | `aarch64-unknown-none-elf` |
 
+### Native optimization
+
+Both `build` and `run` accept the following options. Put them before the `--` that separates program arguments. They apply to Native builds. The VM bytecode compiler rejects native optimization flags.
+
+| Option | Purpose |
+|---|---|
+| `-O0` | Minimize optimization for debugging. This does not generate debug symbols. |
+| `-O1` | Use a lighter optimization pipeline. |
+| `-O2` | Optimize for general application performance. Start here for a release. |
+| `-O3` | Try more aggressive optimizations. Measure code size and speed. |
+| `-Os`, `-Oz` | Favor smaller code. `-Oz` puts more weight on size. |
+| `--cpu=generic` | Use a portable baseline for the selected target. |
+| `--cpu=native` | Use this host's CPU and features. Requires the host target. |
+| `--cpu=<name>` | Select an LLVM CPU for the target architecture, such as `znver4` on x86-64. |
+| `--lto=off`, `--lto=thin`, `--lto=full` | Select [link-time optimization](../advanced/linking.md). Bare `--lto` selects full. |
+| `--pgo-generate`, `--pgo-use=<file>` | Instrument a program or consume a merged LLVM profile. |
+| `--fast-math` | Allow floating-point reassociation, contraction and assumptions about signed zero, NaNs and infinities. |
+| `--strip` | Run `llvm-strip` on a linked executable or shared library. Keep an unstripped copy when debugging. |
+| `--opt-report` | Save LLVM YAML remarks on inlining, vectorization and loop unrolling to `<output>.opt.yaml`. |
+
+```sh
+kinal run main.kn -O1 -- input.txt
+kinal build main.kn -O2 --lto=thin -o app
+kinal build main.kn -O3 --cpu=native --lto=full --opt-report -o app-local
+kinal build main.kn -Oz --strip -o app-small
+kinal build main.kn -O2 --emit ir -o main.ll
+```
+
+With no options the existing Native code generation path stays in effect. LTO defaults to off. Specifying CPU, fast math, PGO or an optimization report without a level selects O2. Strip alone leaves optimization unchanged. An explicit level also applies to IR, assembly and object output. With LTO, the level controls pre-link optimization. The linker may use a separate optimization policy, including level 2 for size modes. At O0 the compiler can still remove unreachable platform branches before LTO.
+
+A binary built for a specific CPU may use instructions unavailable on another machine. Choose a compatible baseline for distribution. Fast math is always opt-in, including at O3. Avoid it when code depends on exact IEEE floating-point behavior. The optimization level does not relax Kinal's type or bounds checks.
+
+A report covers compilation of a module and can be empty when there are no matching decisions. It does not include final linker passes. For `kinal run`, the selfhost driver writes `kinal-run.opt.yaml` in the current directory. For stable report names prefer a single source build with an explicit output. Use `--show-link` to inspect native tool arguments and `--time` to measure build phases.
+
+### Profile-guided optimization
+
+Use a hosted Native executable on the current host with a matching LLVM toolchain, compiler-rt profile runtime and `llvm-profdata`. Choose a representative workload. In PowerShell, add the Windows SDK directory and its `linker/` subdirectory to PATH, then run the example.
+
+```powershell
+kinal build main.kn -O2 --pgo-generate -o train.exe
+$env:LLVM_PROFILE_FILE = "$PWD/workload.profraw"
+.\train.exe
+Remove-Item Env:LLVM_PROFILE_FILE
+llvm-profdata merge workload.profraw -o workload.profdata
+kinal build main.kn -O2 --pgo-use=workload.profdata -o app.exe
+```
+
+The SDK tools directory is `linker/`. On POSIX set `LLVM_PROFILE_FILE=workload.profraw ./train` for the training run. For several workloads use distinct raw files and pass all of them to `llvm-profdata merge`. Keep sources, CPU, level and LTO consistent across training and use. Regenerate the data after changing the program. Generation and use are mutually exclusive. Both require a level above O0. A raw file must be merged before use.
+
+[Project profiles](project-files.md) can supply each setting. Override them with CLI values or `--no-fast-math`, `--no-strip`, `--no-opt-report`, `--no-pgo` and `--lto=off`.
+
 ### Linking Options
 
 | Option | Description |
@@ -182,6 +233,7 @@ If `--project` points to a directory, `kinal` looks for `kinal.knproj` first. Wi
 
 | Option | Description |
 |--------|-------------|
+| `--strict-null` | Check nullable references and definite assignment. Off by default. See [nullable references](../language/variables.md). |
 | `--no-module-discovery` | Disable automatic module discovery |
 | `--keep-temps` | Retain intermediate files |
 
@@ -221,6 +273,8 @@ If `--project` points to a directory, `kinal` looks for `kinal.knproj` first. Wi
 
 ## kinal run
 
+Accepts the same [native optimization options](#native-optimization) as `build`.
+
 Compile a source file to a native executable and run it immediately; the temporary file is deleted automatically after execution. Ideal for rapid iteration — similar to `go run`.
 
 ```
@@ -229,6 +283,7 @@ kinal run [options] <file.kn> [-- program-args...]
 
 | Option | Description |
 |--------|-------------|
+| `--strict-null` | Check nullable references and definite assignment. Off by default. See [nullable references](../language/variables.md). |
 | `--no-module-discovery` | Disable source file/module auto-discovery |
 | `--project <file\|dir>` | Run from `kinal.knproj` or a legacy project manifest |
 | `--profile <name>` | Select a profile from `kinal.knproj` |
@@ -282,7 +337,7 @@ kinal build main.kn --emit ir --keep-temps
 
 ```bash
 # Optimized build with LTO
-kinal build main.kn -o app --lto
+kinal build main.kn -o app -O2 --lto=thin
 
 # Static library
 kinal build mylib.kn --kind static -o libmylib.a

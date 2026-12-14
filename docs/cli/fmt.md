@@ -1,6 +1,6 @@
 # `kinal fmt`: Code Formatter
 
-`fmt` is built into the C compiler tool. It formats source text; it does not replace parsing, semantic checking, or runtime tests.
+The self-hosted compiler and C stage0 both provide `kinal fmt`. Run the compiler and your tests separately to check the formatted program.
 
 ## Commands and Exit Status
 
@@ -50,6 +50,8 @@ Function int Add(int a, int b)
 ```
 
 It does not rename symbols or convert localized alias tokens into canonical spellings. Naming conventions such as PascalCase function names are project guidance, not automatic formatter rewrites. Keep comments and string contents meaningful and review changes to unusual syntax as part of normal source review.
+
+For [variadic calls](../language/functions.md), keep `Expand values` and `Expand(values)` distinct. The first expands an array in an argument list. The second calls a function named `Expand`.
 
 ## CI and Editor Setup
 

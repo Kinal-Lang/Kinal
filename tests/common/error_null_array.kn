@@ -1,0 +1,6 @@
+Unit Tests.NullContract;
+Class User { Public int Id; }
+Static Function int Main()
+{
+    User[2] users = {New User()}; Return 0;
+}

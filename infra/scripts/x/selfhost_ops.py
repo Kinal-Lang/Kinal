@@ -18,7 +18,7 @@ from .context import (
 )
 from .llvm import detect_llvm_dir, llvm_bin_dir
 from .release_ops import build_official_stdpkg_klibs, create_kinalvm_stdpkg
-from .runtime_build import build_runtime_for_host, kinalvm_host_project
+from .runtime_build import build_cjson_for_available_targets, build_runtime_for_host, kinalvm_host_project
 from .util import run
 from .vm_metadata import generate_kinalvm_build_info
 from .compiler_metadata import generate_selfhost_build_info
@@ -222,7 +222,7 @@ def package_selfhost_toolchain(stage0: Path, stage1: Path) -> None:
     llvm_bin = llvm_bin_dir(detect_llvm_dir())
     linker_target = stage1_root / "linker"
     linker_target.mkdir(parents=True, exist_ok=True)
-    for name in ("llvm-ar", "llvm-lib", "lld-link", "ld64.lld"):
+    for name in ("llvm-ar", "llvm-lib", "lld-link", "ld64.lld", "llvm-strip", "llvm-profdata"):
         tool = llvm_bin / exe_name(name)
         if tool.is_file():
             shutil.copy2(tool, linker_target / tool.name)
@@ -234,6 +234,12 @@ def package_selfhost_toolchain(stage0: Path, stage1: Path) -> None:
     if runtime_source.is_dir():
         shutil.copytree(runtime_source, stage1_root / "runtime", dirs_exist_ok=True)
     runtime_target = stage1_root / "runtime" / host_tag()
+    if is_windows():
+        # PGO instrumentation must use compiler-rt from the same LLVM as clang.
+        root = llvm_bin.parent / "lib" / "clang"
+        for runtime in root.glob("*/lib/windows/clang_rt.profile-*.lib"):
+            runtime_target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(runtime, runtime_target / runtime.name)
     required_runtime = (
         (
             "kn_runtime.obj",
@@ -319,6 +325,8 @@ def refresh_selfhost_stage0_stdpkg(stage0: Path) -> None:
     versioned .klib payload must match the current selfhost/runtime sources.
     Release bundles intentionally contain no loose stdlib source tree.
     """
+    # The cJSON bridge and IO.Json declarations form a single numeric ABI.
+    build_cjson_for_available_targets(llvm_bin_dir(detect_llvm_dir()))
     build_official_stdpkg_klibs(stage0)
     target = stage0.parent / "stdpkg"
     if target.exists():
@@ -371,10 +379,23 @@ def build_selfhost_vm_runner(compiler: Path) -> Path:
     return runner
 
 
+def sync_stage0_bridges(stage0: Path, llvm_object: Path, runtime_object: Path) -> None:
+    """Refresh the host bridge in the private bootstrap SDK, never the installed SDK."""
+    if stage0.resolve().parent != selfhost_stage0_dir().resolve():
+        raise SystemExit(f"Expected the frozen bootstrap compiler, got {stage0}")
+    # Released Kinal linkers deduplicate --link-file by basename and inject
+    # the objects beside the seed. Both paths must implement the current ABI.
+    bridge_dir = stage0.parent / "bridge"
+    bridge_dir.mkdir(exist_ok=True)
+    for obj in (llvm_object, runtime_object):
+        shutil.copy2(obj, bridge_dir / obj.name)
+
+
 def build_selfhost_stage1(stage0: Path) -> Path:
     generate_selfhost_build_info()
     bridge_llvm = build_selfhost_bridge()
     bridge_runtime = bridge_llvm.with_name("kn_selfhost_runtime.o")
+    sync_stage0_bridges(stage0, bridge_llvm, bridge_runtime)
     stage1 = selfhost_stage1_exe()
     stage1.parent.mkdir(parents=True, exist_ok=True)
     command: list[str | Path] = [

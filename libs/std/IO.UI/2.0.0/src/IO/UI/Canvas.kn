@@ -52,7 +52,7 @@ Public Class DrawingContext
     {
         int left=x*Scale/100;int top=y*Scale/100;
         Native.kn_ui_gradient(_Surface,[i32](Left+left),[i32](Top+top),
-            [i32]((x+width)*Scale/100-left),[i32]((y+height)*Scale/100-top),fromColor,toColor,vertical?1:0);
+            [i32]((x+width)*Scale/100-left),[i32]((y+height)*Scale/100-top),fromColor,toColor,[i32](vertical?1:0));
     }
     Public Trusted Function void Write(string text, int x, int y, int width, int height, u32 argb,
                                        int size = 13, int weight = 400, bool mono = false, TextAlignment alignment = TextAlignment.Start)

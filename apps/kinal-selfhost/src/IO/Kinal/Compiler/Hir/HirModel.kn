@@ -28,7 +28,9 @@ Enum HirExpressionKind By int
     Switch,
     SwitchCase,
     PackageLiteral,
-    PropertyAccess
+    PropertyAccess,
+    CharacterArray,
+    StringJoin
 }
 
 Enum HirCallKind By int
@@ -40,6 +42,22 @@ Enum HirCallKind By int
     Constructor,
     DynamicFunction,
     Delegate
+}
+
+// A call has a formal argument chain for type checking and ABI layout.
+// Reordered calls also carry the source evaluation schedule on the chain head.
+Class HirArgumentEvaluation
+{
+    Public HirExpression Value;
+    Public TypeSymbol Target;
+    Public int Slot;
+
+    Public Safe Constructor(HirExpression value, TypeSymbol target, int slot)
+    {
+        This.Value = value;
+        This.Target = target;
+        This.Slot = slot;
+    }
 }
 
 Class HirExpression
@@ -58,14 +76,24 @@ Class HirExpression
     Public string Target;
     Public TokenKind Operator;
     Public bool HasPrimaryError;
+    // Conditional whose left operand is a reference evaluated once, then
+    // shared by the selected non-null branch.
+    Public bool NullGuard;
+    Public bool RequiresNonNull;
+    Public bool HasExpansion;
+    Public bool IsExpansion;
     Public bool HasArrayStorageBound;
+    Public bool ReadOnlyCharacters;
+    // Only contextual conversions check the tag. Explicit casts retain coercion semantics.
+    Public TypeSymbol ImplicitUnbox;
     // One-based hint into a Native function's root table. Zero means unseen.
     Public i32 NativeRootHint;
     Public HirExpression Left;
     Public HirExpression Right;
     Public HirExpression Third;
     Public HirExpression FirstArgument;
-    Private HirExpression LastArgument;
+    Public HirExpression LastArgument;
+    Public list EvaluationOrder;
     Public HirExpression Next;
 
     Public Safe Constructor(int kind, ExpressionNode syntax, TypeSymbol type)
@@ -74,7 +102,7 @@ Class HirExpression
         This.CallKind = [int](HirCallKind.None);
         This.Syntax = syntax;
         This.Type = type;
-        This.AsyncResultType = null;
+        This.AsyncResultType = type == null ? null : type.TaskResult;
         This.OperandType = null;
         This.Symbol = null;
         This.Function = null;
@@ -88,6 +116,16 @@ Class HirExpression
         This.FirstArgument = null;
         This.LastArgument = null;
         This.Next = null;
+    }
+
+    // A direct primitive conversion can be written into the final text buffer.
+    // Custom conversions and boxed values still need their normal evaluation.
+    Public Safe Function bool DirectTextValue()
+    {
+        If (This.Kind != [int](HirExpressionKind.Cast) || This.Function != null ||
+            This.Type.Name != "string" || This.Left == null || This.Left.Type == null) Return false;
+        string name = This.Left.Type.Name;
+        Return name == "int" || name == "i64" || name == "char";
     }
 
     Public Safe Function void AddArgument(HirExpression argument)
@@ -112,6 +150,8 @@ Class HirExpression
 Class HirStatement
 {
     Public int Kind;
+    // Source ordinal of a Record declaration or direct named Jump; zero otherwise.
+    Public int RecordOrdinal;
     Public string Name;
     Public TypeSymbol DeclaredType;
     Public ValueSymbol DeclaredSymbol;

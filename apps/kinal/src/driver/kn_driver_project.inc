@@ -54,6 +54,8 @@ typedef struct
     int has_no_default_libs;
     int no_default_libs;
     int hide_console;
+    int strict_null;
+    KnOptimization optimization;
     int has_auto_link;
     int auto_link;
     int has_source_mode;
@@ -762,6 +764,40 @@ static bool knproj_parse_build_block(KnProjParser *p, KnProjProfile *profile)
         {
             if (!knproj_parse_name(p, profile->linker_path, sizeof(profile->linker_path), "expected linker path"))
                 return false;
+        }
+        else if (knproj_text_eq_ci(key, "Optimization") || knproj_text_eq_ci(key, "LTO") ||
+                 knproj_text_eq_ci(key, "CPU") || knproj_text_eq_ci(key, "PgoUse"))
+        {
+            char value[KN_MAX_PATH];
+            if (!knproj_parse_name(p, value, sizeof(value), "expected optimization value")) return false;
+            KnOptimization *opt = &profile->optimization;
+            int ok = value[0] != 0;
+            if (knproj_text_eq_ci(key, "Optimization"))
+                ok = ok && native_level(opt, value);
+            else if (knproj_text_eq_ci(key, "LTO"))
+                ok = ok && parse_lto_mode(value, &opt->lto);
+            else if (knproj_text_eq_ci(key, "CPU"))
+                ok = ok && native_cpu(opt, value);
+            else copy_str(opt->pgo_use, sizeof(opt->pgo_use), value);
+            if (!ok)
+            {
+                knproj_set_error(p->path, key.line, key.col, "invalid optimization value");
+                p->failed = 1;
+                return false;
+            }
+        }
+        else if (knproj_text_eq_ci(key, "FastMath") || knproj_text_eq_ci(key, "Strip") ||
+                 knproj_text_eq_ci(key, "PgoGenerate") || knproj_text_eq_ci(key, "OptReport"))
+        {
+            KnOptimization *opt = &profile->optimization;
+            int *flag = knproj_text_eq_ci(key, "FastMath") ? &opt->fast_math :
+                        knproj_text_eq_ci(key, "Strip") ? &opt->strip :
+                        knproj_text_eq_ci(key, "PgoGenerate") ? &opt->pgo_generate : &opt->report;
+            if (!knproj_parse_bool(p, flag, "expected true or false")) return false;
+        }
+        else if (knproj_text_eq_ci(key, "StrictNull"))
+        {
+            if (!knproj_parse_bool(p, &profile->strict_null, "expected true or false")) return false;
         }
         else if (knproj_text_eq_ci(key, "HideConsole"))
         {
@@ -1615,5 +1651,23 @@ static bool prepare_project_source_graph(const KnProjectConfig *cfg, const KnPro
         return false;
     }
     if (out_mode) *out_mode = (mode == KN_PROJ_SOURCE_MODE_UNSET) ? KN_PROJ_SOURCE_MODE_REACHABLE_UNITS : mode;
+    return true;
+}
+
+static bool merge_native_options(KnOptimization *opt, const KnProjectConfig *config, const KnProjProfile *profile)
+{
+    const KnOptimization *base = &profile->optimization;
+    if (!opt->has_lto) opt->lto = base->lto;
+    if (!opt->level[0]) copy_str(opt->level, sizeof(opt->level), base->level);
+    if (!opt->cpu[0]) copy_str(opt->cpu, sizeof(opt->cpu), base->cpu);
+    if (!opt->set_fast_math) opt->fast_math = base->fast_math;
+    if (!opt->set_report) opt->report = base->report;
+    if (!opt->set_strip) opt->strip = base->strip;
+    if (!opt->set_pgo)
+    {
+        opt->pgo_generate = base->pgo_generate;
+        if (base->pgo_use[0] && !knproj_resolve_path(config, base->pgo_use, opt->pgo_use, sizeof(opt->pgo_use)))
+            return false;
+    }
     return true;
 }

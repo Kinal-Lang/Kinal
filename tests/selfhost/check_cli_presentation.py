@@ -92,6 +92,56 @@ def check_cli_presentation(compiler: Path, stage0: Path, root: Path, out: Path,
     cases: list[tuple[str, list[str | Path]]] = []
     def add(name: str, *args: str | Path) -> None:
         cases.append((name, list(args)))
+    for name, body in (("syntax", "a {} b {1 2} c {x"),
+                       ("literals", "{'xx' 'yy'}"),
+                       ("locations", "first={unknown} second={other}")):
+        sample = out / f"Interpolation-{name}.kn"
+        sample.write_text('Unit Tests.Interpolation;\nStatic Function int Main() {\n'
+                          f'    string text = [f]"{body}";\n    Return 0;\n}}\n', encoding='utf-8')
+        add("interpolation-" + name, "build", "--no-module-discovery", sample, "--emit", "check")
+    for name, declarations, body in (
+        ("duplicate-class", "Class Box { Public int[] A; Public Static int A; Public int A; }", ""),
+        ("duplicate-struct", "Struct Box { int A; int A; }", ""),
+        ("field-access", "Class Parent { int Hidden; Protected Static int Shared; } "
+         "Class Child By Parent { Public Function int Read() { Return Hidden; } }",
+         "Child item = New Child(); item.Hidden = 3; Parent.Shared = 4;"),
+        ("method-access", "Class Box { Private Static Function int Read() { Return 5; } "
+         "Protected Property int Value { Get { Return 5; } Set {} } }",
+         "Box item = New Box(); item.Value++; Return Box.Read();"),
+        ("receiver", "Class Box { Public int A; Public Static int B; }",
+         "Box b = New Box(); Box.A = 1; b.B = 2;"),
+        ("implicit-static", "Class Box { Public int A; Public Static Function int Read(){Return A;} }", ""),
+        ("method-receiver", "Class Box { Public Function int A(){Return 1;} "
+         "Public Static Function int B(){Return 2;} }", "Box b = New Box(); Box.A(); b.B();"),
+    ):
+        sample = out / f"Field-{name}.kn"
+        sample.write_text(f"Unit Tests.Fields;\n{declarations}\nStatic Function int Main() {{\n"
+                          f"    {body}\n    Return 0;\n}}\n", encoding="utf-8")
+        add("field-" + name, "build", "--no-module-discovery", sample, "--emit", "check")
+    for name, declaration, calls in (
+        ("layout", "Function int F(int a, int b=2, int c=3){Return a+b+c;}",
+         "F(1,z=3); F(1,b=4,b=5); F(1,a=2); F(c=3);"),
+        ("receiver", "Class Box { Public Constructor(int v=1){} Public Function int F(int v=2){Return v;} }",
+         "Box b=New Box(v=1); b.F(v=2);"),
+        ("static", "Class Box { Public Static Function int F(int v=1){Return v;} }", "Box.F(w=2);"),
+    ):
+        sample = out / f"Named-{name}.kn"
+        sample.write_text(f"Unit Tests.Named;\n{declaration}\nStatic Function int Main() {{\n"
+                          f"    {calls}\n    Return 0;\n}}\n", encoding="utf-8")
+        add("named-" + name, "build", "--no-module-discovery", sample, "--emit", "check")
+    for name, declaration, body in (
+        ("locations", "Function int One(){Return 1;}",
+         "Const int n=7; n++; int[] a={1}; any p=&a; any q=&One(); (1+2)++;"),
+        ("types", "", 'any x= -"s"; bool y=!1; any z=~2.5; any v=*3;'),
+        ("subscripts", "", 'int[] a={3}; any x=a[false]; dict d=dict.Create(); any y=d["x"];'),
+        ("pointer-safety", "Function int Read(int* p){p++; Return p[0];} "
+         "Safe Function int Value(int* p){Return *p;}", ""),
+        ("plus", "", "int x= +3;"),
+    ):
+        sample = out / f"Unary-{name}.kn"
+        sample.write_text(f"Unit Tests.Unary;\n{declaration}\nTrusted Static Function int Main() {{\n"
+                          f"    {body}\n    Return 0;\n}}\n", encoding="utf-8")
+        add("unary-" + name, "build", "--no-module-discovery", sample, "--emit", "check")
     add('no-arguments')
     for args in [('--help',), ('-h',), ('--version',), ('-V',), ('--version', '--verbose'),
                  ('help',), ('version',), ('unknown',), ('--unknown',), ('--lang',),
@@ -161,8 +211,11 @@ def check_cli_presentation(compiler: Path, stage0: Path, root: Path, out: Path,
     if manifest:
         sys.path.insert(0, str(Path(__file__).parent))
         from audit_manifest_diagnostics import collect_cases
+        strict_cases = {row["name"] for row in json.loads((root / 'tests/manifest.json').read_text(encoding='utf-8'))
+                        if '--strict-null' in row.get('compiler_args', [])}
         for name, sources, _, auto in collect_cases(root, 'windows' if os.name == 'nt' else 'macos' if sys.platform == 'darwin' else 'linux'):
-            add('manifest '+name, 'build', *([] if auto else ['--no-module-discovery']), *sources,
+            add('manifest '+name, 'build', *([] if auto else ['--no-module-discovery']),
+                *(['--strict-null'] if name in strict_cases else []), *sources,
                 '--color', 'never', '--emit', 'check', '-o', out/'summary.kcheck')
     def compare(case: tuple[int, tuple[str, list[str | Path]]]) -> dict:
         index, (name, original_args) = case

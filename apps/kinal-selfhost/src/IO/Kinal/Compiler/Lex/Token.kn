@@ -46,6 +46,78 @@ Safe Function string Text(Token token)
     Return token == null ? "" : token.Text;
 }
 
+Safe Function string Unquote(string raw)
+{
+    int length = IO.Text.Length(raw);
+    If (length >= 2 && IO.Text.StartsWith(raw, "\"") && IO.Text.EndsWith(raw, "\""))
+        Return IO.Text.Slice(raw, 1, length - 2);
+    Return raw;
+}
+
+Safe Function int DecodeEscape(int escaped, bool manifest)
+{
+    If (escaped == 110) Return 10;
+    If (escaped == 114) Return 13;
+    If (escaped == 116) Return 9;
+    If (escaped == 98) Return 8;
+    If (escaped == 102 && manifest) Return 12;
+    If (escaped == 48 && !manifest) Return 0;
+    Return escaped;
+}
+
+Trusted Function string DecodeString(string raw, bool manifest = false)
+{
+    string body = Unquote(raw);
+    If (IO.Text.IsEmpty(body)) Return "";
+    If (IO.Text.IndexOf(body, "\\") < 0) Return body;
+    If (IO.Runtime.IsNative)
+    {
+        int length = IO.Text.Length(body);
+        char* chars = [char*](body);
+        char* result = IO.Kinal.Runtime.AllocateText(length);
+        If (result == null) Return "";
+        int used = 0;
+        int i = 0;
+        While (i < length)
+        {
+            int value = [int](chars[i]);
+            If (value == 92 && i + 1 < length)
+            {
+                i = i + 1;
+                int escaped = [int](chars[i]);
+                value = DecodeEscape(escaped, manifest);
+            }
+            // A NUL char contributes no bytes to a language string.
+            If (value != 0)
+            {
+                result[used] = [char](value);
+                used = used + 1;
+            }
+            i = i + 1;
+        }
+        result[used] = '\0';
+        Return [string](result);
+    }
+    char[] bytes = body.ToChars();
+    list decoded = list.Create();
+    int start = 0;
+    int pos = 0;
+    While (pos < bytes.Length())
+    {
+        If ([int](bytes[pos]) == 92 && pos + 1 < bytes.Length())
+        {
+            If (pos > start) decoded.Add(IO.Text.Slice(body, start, pos - start));
+            pos = pos + 1;
+            int value = DecodeEscape([int](bytes[pos]), manifest);
+            If (value != 0) decoded.Add([string]([char](value)));
+            start = pos + 1;
+        }
+        pos = pos + 1;
+    }
+    If (pos > start) decoded.Add(IO.Text.Slice(body, start, pos - start));
+    Return IO.Text.Join(decoded, "");
+}
+
 Safe Function string Dump(Token token)
 {
     string escaped = IO.Text.Replace(Text(token), [string]([char](10)), "\\n");

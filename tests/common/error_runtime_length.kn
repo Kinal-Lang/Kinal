@@ -1,0 +1,6 @@
+Unit Tests.CollectionErrors;
+Static Function int Main()
+{
+    Var a = New int[1.5];
+    Return 0;
+}

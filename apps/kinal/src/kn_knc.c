@@ -166,7 +166,9 @@ typedef enum
     KNC_OP_FLOAT_TO_F32 = 137,
     KNC_OP_INT_TO_F32 = 138,
     KNC_OP_CALL_RANGE = 139,
-    KNC_OP_UINT_TO_FLOAT = 140
+    KNC_OP_UINT_TO_FLOAT = 140,
+    KNC_OP_LOAD_CHARS = 141,
+    KNC_OP_CONCAT_RANGE = 142
 } KncOpCode;
 
 typedef enum
@@ -415,6 +417,8 @@ struct KncFuncState
     int next_reg;
     int max_reg;
     int null_reg;
+    Expr *guard_input;
+    KncValue guard_value;
     int in_runtime_block;
     int block_start_reg;
     int block_until_reg;
@@ -1676,13 +1680,6 @@ static void emit_default_value(KncFuncState *st, int reg, Type type)
         emit_u8(st->code, KNC_OP_LOAD_BOOL);
         emit_u8(st->code, reg);
         emit_u8(st->code, 0);
-        return;
-    }
-    if (type.kind == TY_STRING)
-    {
-        emit_u8(st->code, KNC_OP_LOAD_STRING);
-        emit_u8(st->code, reg);
-        emit_u16(st->code, program_add_string(st->program, ""));
         return;
     }
     if (type.kind == TY_ARRAY)
@@ -3022,6 +3019,9 @@ static KncValue compile_is_check_from_value(KncFuncState *st, Expr *site, KncVal
     out.reg = -1;
     out.type = type_make(TY_BOOL);
 
+    if (target.kind == TY_ANY)
+        return emit_bool_const(st, value.type.kind != TY_VOID);
+
     if (value.type.kind == TY_NULL)
         return emit_bool_const(st, 0);
 
@@ -3237,7 +3237,7 @@ static const char *knc_invalid_cast_detail(Type src, Type dst)
     return knc_dup_text(buf);
 }
 
-static int emit_invalid_cast_throw(KncFuncState *st, Expr *site, Type src, Type dst)
+static int emit_error_throw(KncFuncState *st, Expr *site, const char *title, const char *message)
 {
     ClassDecl *error_class;
     Type field_type;
@@ -3273,8 +3273,8 @@ static int emit_invalid_cast_throw(KncFuncState *st, Expr *site, Type src, Type 
     emit_u8(st->code, error_reg);
     emit_u16(st->code, error_type_index);
 
-    title_value = emit_string_const(st, "Invalid Cast");
-    message_value = emit_string_const(st, knc_invalid_cast_detail(src, dst));
+    title_value = emit_string_const(st, title);
+    message_value = emit_string_const(st, message);
 
     emit_u8(st->code, KNC_OP_STORE_FIELD);
     emit_u8(st->code, error_reg);
@@ -3289,6 +3289,11 @@ static int emit_invalid_cast_throw(KncFuncState *st, Expr *site, Type src, Type 
     emit_u8(st->code, KNC_OP_THROW);
     emit_u8(st->code, error_reg);
     return 0;
+}
+
+static int emit_invalid_cast_throw(KncFuncState *st, Expr *site, Type src, Type dst)
+{
+    return emit_error_throw(st, site, "Invalid Cast", knc_invalid_cast_detail(src, dst));
 }
 
 static KncValue emit_checked_object_cast(KncFuncState *st, Expr *site, KncValue value, Type dst)
@@ -3475,10 +3480,12 @@ static KncValue compile_direct_call(KncFuncState *st, Expr *site, const char *na
 
     if (intrinsic_id >= 0)
     {
-        for (int i = 0; args && i < args->count; i++)
+        for (int step = 0; args && step < args->count; step++)
         {
+            int i = kn_argument_slot(args, step);
+            int before = st->next_reg;
             KncValue av;
-            if (arg_count >= 4)
+            if (args->count > 4)
             {
                 knc_diag_expr(st, args->items[i], "KNC bootstrap VM currently supports at most four function call arguments");
                 return out;
@@ -3488,7 +3495,9 @@ static KncValue compile_direct_call(KncFuncState *st, Expr *site, const char *na
                 av = knc_coerce_float_value(st, av, declaration->params.items[i].type);
             if (kn_diag_error_count() > 0)
                 return out;
-            arg_regs[arg_count++] = av.reg;
+            if (step + 1 < args->count && av.reg < before) av = move_to_fresh_reg(st, av);
+            arg_regs[i] = av.reg;
+            arg_count++;
         }
         return emit_builtin_call_regs(st, result_type, intrinsic_id, arg_count, arg_regs);
     }
@@ -3501,9 +3510,11 @@ static KncValue compile_direct_call(KncFuncState *st, Expr *site, const char *na
 
     program_mark_function_reachable(st->program, func_index);
 
-    for (int i = 0; args && i < args->count; i++)
+    for (int step = 0; args && step < args->count; step++)
     {
-        if (arg_count >= 4)
+        int i = kn_argument_slot(args, step);
+        int before = st->next_reg;
+        if (args->count > 4)
         {
             knc_diag_expr(st, args->items[i], "KNC bootstrap VM currently supports at most four function call arguments");
             return out;
@@ -3518,7 +3529,9 @@ static KncValue compile_direct_call(KncFuncState *st, Expr *site, const char *na
             }
             if (kn_diag_error_count() > 0)
                 return out;
-            arg_regs[arg_count++] = av.reg;
+            if (step + 1 < args->count && av.reg < before) av = move_to_fresh_reg(st, av);
+            arg_regs[i] = av.reg;
+            arg_count++;
         }
     }
 
@@ -3563,10 +3576,12 @@ static KncValue compile_call_func_index(KncFuncState *st, Expr *site, int func_i
 
     program_mark_function_reachable(st->program, func_index);
 
-    for (int i = 0; args && i < args->count; i++)
+    for (int step = 0; args && step < args->count; step++)
     {
+        int i = kn_argument_slot(args, step);
+        int before = st->next_reg;
         KncValue av;
-        if (arg_count >= 4)
+        if (args->count > 4)
         {
             knc_diag_expr(st, args->items[i], "KNC bootstrap VM currently supports at most four function call arguments");
             return out;
@@ -3577,7 +3592,9 @@ static KncValue compile_call_func_index(KncFuncState *st, Expr *site, int func_i
             av = knc_coerce_float_value(st, av, params->items[i].type);
         if (kn_diag_error_count() > 0)
             return out;
-        arg_regs[arg_count++] = av.reg;
+        if (step + 1 < args->count && av.reg < before) av = move_to_fresh_reg(st, av);
+        arg_regs[i] = av.reg;
+        arg_count++;
     }
 
     if (result_type.kind != TY_VOID)
@@ -3635,7 +3652,11 @@ static KncValue emit_instance_call(KncFuncState *st, Expr *site, int target, boo
     }
 
     if (wide)
+    {
         recv = move_to_fresh_reg(st, recv);
+        // Reserve the contiguous CALL_RANGE window before evaluating in source order.
+        for (int i = 0; i < count; i++) (void)alloc_reg(st);
+    }
     else if (count)
     {
         // A later argument may reassign a local holding the receiver.
@@ -3647,8 +3668,9 @@ static KncValue emit_instance_call(KncFuncState *st, Expr *site, int target, boo
             }
     }
     registers[0] = recv.reg;
-    for (int i = 0; i < count; i++)
+    for (int step = 0; step < count; step++)
     {
+        int i = kn_argument_slot(args, step);
         int temporary = st->next_reg;
         KncValue value = prepared_args ? prepared_args[i] : compile_method_call_arg(st, site, args->items[i], recv);
         if (kn_diag_error_count() > 0) return out;
@@ -3656,20 +3678,14 @@ static KncValue emit_instance_call(KncFuncState *st, Expr *site, int target, boo
             value = knc_coerce_float_value(st, value, params->items[i].type);
         if (wide)
         {
-            // Keep one register per evaluated argument. Expression temporaries
-            // above it can immediately be reused by the next argument.
-            if (st->next_reg == temporary) (void)alloc_reg(st);
-            if (temporary != value.reg)
-            {
-                emit_u8(st->code, KNC_OP_MOVE);
-                emit_u8(st->code, temporary);
-                emit_u8(st->code, value.reg);
-            }
-            st->next_reg = temporary + 1;
+            emit_u8(st->code, KNC_OP_MOVE);
+            emit_u8(st->code, first + 1 + i);
+            emit_u8(st->code, value.reg);
+            st->next_reg = temporary;
         }
         else
         {
-            if (i + 1 < count && value.reg < temporary)
+            if (step + 1 < count && value.reg < temporary)
                 value = move_to_fresh_reg(st, value);
             registers[i + 1] = value.reg;
         }
@@ -3723,7 +3739,7 @@ static int compile_assign_to_local(KncFuncState *st, Expr *target, Expr *value_e
 
     if (target && target->kind == EXPR_VAR)
     {
-        local = find_local(st, target->v.var.name);
+        local = target->unit_global ? 0 : find_local(st, target->v.var.name);
         if (!local)
         {
             int global_slot = program_find_global_slot(st->program, target->v.var.name);
@@ -3820,14 +3836,28 @@ static KncValue compile_if_expr(KncFuncState *st, Expr *e)
     if (kn_diag_error_count() > 0)
         return out;
 
+    Expr *saved_input = st->guard_input;
+    KncValue saved_value = st->guard_value;
+    if (e->coalesce)
+    {
+        st->guard_input = e->v.if_expr.cond;
+        st->guard_value = cond;
+        cond.reg = alloc_reg(st);
+        emit_u8(st->code, KNC_OP_NE);
+        emit_u8(st->code, cond.reg);
+        emit_u8(st->code, st->guard_value.reg);
+        emit_u8(st->code, st->null_reg);
+    }
     else_patch = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_FALSE, cond.reg);
     then_value = compile_expr(st, e->v.if_expr.then_expr);
+    st->guard_input = saved_input;
+    st->guard_value = saved_value;
     if ((type_is_integerish(then_value.type) || type_is_floatish(then_value.type)) &&
         (type_is_integerish(e->type) || type_is_floatish(e->type)))
         then_value = knc_coerce_binary_numeric_operand(st, e->v.if_expr.then_expr, then_value, e->type);
     if (kn_diag_error_count() > 0)
         return out;
-    if (then_value.reg != out.reg)
+    if (e->type.kind != TY_VOID && then_value.reg != out.reg)
     {
         emit_u8(st->code, KNC_OP_MOVE);
         emit_u8(st->code, out.reg);
@@ -3836,6 +3866,11 @@ static KncValue compile_if_expr(KncFuncState *st, Expr *e)
     end_patch = emit_jump_placeholder(st->code, KNC_OP_JUMP);
     patch_u16(st->code, else_patch, current_ip(st->code));
 
+    if (!e->v.if_expr.else_expr)
+    {
+        patch_u16(st->code, end_patch, current_ip(st->code));
+        return out;
+    }
     else_value = compile_expr(st, e->v.if_expr.else_expr);
     if ((type_is_integerish(else_value.type) || type_is_floatish(else_value.type)) &&
         (type_is_integerish(e->type) || type_is_floatish(e->type)))
@@ -3858,6 +3893,7 @@ static KncValue compile_incdec(KncFuncState *st, Expr *e)
     KncValue out;
     int value_reg;
     int updated_reg;
+    int global_slot = -1;
 
     out.reg = -1;
     out.type = e->type;
@@ -3877,16 +3913,22 @@ static KncValue compile_incdec(KncFuncState *st, Expr *e)
     {
         if (!e->v.unary.expr || e->v.unary.expr->kind != EXPR_VAR)
         {
-            knc_diag_expr(st, e, "Only locals and properties support ++/-- in the bootstrap KNC emitter");
+            knc_diag_expr(st, e, "Only variables and properties support ++/-- in the bootstrap KNC emitter");
             return out;
         }
-        local = find_local(st, e->v.unary.expr->v.var.name);
-        if (!local)
+        Expr *target = e->v.unary.expr;
+        local = target->unit_global ? NULL : find_local(st, target->v.var.name);
+        if (local) value_reg = load_local_value(st, local);
+        else
         {
-            knc_diag_expr(st, e, "Unknown local variable in ++/-- expression");
-            return out;
+            global_slot = program_find_global_slot(st->program, target->v.var.name);
+            if (global_slot < 0)
+            {
+                knc_diag_expr(st, e, "Unknown variable in ++/-- expression");
+                return out;
+            }
+            value_reg = compile_expr(st, target).reg;
         }
-        value_reg = load_local_value(st, local);
     }
     out.reg = value_reg;
     if (e->v.unary.is_postfix)
@@ -3966,8 +4008,13 @@ static KncValue compile_incdec(KncFuncState *st, Expr *e)
         KncValue updated = {updated_reg, value_type};
         (void)compile_resolved_member_call(st, setter, &recv, &updated);
     }
-    else
-        store_local_value(st, local, updated_reg);
+    else if (global_slot >= 0)
+    {
+        emit_u8(st->code, KNC_OP_STORE_GLOBAL);
+        emit_u8(st->code, updated_reg);
+        emit_u16(st->code, global_slot);
+    }
+    else store_local_value(st, local, updated_reg);
     if (!e->v.unary.is_postfix) out.reg = updated_reg;
     return out;
 }
@@ -4058,8 +4105,21 @@ static KncValue compile_resolved_call(KncFuncState *st, Expr *expr)
     if (expr->resolved_call.kind == KN_CALL_TARGET_BUILTIN)
         return compile_builtin_invoke(st, expr->type, expr->resolved_call.builtin_id,
                                       0, 0, &expr->v.call.args);
+    if (expr->resolved_call.kind == KN_CALL_TARGET_DELEGATE_KINAL)
+    {
+        Expr slot = {0}, invoke = {0};
+        slot.kind = EXPR_VAR;
+        slot.v.var.name = expr->resolved_call.symbol;
+        slot.type = type_class("IO.Type.Object.Function");
+        invoke.kind = EXPR_INVOKE;
+        invoke.type = expr->type;
+        invoke.line = slot.line = expr->line;
+        invoke.col = slot.col = expr->col;
+        invoke.v.invoke.callee = &slot;
+        invoke.v.invoke.args = expr->v.call.args;
+        return compile_expr(st, &invoke);
+    }
     if (expr->resolved_call.kind == KN_CALL_TARGET_FUNCTION ||
-        expr->resolved_call.kind == KN_CALL_TARGET_DELEGATE_KINAL ||
         expr->resolved_call.kind == KN_CALL_TARGET_DELEGATE_C)
         return compile_direct_call(st, expr, expr->resolved_call.symbol,
                                    expr->type, &expr->v.call.args);
@@ -5021,9 +5081,56 @@ static KncValue compile_scalar_cast(KncFuncState *st, Expr *site, KncValue value
         }
         if (type_is_floatish(value.type))
         {
+            int uns = knc_unsigned_integer_source_bits(target) != 0 || target.kind == TY_CHAR;
+            double limit = (uns ? 2.0 : 1.0) * (double)(UINT64_C(1) << (knc_switch_integer_bits(target) - 1));
+            int bound = alloc_reg(st);
+            int invalid = -1;
+            for (int i = 0; i < 2; ++i)
+            {
+                emit_u8(st->code, KNC_OP_LOAD_FLOAT);
+                emit_u8(st->code, bound);
+                emit_u16(st->code, program_add_float(st->program, i ? limit : (uns ? 0.0 : -limit)));
+                emit_u8(st->code, i ? KNC_OP_LT_FLOAT : KNC_OP_GE_FLOAT);
+                emit_u8(st->code, out.reg);
+                emit_u8(st->code, value.reg);
+                emit_u8(st->code, bound);
+                if (!i) invalid = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_FALSE, out.reg);
+            }
+            int valid = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_TRUE, out.reg);
+            patch_u16(st->code, invalid, current_ip(st->code));
+            emit_invalid_cast_throw(st, site, value.type, target);
+            patch_u16(st->code, valid, current_ip(st->code));
+            int done = -1;
+            if (knc_unsigned_integer_source_bits(target) == 64)
+            {
+                int boundary = alloc_reg(st), temp = alloc_reg(st);
+                emit_u8(st->code, KNC_OP_LOAD_FLOAT);
+                emit_u8(st->code, boundary);
+                emit_u16(st->code, program_add_float(st->program, 9223372036854775808.0));
+                emit_u8(st->code, KNC_OP_GE_FLOAT);
+                emit_u8(st->code, temp);
+                emit_u8(st->code, value.reg);
+                emit_u8(st->code, boundary);
+                int low = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_FALSE, temp);
+                emit_u8(st->code, KNC_OP_SUB_FLOAT);
+                emit_u8(st->code, temp);
+                emit_u8(st->code, value.reg);
+                emit_u8(st->code, boundary);
+                emit_u8(st->code, KNC_OP_FLOAT_TO_INT);
+                emit_u8(st->code, out.reg);
+                emit_u8(st->code, temp);
+                int high = emit_int_const_reg(st, INT64_MIN);
+                emit_u8(st->code, KNC_OP_ADD_INT);
+                emit_u8(st->code, out.reg);
+                emit_u8(st->code, out.reg);
+                emit_u8(st->code, high);
+                done = emit_jump_placeholder(st->code, KNC_OP_JUMP);
+                patch_u16(st->code, low, current_ip(st->code));
+            }
             emit_u8(st->code, KNC_OP_FLOAT_TO_INT);
             emit_u8(st->code, out.reg);
             emit_u8(st->code, value.reg);
+            if (done >= 0) patch_u16(st->code, done, current_ip(st->code));
             out.type = target;
             return knc_normalize_integer_cast(st, out, target);
         }
@@ -5139,10 +5246,143 @@ static KncValue compile_dynamic_scalar_cast(KncFuncState *st, Expr *site, KncVal
 
 static KncValue compile_expr(KncFuncState *st, Expr *e)
 {
+    if (e && e == st->guard_input) return st->guard_value;
     KncValue value = compile_expr_raw(st, e);
+    if (kn_diag_error_count() == 0 && e && value.type.kind == TY_ANY && e->implicit_unbox != TY_VOID)
+    {
+        Type target = type_make(e->implicit_unbox);
+        KncValue matches = compile_is_check_from_value(st, e, value, target);
+        int ok = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_TRUE, matches.reg);
+        emit_invalid_cast_throw(st, e, value.type, target);
+        patch_u16(st->code, ok, current_ip(st->code));
+        value.type = target;
+        if (type_is_integerish(target) && target.kind != TY_CHAR)
+        {
+            int wide = value.reg;
+            value = knc_normalize_integer_cast(st, value, target);
+            if (wide != value.reg)
+            {
+                int fits = alloc_reg(st);
+                emit_u8(st->code, KNC_OP_EQ);
+                emit_u8(st->code, fits);
+                emit_u8(st->code, wide);
+                emit_u8(st->code, value.reg);
+                int valid = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_TRUE, fits);
+                emit_invalid_cast_throw(st, e, type_make(TY_ANY), target);
+                patch_u16(st->code, valid, current_ip(st->code));
+            }
+        }
+    }
     if (kn_diag_error_count() == 0 && e)
         value = knc_coerce_float_value(st, value, e->type);
     return value;
+}
+
+static void emit_three_regs(ByteBuf *code, int op, int a, int b, int c)
+{
+    emit_u8(code, op);
+    emit_u8(code, a);
+    emit_u8(code, b);
+    emit_u8(code, c);
+}
+
+static KncValue compile_expanded_array(KncFuncState *st, Expr *e)
+{
+    Type element = type_immediate_elem(e->type);
+    ExprList *items = &e->v.array.items;
+    KncValue result;
+    result.reg = alloc_reg(st);
+    result.type = e->type;
+    int length = emit_int_const_reg(st, 0);
+    int staging = -1;
+    if (items->count > 16)
+    {
+        staging = alloc_reg(st);
+        int size = emit_int_const_reg(st, items->count);
+        emit_three_regs(st->code, KNC_OP_NEW_ARRAY, staging, size, 0);
+    }
+    int first = st->next_reg;
+    for (int i = 0; i < items->count; ++i)
+    {
+        int slot = alloc_reg(st);
+        Expr *item = items->items[i];
+        KncValue value = compile_value_expr(st, item);
+        if (kn_diag_error_count()) return result;
+        if (item->is_expansion)
+        {
+            int size = alloc_reg(st);
+            emit_u8(st->code, KNC_OP_ARRAY_LENGTH);
+            emit_u8(st->code, size);
+            emit_u8(st->code, value.reg);
+            emit_three_regs(st->code, KNC_OP_ADD_INT, length, length, size);
+        }
+        else
+        {
+            value = knc_coerce_float_value(st, value, element);
+            emit_u8(st->code, KNC_OP_INC_INT);
+            emit_u8(st->code, length);
+        }
+        if (staging >= 0)
+        {
+            int index = emit_int_const_reg(st, i);
+            emit_three_regs(st->code, KNC_OP_STORE_INDEX, staging, index, value.reg);
+        }
+        else
+        {
+            emit_u8(st->code, KNC_OP_MOVE);
+            emit_u8(st->code, slot);
+            emit_u8(st->code, value.reg);
+        }
+        st->next_reg = staging >= 0 ? first : slot + 1;
+    }
+    emit_three_regs(st->code, KNC_OP_NEW_ARRAY, result.reg, length, value_kind_from_type(element));
+    int offset = emit_int_const_reg(st, 0);
+    int mark = st->next_reg;
+    for (int i = 0; i < items->count; ++i)
+    {
+        int source = first + i;
+        if (staging >= 0)
+        {
+            source = alloc_reg(st);
+            int index = emit_int_const_reg(st, i);
+            emit_three_regs(st->code, KNC_OP_LOAD_INDEX, source, staging, index);
+        }
+        Expr *item = items->items[i];
+        if (item->is_expansion)
+        {
+            int index = emit_int_const_reg(st, 0);
+            int size = alloc_reg(st);
+            emit_u8(st->code, KNC_OP_ARRAY_LENGTH);
+            emit_u8(st->code, size);
+            emit_u8(st->code, source);
+            int start = current_ip(st->code);
+            int more = alloc_reg(st);
+            emit_three_regs(st->code, KNC_OP_LT_INT, more, index, size);
+            int end = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_FALSE, more);
+            KncValue value;
+            value.reg = alloc_reg(st);
+            value.type = type_immediate_elem(item->type);
+            emit_three_regs(st->code, KNC_OP_LOAD_INDEX, value.reg, source, index);
+            value = copy_struct_value(st, value);
+            emit_three_regs(st->code, KNC_OP_STORE_INDEX, result.reg, offset, value.reg);
+            emit_u8(st->code, KNC_OP_INC_INT);
+            emit_u8(st->code, offset);
+            emit_u8(st->code, KNC_OP_INC_INT);
+            emit_u8(st->code, index);
+            emit_u8(st->code, KNC_OP_JUMP);
+            emit_u16(st->code, start);
+            patch_u16(st->code, end, current_ip(st->code));
+        }
+        else
+        {
+            emit_three_regs(st->code, KNC_OP_STORE_INDEX, result.reg, offset, source);
+            emit_u8(st->code, KNC_OP_INC_INT);
+            emit_u8(st->code, offset);
+        }
+        st->next_reg = mark;
+    }
+    st->next_reg = result.reg + 1;
+    return result;
 }
 
 static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
@@ -5187,9 +5427,10 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
         emit_u16(st->code, program_add_int(st->program, e->v.int_val));
         return out;
 
+    case EXPR_CHARACTERS:
     case EXPR_STRING:
         out.reg = alloc_reg(st);
-        emit_u8(st->code, KNC_OP_LOAD_STRING);
+        emit_u8(st->code, e->kind == EXPR_CHARACTERS ? KNC_OP_LOAD_CHARS : KNC_OP_LOAD_STRING);
         emit_u8(st->code, out.reg);
         emit_u16(st->code, program_add_string(st->program, e->v.str_val.ptr ? e->v.str_val.ptr : ""));
         return out;
@@ -5240,6 +5481,7 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
 
     case EXPR_ARRAY:
     {
+        if (e->v.array.has_expansion) return compile_expanded_array(st, e);
         Type elem_type = type_immediate_elem(e->type);
         int length = (e->type.kind == TY_ARRAY && e->type.array_len >= 0) ? (int)e->type.array_len : e->v.array.items.count;
         int len_reg;
@@ -5320,10 +5562,10 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
 
     case EXPR_VAR:
     {
-        KncLocal *local = find_local(st, e->v.var.name);
+        KncLocal *local = e->unit_global ? 0 : find_local(st, e->v.var.name);
         if (!local)
         {
-            if (st->has_this)
+            if (st->has_this && !e->unit_global)
             {
                 Type field_type = type_make(TY_UNKNOWN);
                 int field_index = -1;
@@ -5474,7 +5716,7 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
 
             if (src && src->kind == EXPR_VAR)
             {
-                KncLocal *local = find_local(st, src->v.var.name);
+                KncLocal *local = src->unit_global ? 0 : find_local(st, src->v.var.name);
                 if (local)
                 {
                     if (local->storage == KNC_LOCAL_CAPTURE)
@@ -5681,6 +5923,24 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
 
     case EXPR_NEW:
     {
+        if (e->v.new_expr.array_element)
+        {
+            Type elem = type_immediate_elem(e->type);
+            KncValue length = compile_value_expr(st, e->v.new_expr.args.items[0]);
+            out.reg = alloc_reg(st);
+            int mark = st->next_reg;
+            int limit = emit_int_const_reg(st, elem.kind == TY_BOOL ? 2147483648LL : 268435456LL);
+            int valid = alloc_reg(st);
+            emit_width_binary_op(st, KNC_OP_ULT_INT, valid, length.reg, limit, 64);
+            int ok = emit_branch_placeholder(st->code, KNC_OP_JUMP_IF_TRUE, valid);
+            emit_error_throw(st, e, "Invalid Array Length", "Array allocation size out of range");
+            patch_u16(st->code, ok, current_ip(st->code));
+            st->next_reg = mark;
+            emit_three_regs(st->code, KNC_OP_NEW_ARRAY, out.reg, length.reg, value_kind_from_type(elem));
+            if (elem.kind == TY_STRUCT || elem.kind == TY_ARRAY || elem.kind == TY_PACKAGE)
+                emit_array_defaults(st, out.reg, length.reg, elem, 0);
+            return out;
+        }
         int type_index = program_find_type(st->program, e->v.new_expr.class_name);
         int ctor_func_index = program_find_method_function(st->program, e->v.new_expr.class_name, e->v.new_expr.ctor_index);
         out.reg = alloc_reg(st);
@@ -5716,6 +5976,11 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
         {
             target_kind = 1;
             target_index = map_builtin_id(e->v.func_ref.builtin_id);
+        }
+        else if (e->resolved_call.kind == KN_CALL_TARGET_STATIC_METHOD)
+        {
+            target_index = program_find_method_function(st->program, e->resolved_call.owner,
+                e->resolved_call.method_index);
         }
         else if (e->v.func_ref.qname)
         {
@@ -5865,7 +6130,7 @@ static KncValue compile_expr_raw(KncFuncState *st, Expr *e)
         {
             int func_index = program_find_method_function(st->program, e->v.cast.custom_method_owner, e->v.cast.custom_method_index);
             Expr *items[1];
-            ExprList args;
+            ExprList args = {0};
             items[0] = e->v.cast.expr;
             args.items = items;
             args.count = 1;
@@ -7014,7 +7279,7 @@ static const char *knc_opcode_name(int op)
         "LoopArraySumIntLeInc", "LoopSumIntLtInc", "LoopSumIntLeInc", "AddIntImm", "SubIntImm",
         "MulIntImm", "DivIntImm", "LtIntImm", "LeIntImm", "GtIntImm", "GeIntImm",
         "BitAndIntImm", "BitOrIntImm", "BitXorIntImm", "ShlIntImm", "ShrIntImm", "UDivInt",
-        "URemInt", "ULtInt", "ULeInt", "UGtInt", "UGeInt", "LShrInt", "FloatToF32", "IntToF32", "CallRange", "UIntToFloat"
+        "URemInt", "ULtInt", "ULeInt", "UGtInt", "UGeInt", "LShrInt", "FloatToF32", "IntToF32", "CallRange", "UIntToFloat", "LoadChars", "ConcatRange"
     };
     return op >= 0 && op < (int)(sizeof(names) / sizeof(names[0])) ? names[op] : "Unknown";
 }
@@ -7029,7 +7294,7 @@ static int knc_instruction_size(int op)
         op == KNC_OP_MAKE_PTR_LOCAL || (op >= KNC_OP_MAKE_PTR_CELL && op <= KNC_OP_STORE_PTR) ||
         (op >= KNC_OP_LOOP_INT_LT_INC && op <= KNC_OP_LOOP_INT_NE_DEC) ||
         (op >= KNC_OP_INT_TO_FLOAT && op <= KNC_OP_FLOAT_TO_BOOL) || op == KNC_OP_FLOAT_TO_F32 || op == KNC_OP_UINT_TO_FLOAT) return 3;
-    if (op == KNC_OP_INT_TO_F32 || op == KNC_OP_LOAD_INT || op == KNC_OP_LOAD_FLOAT || op == KNC_OP_LOAD_STRING || op == KNC_OP_LOAD_CHAR ||
+    if (op == KNC_OP_CONCAT_RANGE || op == KNC_OP_INT_TO_F32 || op == KNC_OP_LOAD_INT || op == KNC_OP_LOAD_FLOAT || op == KNC_OP_LOAD_STRING || op == KNC_OP_LOAD_CHARS || op == KNC_OP_LOAD_CHAR ||
         (op >= KNC_OP_ADD_INT && op <= KNC_OP_DIV_FLOAT) || (op >= KNC_OP_EQ && op <= KNC_OP_SHR_INT) ||
         op == KNC_OP_JUMP_IF_FALSE || op == KNC_OP_JUMP_IF_TRUE || op == KNC_OP_NEW_OBJECT || op == KNC_OP_NEW_ARRAY ||
         op == KNC_OP_LOAD_INDEX || op == KNC_OP_STORE_INDEX || op == KNC_OP_ARRAY_ADD ||
@@ -7122,14 +7387,16 @@ static void knc_write_instruction_listing(FILE *fp, const KncProgram *program,
     char builtin_name[128];
 
     fprintf(fp, "%04d: %-24s", pc, knc_opcode_name(op));
-    if (op == KNC_OP_LOAD_INT || op == KNC_OP_LOAD_FLOAT || op == KNC_OP_LOAD_STRING || op == KNC_OP_LOAD_CHAR)
+    if (op == KNC_OP_CONCAT_RANGE)
+        fprintf(fp, "r%d, r%d count=%d", code[pc + 1], code[pc + 2], code[pc + 3]);
+    else if (op == KNC_OP_LOAD_INT || op == KNC_OP_LOAD_FLOAT || op == KNC_OP_LOAD_STRING || op == KNC_OP_LOAD_CHARS || op == KNC_OP_LOAD_CHAR)
     {
         int index = knc_u16_at(code, pc + 2);
         knc_listing_reg(fp, code[pc + 1]);
         fprintf(fp, ", #%d", index);
         if (op == KNC_OP_LOAD_INT && index < program->ints.count) fprintf(fp, "               ; %" PRId64, program->ints.items[index]);
         else if (op == KNC_OP_LOAD_FLOAT && index < program->floats.count) fprintf(fp, "               ; %.17g", program->floats.items[index]);
-        else if (op == KNC_OP_LOAD_STRING && index < program->strings.count) { fputs("               ; ", fp); knc_listing_quoted(fp, program->strings.items[index]); }
+        else if ((op == KNC_OP_LOAD_STRING || op == KNC_OP_LOAD_CHARS) && index < program->strings.count) { fputs("               ; ", fp); knc_listing_quoted(fp, program->strings.items[index]); }
         else if (op == KNC_OP_LOAD_CHAR && index < program->ints.count) fprintf(fp, "               ; '%c'", (int)program->ints.items[index]);
     }
     else if (op == KNC_OP_INT_TO_F32)
@@ -7496,6 +7763,9 @@ int kn_emit_knc(const char *out_path,
         Func *f = &funcs->items[i];
         KncFuncRecord rec;
 
+        if (f->is_delegate && f->delegate_abi == KN_DELEGATE_ABI_KINAL)
+            program_add_global(&program, f->qname ? f->qname : f->name,
+                               type_class("IO.Type.Object.Function"), 0);
         if (f->is_extern || f->is_delegate || f->type_param_count > 0)
             continue;
         if (!type_is_vm_value(f->ret_type) && f->ret_type.kind != TY_VOID)

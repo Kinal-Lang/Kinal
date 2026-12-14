@@ -10,6 +10,7 @@ Get IO.Kinal.Runtime.Exception;
 Get IO.Kinal.Runtime.Async;
 Get IO.Kinal.Runtime.GarbageCollector;
 Get IO.Kinal.Compiler.Lex.TokenKind;
+Get IO.Kinal.Compiler.Lex.Token;
 Get IO.Kinal.Compiler.Syntax.Nodes;
 Get IO.Kinal.Compiler.Syntax.SyntaxTree;
 Get IO.Kinal.Compiler.Types.TypeSymbol;
@@ -21,6 +22,8 @@ Get IO.Kinal.Compiler.Backend.LlvmModel;
 
 Class NativeBackend
 {
+    Private HirExpression GuardInput;
+    Private LlvmValue GuardValue;
     Public SemanticCompilation Semantics;
     Public LlvmModule Module;
     Public LlvmTypeBinding FirstType;
@@ -33,6 +36,7 @@ Class NativeBackend
     Private list FunctionBindings;
     Private HirDefinitionIndex Definitions;
     Private list GlobalBindings;
+    Private dict CharacterData;
     Private LlvmGlobalBinding LastGlobal;
     Public byte* AnyType;
     Private LlvmFunctionBinding GlobalInitializer;
@@ -54,6 +58,7 @@ Class NativeBackend
         This.FunctionTargetsByArity = list.Create();
         This.FunctionBindings = list.Create();
         This.GlobalBindings = list.Create();
+        This.CharacterData = dict.Create();
         This.Definitions = New HirDefinitionIndex(semantics.FirstHirModule,
             semantics.RegisteredFunctionCount, semantics.GlobalCount);
         For (int functionIndex = 0; functionIndex < semantics.RegisteredFunctionCount; functionIndex++) This.FunctionBindings.Add(null);
@@ -85,48 +90,12 @@ Class NativeBackend
 
     Public Safe Function string Unquote(string raw)
     {
-        int length = IO.Text.Length(raw);
-        If (length >= 2 && IO.Text.StartsWith(raw, "\"") && IO.Text.EndsWith(raw, "\""))
-            Return IO.Text.Slice(raw, 1, length - 2);
-        Return raw;
+        Return IO.Kinal.Compiler.Lex.Token.Unquote(raw);
     }
 
-    Public Trusted Function string DecodeString(string raw)
+    Public Safe Function string DecodeString(string raw)
     {
-        string body = This.Unquote(raw);
-        If (IO.Text.IsEmpty(body)) Return "";
-        If (IO.Text.IndexOf(body, "\\") < 0) Return body;
-        int length = IO.Text.Length(body);
-        char* chars = [char*](body);
-        char* result = IO.Kinal.Runtime.AllocateText(length);
-        If (result == null) Return "";
-        int used = 0;
-        int i = 0;
-        While (i < length)
-        {
-            int value = [int](chars[i]);
-            If (value == 92 && i + 1 < length)
-            {
-                i = i + 1;
-                int escaped = [int](chars[i]);
-                If (escaped == 110) value = 10;
-                ElseIf (escaped == 114) value = 13;
-                ElseIf (escaped == 116) value = 9;
-                ElseIf (escaped == 98) value = 8;
-                ElseIf (escaped == 48) value = 0;
-                Else value = escaped;
-            }
-            // The previous char-to-string conversion contributes no bytes
-            // for NUL in Kinal's NUL-terminated string representation.
-            If (value != 0)
-            {
-                result[used] = [char](value);
-                used = used + 1;
-            }
-            i = i + 1;
-        }
-        result[used] = '\0';
-        Return [string](result);
+        Return IO.Kinal.Compiler.Lex.Token.DecodeString(raw);
     }
 
     Public Safe Function int DecodeCharacter(string raw)
@@ -155,38 +124,6 @@ Class NativeBackend
             index = index + 1;
         }
         Return value;
-    }
-
-    Public Safe Function string LanguageVersion()
-    {
-        string directory = IO.Path.Directory(
-            IO.Kinal.Runtime.ExecutablePath());
-        string packaged = IO.File.ReadAllText(IO.Path.Combine(directory, "VERSION"));
-        If (packaged != null && IO.Text.StartsWith(packaged, "kinal="))
-        {
-            int packagedEnd = IO.Text.IndexOf(packaged, "\n");
-            If (packagedEnd < 0) packagedEnd = IO.Text.Length(packaged);
-            Return IO.Text.Trim(IO.Text.Slice(packaged, 6, packagedEnd - 6));
-        }
-        // Older development bundles placed VERSION three directories above
-        // the executable. Keep that bootstrap layout as a compatibility path.
-        int level = 0;
-        While (level < 3)
-        {
-            directory = IO.Path.Directory(directory);
-            level = level + 1;
-        }
-        string contents = IO.File.ReadAllText(IO.Path.Combine(directory, "VERSION"));
-        If (contents == null || !IO.Text.StartsWith(contents, "kinal=")) Return "unknown";
-        int end = IO.Text.IndexOf(contents, "\n");
-        If (end < 0) end = IO.Text.Length(contents);
-        Return IO.Text.Trim(IO.Text.Slice(contents, 6, end - 6));
-    }
-
-    Public Safe Function string ExpandFormattedString(string raw)
-    {
-        string decoded = This.DecodeString(raw);
-        Return IO.Text.Replace(decoded, "{IO.Version}", This.LanguageVersion());
     }
 
     Public Trusted Function string Sanitize(string name)
@@ -287,6 +224,7 @@ Class NativeBackend
 
     Public Safe Function LlvmTypeBinding FindTypeBinding(TypeSymbol symbol)
     {
+        If (symbol != null && symbol.NonNull != null) symbol = symbol.NonNull;
         If (symbol == null || symbol.NativeBindingHint == 0) Return null;
         int slot = symbol.NativeBindingHint;
         If (slot > 0 && slot <= This.TypeBindings.Count())
@@ -356,13 +294,11 @@ Class NativeBackend
 
     Public Safe Function int InstanceFieldCount(TypeSymbol type)
     {
-        If (type == null || type.Declaration == null) Return 0;
-        int count = This.InstanceFieldCount(type.BaseType);
-        FieldDecl field = type.Declaration.FirstField;
-        While (field != null)
+        int count = 0;
+        While (type != null && type.Declaration != null)
         {
-            If (!field.IsStatic) count = count + 1;
-            field = field.Next;
+            count = count + type.Declaration.OwnInstanceFieldCount;
+            type = type.BaseType;
         }
         Return count;
     }
@@ -483,8 +419,6 @@ Class NativeBackend
         If (expression.Kind == [int](ExpressionKind.String))
             Return expression.IsRawString ? This.Unquote(expression.Text) :
                 This.DecodeString(expression.Text);
-        If (expression.Kind == [int](ExpressionKind.FormattedString))
-            Return This.ExpandFormattedString(expression.Text);
         If (expression.Kind == [int](ExpressionKind.Binary) &&
             expression.Operator == TokenKind.Plus)
         {
@@ -511,7 +445,7 @@ Class NativeBackend
             (expression.Kind == [int](ExpressionKind.Name) ||
              expression.Kind == [int](ExpressionKind.Member)))
             Return This.Module.ConstInt(type,
-                This.EnumValue(valueType,
+                This.Semantics.EnumValue(valueType,
                     This.Semantics.ExpressionPath(expression)));
         If (expression.Kind == [int](ExpressionKind.Number))
         {
@@ -611,6 +545,8 @@ Class NativeBackend
         ExpressionNode initializer = symbol.Declaration.Initializer;
         // Freestanding storage has no executable initializer. Its validator
         // rejects non-constant startup before this constant-only path is used.
+        byte* folded = This.FoldedStringInitializer(type, This.BoundGlobalInitializer(symbol));
+        If (folded != null) Return folded;
         If (initializer != null && initializer.Kind == [int](ExpressionKind.Name))
             Return This.Module.ConstNull(This.TypeHandle(type));
         If (type.Kind != [int](TypeKind.ArrayType))
@@ -740,7 +676,7 @@ Class NativeBackend
                 byte* data = This.Module.BitCast(binding.StaticStorage, This.Module.PointerType(This.TypeHandle(type.ElementType)),
                     This.Unique("global_items"));
                 This.InitializeArrayElements(context, type.ElementType, data, 0,
-                    This.Semantics.StorageArrayLength(binding.Symbol.Declaration));
+                    This.Module.ConstInt(This.Module.IntType(64), This.Semantics.StorageArrayLength(binding.Symbol.Declaration)));
             }
             binding = binding.Next;
         }
@@ -819,15 +755,25 @@ Class NativeBackend
         Return This.Module.StructGep(layout, typed, index, This.Unique(name));
     }
 
+    // A typed closure keeps the Object.Function prefix for dynamic upcasts.
+    // Its extra slot takes the environment followed by the native parameters.
+    Private Trusted Function byte* TypedEntrySlot(byte* callable)
+    {
+        Return This.Module.Gep(This.CallableLayout(), callable,
+            This.Types1(This.Module.ConstInt(This.Module.IntType(64), 1)), false,
+            This.Unique("typed_entry_slot"));
+    }
+
     Public Trusted Function byte* CreateCallableObject(bool isBlock,
-                                                        byte* wrapper,
-                                                        byte* environment)
+        byte* wrapper, byte* environment, byte* typedEntry = null)
     {
         byte* bytePointer = This.Module.PointerType(This.Module.IntType(8));
         byte* layout = This.CallableLayout();
+        byte* size = This.Module.SizeOf(layout);
+        If (typedEntry != null)
+            size = This.Module.Add(size, This.Module.SizeOf(bytePointer), This.Unique("typed_size"));
         byte* callable = This.CallKinalRuntime(
-            "IO.Kinal.Runtime.GarbageCollector.Allocate", 1,
-            This.Types1(This.Module.SizeOf(layout)),
+            "IO.Kinal.Runtime.GarbageCollector.Allocate", 1, This.Types1(size),
             This.Unique("callable"));
         byte* vtableSlot = This.CallableFieldAddress(callable, 0,
             "callable_vtable_slot");
@@ -850,13 +796,14 @@ Class NativeBackend
         This.Module.Store(This.Module.ConstInt(This.Module.IntType(64),
             binding.RuntimeTypeId), typeIdSlot);
         This.Module.Store(wrapper, wrapperSlot);
+        If (typedEntry != null) This.Module.Store(typedEntry, This.TypedEntrySlot(callable));
         This.Module.Store(environment == null ? This.Module.ConstNull(bytePointer) : environment,
             environmentSlot);
         Return callable;
     }
 
     Public Trusted Function byte* EmitCallableObject(LlvmFunctionContext context,
-                                                      LlvmFunctionBinding binding)
+                                                      LlvmFunctionBinding binding, bool typed)
     {
         byte* environment = null;
         int captureCount = binding.Symbol.CaptureCount();
@@ -895,7 +842,7 @@ Class NativeBackend
                 This.Module.PointerType(This.Module.IntType(8)), This.Unique("block_entry")) :
             This.EnsureCallableWrapper(binding);
         Return This.CreateCallableObject(binding.Symbol.IsBlockLiteral,
-            entry, environment);
+            entry, environment, typed ? This.EnsureTypedEntry(binding) : null);
     }
 
     Public Safe Function LlvmFunctionBinding FindFunctionBinding(FunctionSymbol symbol)
@@ -1172,6 +1119,9 @@ Class NativeBackend
                 Continue;
             }
             string linkName = This.FunctionName(symbol);
+            If (!symbol.Declaration.IsExtern && (!This.IsLibrary() || This.IsRuntimeInfrastructureFunction(symbol)) &&
+                This.Module.GetFunction(linkName) != null)
+                linkName = linkName + "$fn" + [string](symbol.RegistrationIndex);
             byte* function = This.Module.AddFunction(linkName, functionType);
             // This native leaf only returns the address of the current thread's
             // fixed storage. Loads of the exception word itself remain mutable.
@@ -1199,9 +1149,10 @@ Class NativeBackend
             }
             LlvmFunctionBinding binding = New LlvmFunctionBinding(
                 symbol, functionType, function, cAbi);
+            binding.LinkName = linkName;
             If (isAsync)
             {
-                string helperPrefix = This.FunctionName(symbol);
+                string helperPrefix = linkName;
                 binding.AsyncBodyFunctionType = This.Module.FunctionType(
                     logicalReturnType, parameters, false);
                 binding.AsyncBodyFunction = This.Module.AddFunction(
@@ -1507,7 +1458,49 @@ Class NativeBackend
         If (resultType.Kind == [int](TypeKind.VoidType))
             Return This.DefaultValue(resultType);
         If (resultType.Kind == [int](TypeKind.AnyType)) Return boxed;
-        Return This.UnboxAny(boxed, resultType);
+        Return This.CheckedUnbox(context, boxed, resultType);
+    }
+
+    Public Trusted Function LlvmValue CheckedUnbox(LlvmFunctionContext context,
+        LlvmValue boxed, TypeSymbol target)
+    {
+        If (This.IsRuntimeObjectType(target) || target.Kind == [int](TypeKind.ListType) ||
+            target.Kind == [int](TypeKind.DictType) || target.Kind == [int](TypeKind.SetType))
+            Return This.EmitCheckedObjectCast(context, boxed, target);
+        int expected = This.AnyTypeTag(target);
+        If (expected < 0) Return This.UnboxAny(boxed, target);
+        byte* payload = This.Module.ExtractValue(boxed.Handle, 1, This.Unique("unbox_payload"));
+        byte* tag = This.Module.ExtractValue(boxed.Handle, 0, This.Unique("unbox_tag"));
+        byte* matches = This.Module.Compare([int](LlvmIntPredicate.Equal), tag,
+            This.Module.ConstInt(This.Module.IntType(64), expected), This.Unique("unbox_matches"));
+        If (expected == 1 && This.IntegerBits(target) < 64)
+        {
+            byte* small = This.Module.Truncate(payload, This.TypeHandle(target), "");
+            byte* restored = This.IsUnsignedInteger(target) ?
+                This.Module.ZeroExtend(small, This.Module.IntType(64), "") :
+                This.Module.SignExtend(small, This.Module.IntType(64), "");
+            byte* fits = This.Module.Compare([int](LlvmIntPredicate.Equal), payload, restored, "");
+            matches = This.Module.And(matches, fits, This.Unique("unbox_fits"));
+        }
+        byte* fn = This.Module.CurrentFunction();
+        byte* good = This.Module.AppendBlock(fn, This.Unique("unbox_ok"));
+        byte* bad = This.Module.AppendBlock(fn, This.Unique("unbox_fail"));
+        This.Module.ConditionalBranch(matches, good, bad);
+        This.Module.PositionAtEnd(bad);
+        This.EmitInvalidCast(context, boxed.Type, target);
+        This.Module.PositionAtEnd(good);
+        If (expected == 5)
+            Return New LlvmValue(This.Module.IntToPointer(payload, This.TypeHandle(target),
+                This.Unique("unbox_text")), target);
+        If (expected == 2)
+        {
+            TypeSymbol real = This.Semantics.Primitive("float");
+            Return This.CastValue(New LlvmValue(This.Module.BitCast(payload,
+                This.TypeHandle(real), This.Unique("unbox_real")), real), target);
+        }
+        If (expected == 3 || expected == 4 || This.IntegerBits(target) < 64)
+            payload = This.Module.Truncate(payload, This.TypeHandle(target), This.Unique("unbox_narrow"));
+        Return New LlvmValue(payload, target);
     }
 
     Public Trusted Function LlvmValue UnboxAny(LlvmValue value, TypeSymbol target, bool addressable=false)
@@ -1905,36 +1898,13 @@ Class NativeBackend
 
     Public Safe Function int FieldIndex(TypeSymbol owner, string name)
     {
-        If (owner == null || owner.Declaration == null) Return -1;
-        If (This.Semantics.IsStructType(owner))
-        {
-            int structIndex = 0;
-            FieldDecl structField = owner.Declaration.FirstField;
-            While (structField != null)
-            {
-                If (!structField.IsStatic)
-                {
-                    If (structField.Name == name) Return structIndex;
-                    structIndex = structIndex + 1;
-                }
-                structField = structField.Next;
-            }
-            Return -1;
-        }
-        int inherited = This.FieldIndex(owner.BaseType, name);
-        If (inherited >= 0) Return inherited;
-        int index = 2 + This.InstanceFieldCount(owner.BaseType);
-        FieldDecl field = owner.Declaration.FirstField;
-        While (field != null)
-        {
-            If (!field.IsStatic)
-            {
-                If (field.Name == name) Return index;
-                index = index + 1;
-            }
-            field = field.Next;
-        }
-        Return -1;
+        If (owner == null) Return -1;
+        TypeSymbol declaring = owner.FindFieldOwner(name);
+        If (declaring == null) Return -1;
+        FieldDecl field = declaring.Declaration.FindOwnField(name);
+        If (field.IsStatic) Return -1;
+        If (This.Semantics.IsStructType(owner)) Return field.InstanceIndex;
+        Return 2 + This.InstanceFieldCount(declaring.BaseType) + field.InstanceIndex;
     }
 
     Public Safe Function bool HasEmbeddedArrays(TypeSymbol type)
@@ -2037,15 +2007,17 @@ Class NativeBackend
     }
 
     Public Trusted Function void InitializeArrayElements(LlvmFunctionContext context, TypeSymbol elementType,
-                                                           byte* data, int first, int length)
+                                                           byte* data, int first, byte* length)
     {
-        If (first >= length || !This.NeedsElementStorage(elementType) || This.Failed()) Return;
+        If (!This.NeedsElementStorage(elementType) || This.Failed()) Return;
         byte* function = context.Binding.Function;
         byte* entry = This.Module.CurrentBlock();
         byte* body = This.Module.AppendBlock(function, This.Unique("array_defaults"));
         byte* done = This.Module.AppendBlock(function, This.Unique("array_ready"));
         byte* word = This.Module.IntType(64);
-        This.Module.Branch(body);
+        byte* hasItems = This.Module.Compare([int](LlvmIntPredicate.UnsignedLess),
+            This.Module.ConstInt(word, first), length, "");
+        This.Module.ConditionalBranch(hasItems, body, done);
         This.Module.PositionAtEnd(body);
         byte* index = This.Module.Phi(word, This.Unique("array_index"));
         This.Module.AddIncoming(index, This.Module.ConstInt(word, first), entry);
@@ -2054,7 +2026,7 @@ Class NativeBackend
         byte* next = This.Module.Add(index, This.Module.ConstInt(word, 1), This.Unique("array_next"));
         This.Module.AddIncoming(index, next, This.Module.CurrentBlock());
         byte* more = This.Module.Compare([int](LlvmIntPredicate.UnsignedLess), next,
-            This.Module.ConstInt(word, length), This.Unique("array_more"));
+            length, This.Unique("array_more"));
         This.Module.ConditionalBranch(more, body, done);
         This.Module.PositionAtEnd(done);
     }
@@ -2274,19 +2246,65 @@ Class NativeBackend
         Return result;
     }
 
-    Public Safe Function int EnumValue(TypeSymbol type, string target)
+    Public Trusted Function void EmitPanic(LlvmFunctionContext context)
     {
-        If (type == null || type.Declaration == null) Return 0;
-        int value = 0;
-        EnumMemberDecl member = type.Declaration.FirstEnumMember;
-        While (member != null)
+        // Panic is a control-flow intrinsic, with no hosted exit or I/O.
+        If (This.Semantics.Session.Profile != null &&
+            This.Semantics.Session.Profile.Panic == "Loop")
         {
-            If (member.HasConstantValue) value = [int](member.ConstantValue);
-            If (IO.Text.EndsWith(target, "." + member.Name) || target == member.Name) Return value;
-            value = value + 1;
-            member = member.Next;
+            byte* halt = This.Module.AppendBlock(context.Binding.Function, This.Unique("panic_loop"));
+            This.Module.Branch(halt);
+            This.Module.PositionAtEnd(halt);
+            This.Module.Branch(halt);
         }
-        Return 0;
+        Else
+        {
+            byte* trapType = This.Module.FunctionType(This.Module.VoidType(), This.Types0(), false);
+            byte* trap = This.Module.GetFunction("llvm.trap");
+            If (trap == null) trap = This.Module.AddFunction("llvm.trap", trapType);
+            This.Module.Call(trapType, trap, This.Types0(), "");
+            This.Module.Unreachable();
+        }
+    }
+
+    // Signed negative indexes fail the same unsigned comparison. A foreign
+    // pointer with no declared length is an unbounded borrow, never an empty
+    // language array (whose data pointer is null).
+    Public Trusted Function void GuardArrayIndex(LlvmFunctionContext context,
+        LlvmValue receiver, byte* data, byte* index)
+    {
+        byte* word = This.Module.IntType(64);
+        byte* length = This.Module.ExtractValue(receiver.Handle, 1, This.Unique("bound"));
+        byte* valid = This.Module.Compare([int](LlvmIntPredicate.UnsignedLess), index,
+            length, This.Unique("index_ok"));
+        If (receiver.Type.ArrayLength < 0)
+        {
+            byte* nonempty = This.Module.Compare([int](LlvmIntPredicate.NotEqual), data,
+                This.Module.ConstNull(This.Module.PointerType(This.TypeHandle(receiver.Type.ElementType))),
+                This.Unique("has_data"));
+            byte* noLength = This.Module.Compare([int](LlvmIntPredicate.Equal), length,
+                This.Module.ConstInt(word, 0), This.Unique("no_length"));
+            byte* positive = This.Module.Compare([int](LlvmIntPredicate.SignedGreaterEqual), index,
+                This.Module.ConstInt(word, 0), This.Unique("nonnegative"));
+            byte* foreign = This.Module.And(This.Module.And(nonempty, noLength, ""),
+                positive, This.Unique("foreign_array"));
+            valid = This.Module.Or(valid, foreign, This.Unique("index_valid"));
+        }
+        byte* fn = This.Module.CurrentFunction();
+        byte* ok = This.Module.AppendBlock(fn, This.Unique("index_success"));
+        byte* bad = This.Module.AppendBlock(fn, This.Unique("index_error"));
+        This.Module.ConditionalBranch(valid, ok, bad);
+        This.Module.PositionAtEnd(bad);
+        If (This.Semantics.Session.IsFreestanding() ||
+            This.IsRuntimeInfrastructureFunction(context.Binding.Symbol)) This.EmitPanic(context);
+        Else
+        {
+            LlvmValue error = This.CreateError(
+                This.Module.GlobalString("Index Out Of Range", This.Unique("index_title")),
+                This.Module.GlobalString("Array index out of range", This.Unique("index_message")));
+            This.SetAndRouteException(context, This.ErrorPointer(error));
+        }
+        This.Module.PositionAtEnd(ok);
     }
 
     Public Trusted Function byte* EmitAddress(LlvmFunctionContext context, HirExpression expression)
@@ -2353,6 +2371,8 @@ Class NativeBackend
                 receiver.Type.Kind == [int](TypeKind.PackageType))
             {
                 byte* data = This.Module.ExtractValue(receiver.Handle, 0, This.Unique("array_data"));
+                If (receiver.Type.Kind == [int](TypeKind.ArrayType))
+                    This.GuardArrayIndex(context, receiver, data, indexValue.Handle);
                 LlvmHandles indices = This.Types1(indexValue.Handle);
                 Return This.Module.Gep(This.TypeHandle(receiver.Type.ElementType), data, indices, true,
                     This.Unique("element"));
@@ -2421,6 +2441,47 @@ Class NativeBackend
         Return count;
     }
 
+    Public Trusted Function void EmitBoundArguments(LlvmFunctionContext context,
+        FunctionSymbol symbol, bool cAbi, HirExpression expression, LlvmHandles arguments)
+    {
+        If (expression != null && expression.FirstArgument != null &&
+            expression.FirstArgument.EvaluationOrder != null)
+        {
+            list order = expression.FirstArgument.EvaluationOrder;
+            list values = list.Create();
+            For (int i = 0; i < order.Count(); i++) values.Add(0);
+            For (int stepIndex = 0; stepIndex < order.Count(); stepIndex++)
+            {
+                HirArgumentEvaluation step = [HirArgumentEvaluation](order.Fetch(stepIndex));
+                LlvmValue emitted = This.EmitExpression(context, step.Value);
+                values.Set(step.Slot, cAbi ?
+                    New LlvmValue(This.ToCAbi(emitted, step.Target), step.Target) :
+                    This.CastValue(emitted, step.Target));
+            }
+            For (int slot = 0; slot < values.Count(); slot++)
+                arguments.Add(([LlvmValue](values.Fetch(slot))).Handle);
+            Return;
+        }
+        ParameterSymbol parameter = symbol.FirstParameter;
+        HirExpression argument = expression == null ? null : expression.FirstArgument;
+        While (parameter != null)
+        {
+            If (argument == null)
+            {
+                This.Fail("missing argument for " + symbol.QualifiedName());
+                arguments.Add(This.DefaultValue(parameter.Type).Handle);
+            }
+            Else
+            {
+                LlvmValue value = This.EmitExpression(context, argument);
+                arguments.Add(cAbi ? This.ToCAbi(value, parameter.Type) :
+                    This.CastValue(value, parameter.Type).Handle);
+                argument = argument.Next;
+            }
+            parameter = parameter.Next;
+        }
+    }
+
     Public Trusted Function LlvmValue EmitFunctionCall(LlvmFunctionContext context,
                                                         LlvmFunctionBinding binding,
                                                         HirExpression expression,
@@ -2448,24 +2509,7 @@ Class NativeBackend
             arguments.Add(This.CastValue(receiver, binding.Symbol.OwnerType).Handle);
         }
 
-        ParameterSymbol parameter = binding.Symbol.FirstParameter;
-        HirExpression argument = expression == null ? null : expression.FirstArgument;
-        While (parameter != null)
-        {
-            If (argument == null)
-            {
-                This.Fail("missing argument for " + binding.Symbol.QualifiedName());
-                arguments.Add(This.DefaultValue(parameter.Type).Handle);
-            }
-            Else
-            {
-                LlvmValue value = This.EmitExpression(context, argument);
-                arguments.Add(binding.UsesCAbi ? This.ToCAbi(value, parameter.Type) :
-                    This.CastValue(value, parameter.Type).Handle);
-                argument = argument.Next;
-            }
-            parameter = parameter.Next;
-        }
+        This.EmitBoundArguments(context, binding.Symbol, binding.UsesCAbi, expression, arguments);
         string resultName = callResultType.Kind == [int](TypeKind.VoidType) ? "" : This.Unique("call");
         bool knownClean = context.InScalarBody && binding.ScalarBody != null;
         byte* result = This.Module.Call(binding.FunctionType,
@@ -2513,23 +2557,7 @@ Class NativeBackend
 
         LlvmHandles arguments = New LlvmHandles();
         arguments.Add(This.CastValue(receiver, binding.Symbol.OwnerType).Handle);
-        ParameterSymbol parameter = binding.Symbol.FirstParameter;
-        HirExpression argument = expression.FirstArgument;
-        While (parameter != null)
-        {
-            If (argument == null)
-            {
-                This.Fail("missing argument for " + binding.Symbol.QualifiedName());
-                arguments.Add(This.DefaultValue(parameter.Type).Handle);
-            }
-            Else
-            {
-                arguments.Add(This.CastValue(This.EmitExpression(context, argument),
-                    parameter.Type).Handle);
-                argument = argument.Next;
-            }
-            parameter = parameter.Next;
-        }
+        This.EmitBoundArguments(context, binding.Symbol, binding.UsesCAbi, expression, arguments);
         string resultName = callResultType.Kind == [int](TypeKind.VoidType) ?
             "" : This.Unique("virtual_call");
         byte* result = This.Module.Call(binding.FunctionType, callable,
@@ -2550,24 +2578,7 @@ Class NativeBackend
         byte* pointerType = This.Module.PointerType(binding.FunctionType);
         byte* callable = This.Module.Load(pointerType, binding.Address, This.Unique("delegate"));
         LlvmHandles arguments = New LlvmHandles();
-        ParameterSymbol parameter = binding.Symbol.FirstParameter;
-        HirExpression argument = expression.FirstArgument;
-        While (parameter != null)
-        {
-            If (argument == null)
-            {
-                This.Fail("missing delegate argument: " + binding.Symbol.QualifiedName());
-                arguments.Add(This.DefaultValue(parameter.Type).Handle);
-            }
-            Else
-            {
-                LlvmValue value = This.EmitExpression(context, argument);
-                arguments.Add(binding.UsesCAbi ? This.ToCAbi(value, parameter.Type) :
-                    This.CastValue(value, parameter.Type).Handle);
-                argument = argument.Next;
-            }
-            parameter = parameter.Next;
-        }
+        This.EmitBoundArguments(context, binding.Symbol, binding.UsesCAbi, expression, arguments);
         string resultName = binding.Symbol.ReturnType.Kind == [int](TypeKind.VoidType) ?
             "" : This.Unique("delegate_call");
         byte* result = This.Module.Call(binding.FunctionType, callable, arguments, resultName);
@@ -2673,10 +2684,81 @@ Class NativeBackend
         Return This.DefaultValue(This.Semantics.Primitive("void"));
     }
 
+    Private Trusted Function byte* EnsureTypedEntry(LlvmFunctionBinding binding)
+    {
+        If (binding.Symbol.FirstCapture != null) Return binding.Function;
+        If (binding.TypedEntry != null) Return binding.TypedEntry;
+        LlvmHandles types = New LlvmHandles();
+        types.Add(This.Module.PointerType(This.Module.IntType(8)));
+        ParameterSymbol parameter = binding.Symbol.FirstParameter;
+        While (parameter != null)
+        {
+            types.Add(This.TypeHandle(parameter.Type));
+            parameter = parameter.Next;
+        }
+        TypeSymbol resultType = binding.Symbol.ReturnType;
+        byte* type = This.Module.FunctionType(This.TypeHandle(resultType), types, false);
+        byte* entry = This.Module.AddFunction("__kn_typed_" + This.Sanitize(binding.LinkName) +
+            "$" + [string](binding.Symbol.RegistrationIndex), type);
+        binding.TypedEntry = entry;
+        byte* saved = This.Module.CurrentBlock();
+        This.Module.PositionAtEnd(This.Module.AppendBlock(entry, "entry"));
+        LlvmHandles arguments = New LlvmHandles();
+        parameter = binding.Symbol.FirstParameter;
+        int index = 1;
+        While (parameter != null)
+        {
+            byte* raw = This.Module.Parameter(entry, index);
+            arguments.Add(binding.UsesCAbi ?
+                This.ToCAbi(New LlvmValue(raw, parameter.Type), parameter.Type) : raw);
+            parameter = parameter.Next;
+            index = index + 1;
+        }
+        bool empty = resultType.Kind == [int](TypeKind.VoidType);
+        byte* result = This.Module.Call(binding.FunctionType, binding.Function, arguments,
+            empty ? "" : This.Unique("typed_result"));
+        If (empty) This.Module.ReturnVoid();
+        Else This.Module.ReturnValue(binding.UsesCAbi ? This.FromCAbi(result, resultType).Handle : result);
+        If (saved != null) This.Module.PositionAtEnd(saved);
+        Return entry;
+    }
+
+    Private Trusted Function LlvmValue EmitTypedCall(LlvmFunctionContext context,
+        HirExpression expression, LlvmValue callable)
+    {
+        TypeSymbol signature = expression.Left.Type;
+        byte* pointer = This.Module.PointerType(This.Module.IntType(8));
+        LlvmHandles types = New LlvmHandles();
+        LlvmHandles arguments = New LlvmHandles();
+        types.Add(pointer);
+        arguments.Add(This.Module.Load(pointer, This.CallableFieldAddress(callable.Handle, 3,
+            "typed_environment_slot"), This.Unique("typed_environment")));
+        HirExpression argument = expression.FirstArgument;
+        int index = 0;
+        While (argument != null)
+        {
+            TypeSymbol target = signature.PackageElement(index);
+            types.Add(This.TypeHandle(target));
+            arguments.Add(This.CastValue(This.EmitExpression(context, argument), target).Handle);
+            argument = argument.Next;
+            index = index + 1;
+        }
+        TypeSymbol resultType = signature.CallableReturn;
+        byte* type = This.Module.FunctionType(This.TypeHandle(resultType), types, false);
+        byte* entry = This.Module.Load(This.Module.PointerType(type), This.TypedEntrySlot(callable.Handle),
+            This.Unique("typed_entry"));
+        byte* result = This.Module.Call(type, entry, arguments,
+            resultType.Kind == [int](TypeKind.VoidType) ? "" : This.Unique("typed_call"));
+        This.MaybePropagateException(context);
+        Return New LlvmValue(result, resultType);
+    }
+
     Public Trusted Function LlvmValue EmitDynamicFunctionCall(LlvmFunctionContext context,
                                                                HirExpression expression)
     {
         LlvmValue callable = This.EmitExpression(context, expression.Left);
+        If (expression.Left.Type.CallableReturn != null)
+            Return This.EmitTypedCall(context, expression, callable);
         int argumentCount = This.HirArgumentCount(expression);
         byte* anyPointer = This.Module.PointerType(This.AnyType);
         byte* argumentPointer = This.Module.ConstNull(anyPointer);
@@ -2765,7 +2847,7 @@ Class NativeBackend
         wrapperParameters.Add(This.Module.IntType(64));
         byte* wrapperType = This.Module.FunctionType(This.AnyType, wrapperParameters, false);
         byte* wrapper = This.Module.AddFunction("__kn_selfhost_callable_" +
-            This.Sanitize(This.FunctionName(binding.Symbol)), wrapperType);
+            This.Sanitize(binding.LinkName) + "$" + [string](binding.Symbol.RegistrationIndex), wrapperType);
         binding.CallableWrapperType = wrapperType;
         binding.CallableWrapper = wrapper;
 
@@ -2893,7 +2975,7 @@ Class NativeBackend
                     If (enumeration != null)
                     {
                         tag = 1;
-                        payload = This.Module.ConstInt(integer, This.EnumValue(enumeration, path));
+                        payload = This.Module.ConstInt(integer, This.Semantics.EnumValue(enumeration, path));
                     }
                     ElseIf (value.Kind == [int](ExpressionKind.Number) ||
                         (value.Kind == [int](ExpressionKind.Unary) && value.Left != null &&
@@ -3468,7 +3550,7 @@ Class NativeBackend
         {
             string path = This.Semantics.ExpressionPath(argument);
             TypeSymbol enumType = This.Semantics.FindEnumMemberType(path);
-            If (enumType != null) value = This.EnumValue(enumType, path);
+            If (enumType != null) value = This.Semantics.EnumValue(enumType, path);
         }
         This.EmitMetaDictInteger(dictionary, "arg." + name, value);
     }
@@ -3615,9 +3697,122 @@ Class NativeBackend
         Return count;
     }
 
+    // Evaluate each source once before packing. Each array contributes one
+    // level of elements to a fresh array and retains its original storage.
+    Private Trusted Function LlvmValue EmitExpandedArray(LlvmFunctionContext context, HirExpression expression)
+    {
+        list operands = list.Create();
+        byte* word = This.Module.IntType(64);
+        byte* zero = This.Module.ConstInt(word, 0);
+        byte* one = This.Module.ConstInt(word, 1);
+        byte* length = zero;
+        HirExpression item = expression.FirstArgument;
+        While (item != null)
+        {
+            LlvmValue value = This.EmitExpression(context, item);
+            operands.Add(value);
+            byte* size = item.IsExpansion ? This.Module.ExtractValue(value.Handle, 1, "") : one;
+            length = This.Module.Add(length, size, "");
+            item = item.Next;
+        }
+        LlvmValue packed = This.EmitArrayValue(context, expression.Type, null, length,
+            This.ExpressionRootAddress(context, expression), 0, false);
+        byte* data = This.Module.ExtractValue(packed.Handle, 0, "");
+        TypeSymbol element = expression.Type.ElementType;
+        byte* target = This.TypeHandle(element);
+        byte* offset = zero;
+        item = expression.FirstArgument;
+        For (int i = 0; i < operands.Count(); i++)
+        {
+            LlvmValue value = [LlvmValue](operands.Fetch(i));
+            If (!item.IsExpansion)
+            {
+                byte* address = This.Module.Gep(target, data, This.Types1(offset), true, "");
+                This.Module.Store(This.CastValue(value, element).Handle, address);
+                offset = This.Module.Add(offset, one, "");
+            }
+            Else
+            {
+                byte* source = This.Module.ExtractValue(value.Handle, 0, "");
+                byte* count = This.Module.ExtractValue(value.Handle, 1, "");
+                byte* from = This.TypeHandle(value.Type.ElementType);
+                byte* before = This.Module.CurrentBlock();
+                byte* test = This.Module.AppendBlock(context.Binding.Function, This.Unique("expand_test"));
+                byte* body = This.Module.AppendBlock(context.Binding.Function, This.Unique("expand_copy"));
+                byte* end = This.Module.AppendBlock(context.Binding.Function, This.Unique("expand_end"));
+                This.Module.Branch(test);
+                This.Module.PositionAtEnd(test);
+                byte* index = This.Module.Phi(word, This.Unique("expand_index"));
+                This.Module.AddIncoming(index, zero, before);
+                byte* more = This.Module.Compare([int](LlvmIntPredicate.UnsignedLess), index, count, "");
+                This.Module.ConditionalBranch(more, body, end);
+                This.Module.PositionAtEnd(body);
+                byte* src = This.Module.Gep(from, source, This.Types1(index), true, "");
+                LlvmValue entry = New LlvmValue(This.Module.Load(from, src, ""), value.Type.ElementType);
+                byte* dst = This.Module.Gep(target, data, This.Types1(This.Module.Add(offset, index, "")), true, "");
+                This.Module.Store(This.CastValue(entry, element).Handle, dst);
+                byte* next = This.Module.Add(index, one, "");
+                This.Module.AddIncoming(index, next, This.Module.CurrentBlock());
+                This.Module.Branch(test);
+                This.Module.PositionAtEnd(end);
+                offset = This.Module.Add(offset, count, "");
+            }
+            item = item.Next;
+        }
+        Return packed;
+    }
+
+    // Literal bytes are borrowed only by a proven read. All aliases that
+    // can escape or write must see an independent mutable array descriptor.
+    Private Trusted Function LlvmValue EmitCharacters(LlvmFunctionContext context, HirExpression expression, bool borrow)
+    {
+        TypeSymbol type = expression.Type;
+        int size = IO.Text.Length(expression.Name);
+        If (size == 0) Return This.DefaultValue(type);
+        byte* bytes = [byte*](This.CharacterData.TryFetch(expression.Name, null));
+        If (bytes == null)
+        {
+            bytes = This.Module.GlobalString(expression.Name, This.Unique("char_bytes"));
+            This.CharacterData.Set(expression.Name, bytes);
+        }
+        byte* length = This.Module.ConstInt(This.Module.IntType(64), size);
+        If (borrow)
+        {
+            byte* data = This.Module.ConstUndef(This.TypeHandle(type));
+            data = This.Module.InsertValue(data, bytes, 0, "");
+            data = This.Module.InsertValue(data, length, 1, "");
+            Return New LlvmValue(data, type);
+        }
+        LlvmValue result = This.EmitArrayValue(context, type, null, length,
+            This.ExpressionRootAddress(context, expression), size, false);
+        byte* target = This.Module.ExtractValue(result.Handle, 0, "");
+        LlvmFunctionBinding copy = size <= 16 || This.Semantics.Session.IsFreestanding() ? null :
+            This.FindFunctionByTarget("IO.Kinal.Runtime.Native.MemoryCopy", 3);
+        If (copy != null)
+            This.Module.Call(copy.FunctionType, copy.Function, This.Types3(target, bytes, length), "");
+        Else
+        {
+            // Store short literals inline. Both pointers may be byte-aligned.
+            int offset = 0;
+            While (offset < size)
+            {
+                int n = size - offset > 16 ? 16 : size - offset;
+                byte* position = This.Module.ConstInt(This.Module.IntType(64), offset);
+                byte* source = This.Module.Gep(This.Module.IntType(8), bytes, This.Types1(position), true, "");
+                byte* dest = This.Module.Gep(This.Module.IntType(8), target, This.Types1(position), true, "");
+                byte* chunk = This.Module.Load(This.Module.IntType(n * 8), source, "");
+                This.Module.SetAlignment(chunk, 1);
+                This.Module.SetAlignment(This.Module.Store(chunk, dest), 1);
+                offset = offset + n;
+            }
+        }
+        Return result;
+    }
+
     Public Trusted Function LlvmValue EmitArrayLiteral(LlvmFunctionContext context,
                                                         HirExpression expression)
     {
+        If (expression.HasExpansion) Return This.EmitExpandedArray(context, expression);
         int count = This.ExpressionListCount(expression.FirstArgument);
         If (expression.HasArrayStorageBound && expression.Type.ArrayLength > count) count = expression.Type.ArrayLength;
         If (count == 0) Return This.DefaultValue(expression.Type);
@@ -3688,6 +3883,10 @@ Class NativeBackend
         }
         byte* data = This.Module.BitCast(memory, This.Module.PointerType(elementHandle),
             This.Unique("array_data"));
+        // A non-null pointer with length zero denotes an unbounded FFI view.
+        If (fixedLength < 0)
+            data = This.Module.Select(This.Module.Compare([int](LlvmIntPredicate.Equal), length,
+                This.Module.ConstInt(This.Module.IntType(64), 0), ""), This.Module.ConstNull(This.Module.PointerType(elementHandle)), data, "");
         byte* value = This.Module.ConstUndef(This.TypeHandle(arrayType));
         value = This.Module.InsertValue(value, data, 0, "");
         value = This.Module.InsertValue(value, length, 1, "");
@@ -3707,8 +3906,8 @@ Class NativeBackend
             index = index + 1;
             item = item.Next;
         }
-        If (!This.Semantics.Session.IsFreestanding())
-            This.InitializeArrayElements(context, elementType, data, index, fixedLength);
+        If (!This.Semantics.Session.IsFreestanding() && (fixedLength < 0 || index < fixedLength))
+            This.InitializeArrayElements(context, elementType, data, index, length);
         Return New LlvmValue(value, arrayType);
     }
 
@@ -4042,16 +4241,6 @@ Class NativeBackend
         string target = expression.Target;
         If (IO.Text.StartsWith(target, "Block."))
             Return This.EmitBlockObjectCall(context, expression);
-        If (expression.Left == null && IO.Text.EndsWith(target, ".Run"))
-        {
-            string blockName = IO.Text.Slice(target, 0, IO.Text.Length(target) - 4);
-            LlvmBlockBinding block = context.FindBlock(blockName);
-            If (block != null)
-            {
-                This.EmitUnsafeBlock(context, block);
-                Return This.DefaultValue(This.Semantics.Primitive("void"));
-            }
-        }
         bool namespaceReceiver = expression.Left != null &&
             expression.Left.Kind == [int](HirExpressionKind.Namespace);
         TypeSymbol receiverType = expression.Left == null ? null : expression.Left.Type;
@@ -4275,23 +4464,7 @@ Class NativeBackend
         }
         If (target == "IO.Panic.Halt" || target == "IO.Panic.Abort")
         {
-            // Panic is a control-flow intrinsic, with no hosted exit or I/O.
-            If (This.Semantics.Session.Profile != null &&
-                This.Semantics.Session.Profile.Panic == "Loop")
-            {
-                byte* halt = This.Module.AppendBlock(context.Binding.Function, This.Unique("panic_loop"));
-                This.Module.Branch(halt);
-                This.Module.PositionAtEnd(halt);
-                This.Module.Branch(halt);
-            }
-            Else
-            {
-                byte* trapType = This.Module.FunctionType(This.Module.VoidType(), This.Types0(), false);
-                byte* trap = This.Module.GetFunction("llvm.trap");
-                If (trap == null) trap = This.Module.AddFunction("llvm.trap", trapType);
-                This.Module.Call(trapType, trap, This.Types0(), "");
-                This.Module.Unreachable();
-            }
+            This.EmitPanic(context);
             Return This.DefaultValue(This.Semantics.Primitive("void"));
         }
 
@@ -4374,6 +4547,15 @@ Class NativeBackend
                         This.Module.ExtractValue(fallback.Handle, 1, This.Unique("list_fallback_payload")),
                         This.Unique("list_try_selected_payload")));
             }
+            If (target == "EnsureCapacity")
+            {
+                LlvmValue minimum = This.CastValue(This.EmitExpression(context, argument),
+                    This.Semantics.Primitive("int"));
+                Return New LlvmValue(This.RuntimeBool(This.CallKinalRuntime(
+                    "IO.Kinal.Runtime.Collections.ListEnsureCapacity", 2,
+                    This.Types2(values.Handle, minimum.Handle), This.Unique("list_reserve"))),
+                    This.Semantics.Primitive("bool"));
+            }
             If (target == "Clear")
             {
                 This.CallKinalRuntime("IO.Kinal.Runtime.Collections.ListClear", 1,
@@ -4432,6 +4614,12 @@ Class NativeBackend
             {
                 values = This.EmitExpression(context, argument);
                 argument = argument.Next;
+            }
+            If (target == "Clear")
+            {
+                This.CallKinalRuntime("IO.Kinal.Runtime.Collections.DictionaryClear", 1,
+                    This.Types1(values.Handle), "");
+                Return This.DefaultValue(This.Semantics.Primitive("void"));
             }
             If (target == "Count")
                 Return New LlvmValue(This.CallKinalRuntime("IO.Kinal.Runtime.Collections.DictionaryCount", 1,
@@ -4591,6 +4779,7 @@ Class NativeBackend
                 LlvmValue index = This.CastValue(This.EmitExpression(context, first),
                     This.Semantics.Primitive("int"));
                 byte* data = This.Module.ExtractValue(receiver.Handle, 0, This.Unique("array_data"));
+                This.GuardArrayIndex(context, receiver, data, index.Handle);
                 byte* address = This.Module.Gep(This.TypeHandle(receiver.Type.ElementType), data,
                     This.Types1(index.Handle), true, This.Unique("array_index"));
                 Return New LlvmValue(This.Module.Load(This.TypeHandle(receiver.Type.ElementType), address,
@@ -4607,6 +4796,30 @@ Class NativeBackend
     Public Trusted Function LlvmValue EmitNewObject(LlvmFunctionContext context, HirExpression expression)
     {
         TypeSymbol type = expression.Type;
+        If (type.Kind == [int](TypeKind.ArrayType))
+        {
+            byte* word = This.Module.IntType(64);
+            byte* length = This.CastValue(This.EmitExpression(context, expression.FirstArgument),
+                This.Semantics.Primitive("int")).Handle;
+            byte* width = This.Module.SizeOf(This.TypeHandle(type.ElementType));
+            byte* zero = This.Module.ConstInt(word, 0);
+            byte* one = This.Module.ConstInt(word, 1);
+            width = This.Module.Select(This.Module.Compare([int](LlvmIntPredicate.Equal), width, zero, ""), one, width, "");
+            byte* limit = This.Module.UnsignedDivide(This.Module.ConstInt(word, 2147483647), width, "");
+            byte* valid = This.Module.Compare([int](LlvmIntPredicate.UnsignedLess), length,
+                This.Module.Add(limit, one, ""), "length_ok");
+            byte* fn = This.Module.CurrentFunction();
+            byte* ok = This.Module.AppendBlock(fn, This.Unique("new_array"));
+            byte* bad = This.Module.AppendBlock(fn, This.Unique("bad_length"));
+            This.Module.ConditionalBranch(valid, ok, bad);
+            This.Module.PositionAtEnd(bad);
+            LlvmValue error = This.CreateError(This.Module.GlobalString("Invalid Array Length", ""),
+                This.Module.GlobalString("Array allocation size out of range", ""));
+            This.SetAndRouteException(context, This.ErrorPointer(error));
+            This.Module.PositionAtEnd(ok);
+            Return This.EmitArrayValue(context, type, null, length,
+                This.ExpressionRootAddress(context, expression), -1, false);
+        }
         If (type.Name == "IO.Error")
         {
             HirExpression first = expression.FirstArgument;
@@ -4618,7 +4831,13 @@ Class NativeBackend
                 This.Module.GlobalString("", This.Unique("error_message")) :
                 This.CastValue(This.EmitExpression(context, first.Next),
                     This.Semantics.Primitive("string")).Handle;
-            Return This.CreateError(title, message);
+            If (first == null || first.Next == null || first.Next.Next == null)
+                Return This.CreateError(title, message);
+            LlvmValue cause = This.CastValue(This.EmitExpression(context, first.Next.Next), type);
+            LlvmValue error = This.CreateError(title, message);
+            This.CallKinalRuntime("IO.Kinal.Runtime.ErrorLinkInner", 2,
+                This.Types2(This.ErrorPointer(error), This.ErrorPointer(cause)), "");
+            Return error;
         }
         LlvmTypeBinding typeBinding = This.FindTypeBinding(type);
         If (typeBinding == null)
@@ -4639,13 +4858,8 @@ Class NativeBackend
         This.InitializeObjectFields(context, typeBinding, object, type, 2);
 
         int count = This.HirArgumentCount(expression);
-        LlvmFunctionBinding constructor = This.FirstFunction;
-        While (constructor != null)
-        {
-            If (constructor.Symbol.OwnerType == type && constructor.Symbol.Declaration.IsConstructor &&
-                constructor.Symbol.ParameterCount() == count) Break;
-            constructor = constructor.Next;
-        }
+        LlvmFunctionBinding constructor = expression.Function == null ? null :
+            This.FindFunctionBinding(expression.Function);
         If (constructor != null)
             This.EmitFunctionCall(context, constructor, expression, New LlvmValue(object, type));
         ElseIf (count != 0)
@@ -4680,25 +4894,40 @@ Class NativeBackend
 
     Public Trusted Function LlvmValue EmitConditional(LlvmFunctionContext context, HirExpression expression)
     {
-        LlvmValue condition = This.CastValue(This.EmitExpression(context, expression.Left),
-            This.Semantics.Primitive("bool"));
+        LlvmValue input = This.EmitExpression(context, expression.Left);
+        byte* test = expression.NullGuard ? This.ReferenceIsNonNull(input) :
+            This.CastValue(input, This.Semantics.Primitive("bool")).Handle;
         byte* function = context.Binding.Function;
         byte* trueBlock = This.Module.AppendBlock(function, This.Unique("conditional_true"));
         byte* falseBlock = This.Module.AppendBlock(function, This.Unique("conditional_false"));
         byte* mergeBlock = This.Module.AppendBlock(function, This.Unique("conditional_merge"));
-        This.Module.ConditionalBranch(condition.Handle, trueBlock, falseBlock);
-
+        This.Module.ConditionalBranch(test, trueBlock, falseBlock);
         This.Module.PositionAtEnd(trueBlock);
-        LlvmValue whenTrue = This.CastValue(This.EmitExpression(context, expression.Right), expression.Type);
+        HirExpression savedInput = This.GuardInput;
+        LlvmValue savedValue = This.GuardValue;
+        If (expression.NullGuard)
+        {
+            This.GuardInput = expression.Left;
+            This.GuardValue = input;
+        }
+        bool empty = expression.Type.Kind == [int](TypeKind.VoidType);
+        LlvmValue whenTrue = This.EmitExpression(context, expression.Right);
+        This.GuardInput = savedInput;
+        This.GuardValue = savedValue;
+        If (!empty) whenTrue = This.CastValue(whenTrue, expression.Type);
         byte* trueEnd = This.Module.CurrentBlock();
         If (!This.Module.IsTerminated(trueEnd)) This.Module.Branch(mergeBlock);
-
         This.Module.PositionAtEnd(falseBlock);
-        LlvmValue whenFalse = This.CastValue(This.EmitExpression(context, expression.Third), expression.Type);
+        LlvmValue whenFalse = null;
+        If (expression.Third != null)
+        {
+            whenFalse = This.EmitExpression(context, expression.Third);
+            If (!empty) whenFalse = This.CastValue(whenFalse, expression.Type);
+        }
         byte* falseEnd = This.Module.CurrentBlock();
         If (!This.Module.IsTerminated(falseEnd)) This.Module.Branch(mergeBlock);
-
         This.Module.PositionAtEnd(mergeBlock);
+        If (empty) Return New LlvmValue(null, expression.Type);
         byte* phi = This.Module.Phi(This.TypeHandle(expression.Type), This.Unique("conditional"));
         This.Module.AddIncoming(phi, whenTrue.Handle, trueEnd);
         This.Module.AddIncoming(phi, whenFalse.Handle, falseEnd);
@@ -5085,6 +5314,91 @@ Class NativeBackend
         }
         This.Module.Call(setter.FunctionType, callable, arguments, "");
         This.MaybePropagateException(context);
+    }
+
+    Private Trusted Function LlvmValue EmitStringJoin(LlvmFunctionContext context, HirExpression expression)
+    {
+        // Keep the original operand order. The normal argument-root plan keeps
+        // strings (including allocating casts) live through later user calls.
+        LlvmHandles values = This.Types0();
+        LlvmHandles lengths = This.Types0();
+        byte* word = This.Module.IntType(64);
+        byte* octet = This.Module.IntType(8);
+        byte* zero = This.Module.ConstInt(word, 0);
+        byte* total = zero;
+        bool directInts = This.FindFunctionByTarget("IO.Kinal.Runtime.Int64TextLength", 1) != null &&
+            This.FindFunctionByTarget("IO.Kinal.Runtime.WriteInt64Text", 3) != null;
+        HirExpression part = expression.FirstArgument;
+        While (part != null)
+        {
+            bool scalar = part.DirectTextValue() && (directInts || part.Left.Type.Name == "char");
+            LlvmValue value = This.EmitExpression(context, scalar ? part.Left : part);
+            byte* data = scalar && part.Left.Type.Name != "char" ? This.ToI64(value) : value.Handle;
+            If (data == null) Return This.DefaultValue(expression.Type);
+            values.Add(data);
+            part = part.Next;
+        }
+        // A later operand may call user code. Measure only after all such
+        // calls, so no byte length is held across a possible pointer write.
+        part = expression.FirstArgument;
+        For (int i = 0; i < values.Count(); i++)
+        {
+            byte* data = values.Fetch(i);
+            bool scalar = part.DirectTextValue() && (directInts || part.Left.Type.Name == "char");
+            byte* length = null;
+            If (scalar && part.Left.Type.Name == "char")
+                length = This.Module.Select(This.Module.Compare([int](LlvmIntPredicate.Equal), data,
+                    This.Module.ConstInt(octet, 0), ""), zero, This.Module.ConstInt(word, 1), "");
+            ElseIf (scalar)
+            {
+                length = This.CallKinalRuntime("IO.Kinal.Runtime.Int64TextLength", 1,
+                    This.Types1(data), This.Unique("decimal_length"));
+            }
+            Else
+            {
+                string literal = null;
+                If (part.Kind == [int](HirExpressionKind.Constant))
+                    literal = part.Target == "__target_string" ? part.Name : This.ConstantStringValue(part.Syntax);
+                length = literal == null ?
+                    This.CallKinalRuntime("IO.Kinal.Runtime.StringLength", 1, This.Types1(data), This.Unique("piece_length")) :
+                    This.Module.ConstInt(word, IO.Text.Length(literal));
+            }
+            If (length == null) Return This.DefaultValue(expression.Type);
+            lengths.Add(length);
+            total = This.Module.Add(total, length, "");
+            part = part.Next;
+        }
+
+        byte* buffer = This.CallKinalRuntime("IO.Kinal.Runtime.AllocateText", 1,
+            This.Types1(total), This.Unique("joined_text"));
+        If (buffer == null) Return This.DefaultValue(expression.Type);
+        byte* start = This.Module.CurrentBlock();
+        byte* copy = This.Module.AppendBlock(context.Binding.Function, This.Unique("join_write"));
+        byte* done = This.Module.AppendBlock(context.Binding.Function, This.Unique("join_done"));
+        This.Module.ConditionalBranch(This.Module.Compare([int](LlvmIntPredicate.Equal), buffer,
+            This.Module.ConstNull(This.TypeHandle(expression.Type)), ""), done, copy);
+        This.Module.PositionAtEnd(copy);
+        byte* cursor = buffer;
+        part = expression.FirstArgument;
+        For (int i = 0; i < values.Count(); i++)
+        {
+            byte* data = values.Fetch(i);
+            byte* length = lengths.Fetch(i);
+            If (part.DirectTextValue() && part.Left.Type.Name == "char")
+                This.Module.Store(data, cursor);
+            ElseIf (directInts && part.DirectTextValue())
+                This.CallKinalRuntime("IO.Kinal.Runtime.WriteInt64Text", 3, This.Types3(cursor, data, length), "");
+            Else
+                This.CallKinalRuntime("IO.Kinal.Runtime.Native.MemoryCopy", 3, This.Types3(cursor, data, length), "");
+            cursor = This.Module.Gep(octet, cursor, This.Types1(length), true, "");
+            part = part.Next;
+        }
+        This.Module.Branch(done);
+        This.Module.PositionAtEnd(done);
+        byte* result = This.Module.Phi(This.TypeHandle(expression.Type), This.Unique("joined"));
+        This.Module.AddIncoming(result, This.Module.GlobalString("", This.Unique("empty")), start);
+        This.Module.AddIncoming(result, buffer, copy);
+        Return New LlvmValue(result, expression.Type);
     }
 
     Public Trusted Function LlvmValue EmitBinary(LlvmFunctionContext context, HirExpression expression)
@@ -5485,59 +5799,44 @@ Class NativeBackend
         Return operand;
     }
 
-    Public Safe Function int CollectBlockRecords(LlvmBlockBinding binding,
-                                                  HirStatement statement, int nextOrdinal)
+    Public Safe Function void CollectBlockRecords(LlvmBlockBinding binding,
+                                                  HirStatement statement)
     {
         HirStatement current = statement;
-        int ordinal = nextOrdinal;
         While (current != null)
         {
             If (current.Kind == [int](StatementKind.Record))
             {
-                binding.AddRecord(New LlvmRecordBinding(current.Name, ordinal));
-                ordinal = ordinal + 1;
+                binding.AddRecord(New LlvmRecordBinding(current.Name, current.RecordOrdinal));
             }
             Else
             {
+                If (current.Kind == [int](StatementKind.Jump) && IO.Text.IsEmpty(current.Name))
+                    binding.HasComputedJump = true;
                 If (current.Initializer != null)
-                    ordinal = This.CollectBlockRecords(binding, current.Initializer, ordinal);
+                    This.CollectBlockRecords(binding, current.Initializer);
                 If (current.FirstChild != null)
-                    ordinal = This.CollectBlockRecords(binding, current.FirstChild, ordinal);
+                    This.CollectBlockRecords(binding, current.FirstChild);
                 If (current.ElseBranch != null)
-                    ordinal = This.CollectBlockRecords(binding, current.ElseBranch, ordinal);
+                    This.CollectBlockRecords(binding, current.ElseBranch);
             }
             current = current.Next;
         }
-        Return ordinal;
     }
 
-    Public Safe Function LlvmBlockBinding RegisterUnsafeBlock(LlvmFunctionContext context,
-                                                               HirStatement statement)
+    Public Trusted Function void EmitBlockRecord(LlvmFunctionContext context, HirStatement statement)
     {
-        LlvmBlockBinding existing = context.FindBlock(statement.Name);
-        If (existing != null) Return existing;
-        LlvmBlockBinding binding = New LlvmBlockBinding(statement.Name, statement);
-        This.CollectBlockRecords(binding, statement.FirstChild, 1);
-        context.AddBlock(binding);
-        Return binding;
-    }
-
-    Public Safe Function int BlockRecordOrdinal(LlvmFunctionContext context, string target)
-    {
-        LlvmBlockBinding binding = context.FirstBlock;
-        While (binding != null)
-        {
-            string prefix = binding.Name + ".";
-            If (IO.Text.StartsWith(target, prefix))
-            {
-                string name = IO.Text.Slice(target, IO.Text.Length(prefix),
-                    IO.Text.Length(target) - IO.Text.Length(prefix));
-                LlvmRecordBinding record = binding.FindRecord(name);
-                If (record != null) Return record.Ordinal;
-            }
-            binding = binding.Next;
-        }
-        Return -1;
+        LlvmBlockBinding block = context.ActiveBlock;
+        LlvmRecordBinding record = block.FindRecord(statement.RecordOrdinal);
+        If (record == null) { This.Fail("unknown Block record: " + statement.Name); Return; }
+        This.Module.Branch(record.Block);
+        This.Module.PositionAtEnd(record.Block);
+        byte* run = This.Module.AppendBlock(context.Binding.Function, This.Unique("block_record_run"));
+        byte* atLimit = This.Module.Compare([int](LlvmIntPredicate.Equal), context.RuntimeUntilOrdinal,
+            This.Module.ConstInt(This.Module.IntType(64), record.Ordinal), This.Unique("block_at_limit"));
+        byte* stop = This.Module.And(context.RuntimeUntilEnabled, atLimit, This.Unique("block_stop"));
+        This.Module.ConditionalBranch(stop, block.DoneBlock, run);
+        This.Module.PositionAtEnd(run);
     }
 
     Public Trusted Function void EmitUnsafeJump(LlvmFunctionContext context,
@@ -5552,7 +5851,7 @@ Class NativeBackend
         byte* function = context.Binding.Function;
         If (!IO.Text.IsEmpty(statement.Name))
         {
-            LlvmRecordBinding target = binding.FindRecord(statement.Name);
+            LlvmRecordBinding target = binding.FindRecord(statement.RecordOrdinal);
             If (target == null) This.Fail("unknown Block record: " + statement.Name);
             Else This.Module.Branch(target.Block);
         }
@@ -5560,85 +5859,11 @@ Class NativeBackend
         {
             LlvmValue targetValue = This.CastValue(
                 This.EmitExpression(context, statement.Expression), This.Semantics.Primitive("int"));
-            LlvmRecordBinding record = binding.FirstRecord;
-            While (record != null)
-            {
-                byte* nextCheck = This.Module.AppendBlock(function, This.Unique("block_jump_check"));
-                byte* equal = This.Module.Compare([int](LlvmIntPredicate.Equal), targetValue.Handle,
-                    This.Module.ConstInt(This.Module.IntType(64), record.Ordinal),
-                    This.Unique("block_jump_equal"));
-                This.Module.ConditionalBranch(equal, record.Block, nextCheck);
-                This.Module.PositionAtEnd(nextCheck);
-                record = record.Next;
-            }
-            This.Module.Branch(binding.DoneBlock);
+            This.Module.AddIncoming(binding.DispatchOrdinal, targetValue.Handle, This.Module.CurrentBlock());
+            This.Module.Branch(binding.DispatchBlock);
         }
         byte* continuation = This.Module.AppendBlock(function, This.Unique("block_jump_continuation"));
         This.Module.PositionAtEnd(continuation);
-    }
-
-    Public Trusted Function void EmitUnsafeStatementList(LlvmFunctionContext context,
-                                                          LlvmBlockBinding binding,
-                                                          HirStatement statement)
-    {
-        HirStatement current = statement;
-        While (current != null)
-        {
-            If (current.Kind == [int](StatementKind.Record))
-            {
-                LlvmRecordBinding record = binding.FindRecord(current.Name);
-                If (record != null)
-                {
-                    If (!This.Module.IsTerminated(This.Module.CurrentBlock()))
-                        This.Module.Branch(record.Block);
-                    This.Module.PositionAtEnd(record.Block);
-                    If (context.RuntimeUntilEnabled != null)
-                    {
-                        byte* runBlock = This.Module.AppendBlock(context.Binding.Function,
-                            This.Unique("block_record_run"));
-                        byte* atLimit = This.Module.Compare([int](LlvmIntPredicate.Equal),
-                            context.RuntimeUntilOrdinal,
-                            This.Module.ConstInt(This.Module.IntType(64), record.Ordinal),
-                            This.Unique("block_at_limit"));
-                        byte* stop = This.Module.And(context.RuntimeUntilEnabled, atLimit,
-                            This.Unique("block_stop"));
-                        This.Module.ConditionalBranch(stop, binding.DoneBlock, runBlock);
-                        This.Module.PositionAtEnd(runBlock);
-                    }
-                    This.EmitStatementList(context, current.FirstChild);
-                }
-            }
-            Else If (!This.Module.IsTerminated(This.Module.CurrentBlock()))
-            {
-                This.EmitStatement(context, current);
-            }
-            current = current.Next;
-        }
-    }
-
-    Public Trusted Function void EmitUnsafeBlock(LlvmFunctionContext context,
-                                                  LlvmBlockBinding binding)
-    {
-        If (binding == null || binding.Emitted) Return;
-        binding.Emitted = true;
-        byte* function = context.Binding.Function;
-        binding.StartBlock = This.Module.AppendBlock(function, This.Unique("block_start"));
-        binding.DoneBlock = This.Module.AppendBlock(function, This.Unique("block_done"));
-        LlvmRecordBinding record = binding.FirstRecord;
-        While (record != null)
-        {
-            record.Block = This.Module.AppendBlock(function,
-                This.Unique("block_record_" + This.Sanitize(record.Name)));
-            record = record.Next;
-        }
-        This.Module.Branch(binding.StartBlock);
-        This.Module.PositionAtEnd(binding.StartBlock);
-        LlvmBlockBinding previous = context.ActiveBlock;
-        context.ActiveBlock = binding;
-        This.EmitUnsafeStatementList(context, binding, binding.Statement.FirstChild);
-        If (!This.Module.IsTerminated(This.Module.CurrentBlock())) This.Module.Branch(binding.DoneBlock);
-        context.ActiveBlock = previous;
-        This.Module.PositionAtEnd(binding.DoneBlock);
     }
 
     Public Trusted Function LlvmValue EmitExpressionValue(LlvmFunctionContext context,
@@ -5654,13 +5879,9 @@ Class NativeBackend
             If (expression.Target == "__target_integer")
                 Return New LlvmValue(This.Module.ConstI64(This.TypeHandle(expression.Type),
                     This.IntegerLiteralValue(expression.Name), false), expression.Type);
-            int recordOrdinal = This.BlockRecordOrdinal(context, expression.Target);
-            If (recordOrdinal >= 0)
-                Return New LlvmValue(This.Module.ConstInt(This.Module.IntType(64), recordOrdinal),
-                    This.Semantics.Primitive("isize"));
             If (This.IsEnum(expression.Type))
                 Return New LlvmValue(This.Module.ConstInt(This.TypeHandle(expression.Type),
-                    This.EnumValue(expression.Type, expression.Target)), expression.Type);
+                    This.Semantics.EnumValue(expression.Type, expression.Target)), expression.Type);
             If (syntaxKind == [int](ExpressionKind.Number))
             {
                 If (expression.Type.Kind == [int](TypeKind.FloatType))
@@ -5672,9 +5893,7 @@ Class NativeBackend
             If (syntaxKind == [int](ExpressionKind.String) ||
                 syntaxKind == [int](ExpressionKind.FormattedString))
                 Return New LlvmValue(This.Module.GlobalString(
-                    expression.Syntax.IsRawString ? This.Unquote(expression.Name) :
-                    syntaxKind == [int](ExpressionKind.FormattedString) ?
-                        This.ExpandFormattedString(expression.Name) : This.DecodeString(expression.Name),
+                    expression.Syntax.IsRawString ? This.Unquote(expression.Name) : This.DecodeString(expression.Name),
                     This.Unique("text")), expression.Type);
             If (syntaxKind == [int](ExpressionKind.Character))
                 Return New LlvmValue(This.Module.ConstInt(This.TypeHandle(expression.Type),
@@ -5726,7 +5945,8 @@ Class NativeBackend
                     This.Fail("function reference binding is missing: " + expression.Target);
                 Return This.DefaultValue(expression.Type);
             }
-            Return New LlvmValue(This.EmitCallableObject(context, function), expression.Type);
+            Return New LlvmValue(This.EmitCallableObject(context, function,
+                expression.Type.CallableReturn != null), expression.Type);
         }
         If (expression.Kind == [int](HirExpressionKind.Index) && expression.Left != null &&
             expression.Left.Type.Kind == [int](TypeKind.PackageType))
@@ -5750,8 +5970,11 @@ Class NativeBackend
             Return result;
         }
         If (expression.Kind == [int](HirExpressionKind.Unary)) Return This.EmitUnary(context, expression);
+        If (expression.Kind == [int](HirExpressionKind.StringJoin)) Return This.EmitStringJoin(context, expression);
         If (expression.Kind == [int](HirExpressionKind.Binary)) Return This.EmitBinary(context, expression);
         If (expression.Kind == [int](HirExpressionKind.Conditional)) Return This.EmitConditional(context, expression);
+        If (expression.Kind == [int](HirExpressionKind.CharacterArray))
+            Return This.EmitCharacters(context, expression, expression.ReadOnlyCharacters);
         If (expression.Kind == [int](HirExpressionKind.ArrayLiteral))
             Return This.EmitArrayLiteral(context, expression);
         If (expression.Kind == [int](HirExpressionKind.PackageLiteral))
@@ -5792,6 +6015,26 @@ Class NativeBackend
                 Return This.EmitFunctionCall(context, customCast, call, null);
             }
             LlvmValue castSource = This.EmitExpression(context, expression.Left);
+            If (castSource.Type.Kind == [int](TypeKind.FloatType) &&
+                expression.Type.Kind == [int](TypeKind.IntegerType))
+            {
+                float limit = This.Semantics.IntegerCastLimit(expression.Type);
+                float lower = This.IsUnsignedInteger(expression.Type) ? 0.0 : -limit;
+                byte* ft = This.TypeHandle(castSource.Type);
+                byte* lo = This.Module.FloatCompare([int](LlvmFloatPredicate.OrderedGreaterEqual),
+                    castSource.Handle, This.Module.ConstFloat(ft, lower), "");
+                byte* hi = This.Module.FloatCompare([int](LlvmFloatPredicate.OrderedLess),
+                    castSource.Handle, This.Module.ConstFloat(ft, limit), "");
+                byte* fn = This.Module.CurrentFunction();
+                byte* ok = This.Module.AppendBlock(fn, This.Unique("float_fits"));
+                byte* bad = This.Module.AppendBlock(fn, This.Unique("float_overflow"));
+                This.Module.ConditionalBranch(This.Module.And(lo, hi, ""), ok, bad);
+                This.Module.PositionAtEnd(bad);
+                If (This.Semantics.Session.IsFreestanding() ||
+                    This.IsRuntimeInfrastructureFunction(context.Binding.Symbol)) This.EmitPanic(context);
+                Else This.EmitInvalidCast(context, castSource.Type, expression.Type);
+                This.Module.PositionAtEnd(ok);
+            }
             bool checkedTarget = This.IsRuntimeObjectType(expression.Type) ||
                 expression.Type.Kind == [int](TypeKind.ListType) ||
                 expression.Type.Kind == [int](TypeKind.DictType) ||
@@ -5834,8 +6077,13 @@ Class NativeBackend
     Public Trusted Function LlvmValue EmitExpression(LlvmFunctionContext context,
                                                        HirExpression expression)
     {
+        If (expression != null && expression == This.GuardInput) Return This.GuardValue;
         LlvmValue value = This.EmitExpressionValue(context, expression);
-        Return This.StoreExpressionRoot(context, expression, value);
+        value = This.StoreExpressionRoot(context, expression, value);
+        If (expression != null && expression.ImplicitUnbox != null &&
+            value.Type.Kind == [int](TypeKind.AnyType))
+            Return This.CheckedUnbox(context, value, expression.ImplicitUnbox);
+        Return value;
     }
 
     Public Safe Function HirFunction FindHirFunction(FunctionSymbol symbol)
@@ -6000,7 +6248,7 @@ Class NativeBackend
             }
             If (binding.ScalarEligible && needed)
             {
-                binding.ScalarBody = This.Module.AddFunction(This.FunctionName(binding.Symbol) +
+                binding.ScalarBody = This.Module.AddFunction(binding.LinkName +
                     "$scalar", binding.FunctionType);
                 This.Module.SetPrivateLinkage(binding.ScalarBody);
             }
@@ -6278,7 +6526,23 @@ Class NativeBackend
         If (local == null || local.IsCaptured || local.AddressTaken || local.Declaration == null ||
             local.Declaration.Kind != [int](StatementKind.Variable)) Return null;
         HirExpression suffix = value.Right;
-        If (value.Operator == TokenKind.Assign)
+        If (value.Operator == TokenKind.Assign && suffix != null && suffix.Kind == [int](HirExpressionKind.StringJoin))
+        {
+            // Preserve geometric growth for s = s + ... after flattening.
+            // Share the tail without changing the original argument chain.
+            HirExpression head = suffix.FirstArgument;
+            If (head == null || head.Kind != [int](HirExpressionKind.Local) ||
+                head.Symbol != local || head.Next == null) Return null;
+            If (head.Next.Next == null) suffix = head.Next;
+            Else
+            {
+                HirExpression tail = New HirExpression([int](HirExpressionKind.StringJoin), suffix.Syntax, suffix.Type);
+                tail.FirstArgument = head.Next;
+                tail.LastArgument = suffix.LastArgument;
+                suffix = tail;
+            }
+        }
+        ElseIf (value.Operator == TokenKind.Assign)
         {
             If (suffix == null || suffix.Kind != [int](HirExpressionKind.Binary) ||
                 suffix.Operator != TokenKind.Plus || suffix.Left == null ||
@@ -6552,10 +6816,10 @@ Class NativeBackend
     Public Trusted Function void SetAndRouteException(
         LlvmFunctionContext context, byte* error)
     {
-        byte* previous = This.CallKinalRuntime("IO.Kinal.Runtime.Exception.Last", 0,
-            This.Types0(), This.Unique("previous_exception"));
-        This.CallKinalRuntime("IO.Kinal.Runtime.ErrorLinkInner", 2,
-            This.Types2(error, previous), "");
+        // Only a lexically enclosing catch is a cause, never unrelated TLS history.
+        If (context.CaughtError != null)
+            This.CallKinalRuntime("IO.Kinal.Runtime.ErrorLinkInner", 2,
+                This.Types2(error, context.CaughtError), "");
         This.CallKinalRuntime("IO.Kinal.Runtime.Exception.SetCurrent", 1,
             This.Types1(error), "");
         This.RouteException(context, error);
@@ -6616,7 +6880,14 @@ Class NativeBackend
         While (current != null)
         {
             byte* block = This.Module.CurrentBlock();
-            If (block == null || This.Module.IsTerminated(block)) Return;
+            If (block == null) Return;
+            If (This.Module.IsTerminated(block))
+            {
+                If (context.ActiveBlock == null) Return;
+                // Later statements may contain a Record reachable from the Block dispatcher.
+                This.Module.PositionAtEnd(This.Module.AppendBlock(context.Binding.Function,
+                    This.Unique("block_unreachable")));
+            }
             This.EmitStatement(context, current);
             current = current.Next;
         }
@@ -7225,7 +7496,10 @@ Class NativeBackend
                 handler.DeclaredSymbol, handler.DeclaredType, address));
             This.AddVariableGcRoot(context, handler.DeclaredSymbol, handler.DeclaredType, address);
         }
+        byte* outerError = context.CaughtError;
+        context.CaughtError = error;
         This.EmitStatementList(context, handler.FirstChild);
+        context.CaughtError = outerError;
         context.FirstVariable = savedVariables;
         If (!This.Module.IsTerminated(This.Module.CurrentBlock()))
             This.Module.Branch(afterBlock);
@@ -7259,7 +7533,8 @@ Class NativeBackend
         If (suffix.Kind == [int](HirExpressionKind.Constant) && suffix.Syntax != null &&
             suffix.Syntax.Kind == [int](ExpressionKind.String))
         {
-            string text = suffix.Syntax.IsRawString ? This.Unquote(suffix.Name) : This.DecodeString(suffix.Name);
+            string text = suffix.Target == "__target_string" ? suffix.Name :
+                (suffix.Syntax.IsRawString ? This.Unquote(suffix.Name) : This.DecodeString(suffix.Name));
             int bytes = text.Length();
             LlvmFunctionBinding copy = This.FindFunctionByTarget("IO.Kinal.Runtime.Native.MemoryCopy", 3);
             If (bytes > 0 && copy != null)
@@ -7307,17 +7582,16 @@ Class NativeBackend
             context.FirstVariable = savedVariables;
             Return;
         }
-        If (statement.Kind == [int](StatementKind.UnsafeBlock))
-        {
-            This.RegisterUnsafeBlock(context, statement);
-            Return;
-        }
         If (statement.Kind == [int](StatementKind.Jump))
         {
             This.EmitUnsafeJump(context, context.ActiveBlock, statement);
             Return;
         }
-        If (statement.Kind == [int](StatementKind.Record)) Return;
+        If (statement.Kind == [int](StatementKind.Record))
+        {
+            This.EmitBlockRecord(context, statement);
+            Return;
+        }
         If (statement.Kind == [int](StatementKind.Variable))
         {
             byte* address = This.AllocateVariableAddress(context, statement.DeclaredSymbol,
@@ -7336,7 +7610,11 @@ Class NativeBackend
             context.AddVariable(variable);
             This.AddVariableGcRoot(context, statement.DeclaredSymbol, statement.DeclaredType, address);
             LlvmValue value = null;
-            If (statement.DeclaredType.Kind == [int](TypeKind.ArrayType) &&
+            If (statement.DeclaredSymbol != null && statement.DeclaredSymbol.PrivateCharacters &&
+                !statement.DeclaredSymbol.IsCaptured && !statement.DeclaredSymbol.AddressTaken &&
+                statement.Expression != null && statement.Expression.Kind == [int](HirExpressionKind.CharacterArray))
+                value = This.EmitCharacters(context, statement.Expression, true);
+            ElseIf (statement.DeclaredType.Kind == [int](TypeKind.ArrayType) &&
                 statement.FixedArrayLength >= 0 &&
                 (statement.Expression == null ||
                  statement.Expression.Kind == [int](HirExpressionKind.ArrayLiteral)))
@@ -7464,16 +7742,18 @@ Class NativeBackend
         If (!This.IsRuntimeInfrastructureFunction(binding.Symbol)) This.CallGlobalInitializer();
         This.EmitGcSafePoint(context);
 
-        LlvmBlockBinding block = This.RegisterUnsafeBlock(context, hirFunction.Body);
-        block.Emitted = true;
+        LlvmBlockBinding block = New LlvmBlockBinding();
+        This.CollectBlockRecords(block, hirFunction.Body.FirstChild);
         block.StartBlock = This.Module.AppendBlock(binding.Function, This.Unique("block_start"));
         block.DoneBlock = This.Module.AppendBlock(binding.Function, This.Unique("block_done"));
-        LlvmRecordBinding record = block.FirstRecord;
-        While (record != null)
+        int ordinal = 0;
+        While (ordinal < block.Records.Count())
         {
+            ordinal++;
+            LlvmRecordBinding record = block.FindRecord(ordinal);
+            If (record == null) Continue;
             record.Block = This.Module.AppendBlock(binding.Function,
                 This.Unique("block_record_" + This.Sanitize(record.Name)));
-            record = record.Next;
         }
 
         byte* mode = This.Module.Parameter(binding.Function, 1);
@@ -7494,14 +7774,27 @@ Class NativeBackend
         context.RuntimeUntilOrdinal = This.Module.Select(modeJumpUntil, second, first,
             This.Unique("block_until_ordinal"));
 
+        If (block.HasComputedJump)
+        {
+            byte* entry = This.Module.CurrentBlock();
+            block.DispatchBlock = This.Module.AppendBlock(binding.Function, This.Unique("block_select"));
+            This.Module.Branch(block.DispatchBlock);
+            This.Module.PositionAtEnd(block.DispatchBlock);
+            block.DispatchOrdinal = This.Module.Phi(This.Module.IntType(64), This.Unique("block_ordinal"));
+            This.Module.AddIncoming(block.DispatchOrdinal, startOrdinal, entry);
+            startOrdinal = block.DispatchOrdinal;
+        }
         byte* firstCheck = This.Module.AppendBlock(binding.Function, This.Unique("block_dispatch"));
         byte* startsAtBeginning = This.Module.Compare([int](LlvmIntPredicate.Equal), startOrdinal,
             This.Module.ConstInt(This.Module.IntType(64), 0), This.Unique("block_starts_at_beginning"));
         This.Module.ConditionalBranch(startsAtBeginning, block.StartBlock, firstCheck);
         This.Module.PositionAtEnd(firstCheck);
-        record = block.FirstRecord;
-        While (record != null)
+        ordinal = 0;
+        While (ordinal < block.Records.Count())
         {
+            ordinal++;
+            LlvmRecordBinding record = block.FindRecord(ordinal);
+            If (record == null) Continue;
             byte* nextCheck = This.Module.AppendBlock(binding.Function,
                 This.Unique("block_dispatch_next"));
             byte* matches = This.Module.Compare([int](LlvmIntPredicate.Equal), startOrdinal,
@@ -7509,7 +7802,6 @@ Class NativeBackend
                 This.Unique("block_dispatch_match"));
             This.Module.ConditionalBranch(matches, record.Block, nextCheck);
             This.Module.PositionAtEnd(nextCheck);
-            record = record.Next;
         }
         This.Module.Branch(block.DoneBlock);
 
@@ -7522,7 +7814,7 @@ Class NativeBackend
         This.Module.ConditionalBranch(stopAtStart, block.DoneBlock, startRun);
         This.Module.PositionAtEnd(startRun);
         context.ActiveBlock = block;
-        This.EmitUnsafeStatementList(context, block, hirFunction.Body.FirstChild);
+        This.EmitStatementList(context, hirFunction.Body.FirstChild);
         If (!This.Module.IsTerminated(This.Module.CurrentBlock())) This.Module.Branch(block.DoneBlock);
 
         This.Module.PositionAtEnd(block.DoneBlock);
@@ -7979,6 +8271,14 @@ Class NativeBackend
         If (This.Semantics.Session.IsFreestanding() && !This.Module.PruneUnused())
         {
             This.Fail("freestanding helper pruning failed: " + IO.Kinal.Compiler.Backend.LlvmBridge.LastError());
+            Return false;
+        }
+        If (This.Semantics.Session.Profile.FastMath || This.Semantics.Session.Profile.CPU != "")
+            This.Module.ConfigureIr(This.Semantics.Session.Profile.CPU, This.Semantics.Session.Profile.FastMath);
+        If (This.Semantics.Session.Profile.Optimization == "o0" && This.Semantics.Session.Profile.LTO != "off" &&
+            !This.Module.PrepareUnoptimizedLto())
+        {
+            This.Fail("LTO preparation failed: " + IO.Kinal.Compiler.Backend.LlvmBridge.LastError());
             Return false;
         }
         If (!This.Module.Verify())

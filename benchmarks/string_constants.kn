@@ -1,0 +1,67 @@
+Unit Benchmarks.StringConstants;
+Get IO.Console;
+Get IO.Time;
+
+Function char[] Template()
+{
+    Return [c]"0123456789abcdef";
+}
+
+Function int Run(int mode, int count, string input)
+{
+    int state = 17;
+    For (int i = 0; i < count; i++)
+    {
+        int value = 0;
+        If (mode == 0)
+        {
+            value = [c]"0123456789abcdef".Length() + [int]([c]"0123456789abcdef"[7]);
+        }
+        ElseIf (mode == 1)
+        {
+            Var bytes = [c]"0123456789abcdef";
+            value = [int](bytes[state & 15]);
+        }
+        ElseIf (mode == 2)
+        {
+            Var bytes = Template();
+            bytes[state & 15] = 'X';
+            value = [int](bytes[i & 15]);
+        }
+        ElseIf (mode == 3)
+        {
+            Var bytes = [f][c]"0{12345}6789ab{'c'}def";
+            value = [int](bytes[state & 15]);
+        }
+        ElseIf (mode == 4)
+        {
+            Const string text = "01234567" + "89abcdef";
+            Var bytes = text.ToChars();
+            value = [int](bytes[state & 15]);
+        }
+        Else
+        {
+            Var bytes = input.ToChars();
+            value = [int](bytes[state & 15]);
+        }
+        state = (state * 33 + value + i) & 2147483647;
+    }
+    Return state;
+}
+
+Static Function int Main()
+{
+    int count = [int](IO.Console.ReadLine());
+    string input = IO.Console.ReadLine();
+    int selected = [int](IO.Console.ReadLine());
+    If (count <= 0 || input.Length() != 16 || selected < -1 || selected >= 6) Return 1;
+    For (int mode = 0; mode < 6; mode++)
+    {
+        If (selected >= 0 && selected != mode) Continue;
+        int start = IO.Time.GetNanoTick();
+        int checksum = Run(mode, count, input);
+        int elapsed = IO.Time.GetNanoTick() - start;
+        IO.Console.PrintLine(mode, checksum, elapsed);
+    }
+    Return 0;
+}

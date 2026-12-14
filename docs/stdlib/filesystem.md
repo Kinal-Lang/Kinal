@@ -2,6 +2,14 @@
 
 These IO.Core units provide text-file operations and directory discovery. Import each Unit you use. Their source implementations are Trusted, and Safe callers may use their public interface. KinalVM follows Native semantics for file append and optional reads, including a null result from `ReadIfExists` when the file is missing.
 
+## Binary I/O and streams
+
+ReadAllBytes(path) returns byte[] including NUL bytes and throws IO.Error on failure. WriteAllBytes(path,data) and AppendBytes(path,data) return bool. WriteAllBytesAtomic(path,data) and WriteAllTextAtomic(path,text) exclusively create a temporary sibling and replace the destination entry. Replacement changes file identity, may change permissions and does not guarantee power-loss durability.
+
+OpenRead, OpenWrite and OpenAppend take a path and return IO.File.Stream. Open failure raises IO.Error. OpenWrite truncates. Read(count) returns up to count bytes, an empty array at EOF and raises IO.Error on failure. Write(data), Flush(), Seek(offset) and Close() return bool. Position() returns the byte position or -1. Seek uses absolute offsets. Append mode always writes at EOF. Call Close explicitly. Repeated close is safe.
+
+Copy rejects destinations aliasing the source. ReplaceText preserves the file and returns false on a read failure or embedded NUL. DeleteIfExists returns true only on deletion or absence.
+
 ## Complete IO.File API
 
 All paths are string parameters. Text operations use NUL-terminated text, not an arbitrary binary-buffer interface.
@@ -13,7 +21,7 @@ All paths are string parameters. Text operations use NUL-terminated text, not an
 | `Touch(string path)` | `bool` | Create if needed without truncating existing content |
 | `ReadAllText(string path)` | `string` | Read text; current failure fallback is empty text |
 | `ReadFirstLine(string path)` | `string` | Read through the first LF, NUL, or end of file. Discard the terminator and one trailing CR. Returns an empty string on failure. |
-| `ReadIfExists(string path)` | `string` | Return null when absent; otherwise read |
+| `ReadIfExists(string path)` | `string?` | Return null when absent; otherwise read |
 | `ReadOrDefault(string path, string fallback)` | `string` | Use fallback when absent |
 | `ReadOr(string path, string fallback)` | `string` | Alias of ReadOrDefault |
 | `WriteAllText(string path, string text)` | `bool` | Overwrite with text |

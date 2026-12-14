@@ -15,6 +15,8 @@ from check_lexer_spans import check_lexer_spans
 from check_freestanding import check_freestanding
 from check_freestanding_profiles import check_profiles
 from check_array_types import check_array_types
+from check_string_constants import check_string_constants
+from check_block_dispatch import check_block_dispatch
 from check_callables import check_callables
 from check_switch_loop_control import check_switch_loop_control
 from check_scalar_types import check_scalar_types
@@ -26,6 +28,7 @@ from check_property_access import check_property_access
 from check_cli_workflows import check_cli_workflows
 from check_driver_parity import check_driver_parity, check_shared_metadata_cli
 from check_driver_target_linking import check_driver_target_linking
+from check_native_optimization import check_native_optimization
 from check_metadata_artifacts import check_metadata_artifacts
 from check_format_diagnostics import check_formatter, check_diagnostics
 from check_cli_presentation import check_cli_presentation
@@ -33,6 +36,7 @@ from check_cli_console import check_cli_console
 from check_package_cli import check_package_cli
 from check_vm_cli import check_vm_cli
 from check_vm_executor import check_vm_executor
+from check_nested_vm import check_nested_vm
 from check_vm_lifecycle import check_vm_lifecycle
 from check_knc_backend import check_knc_backend, check_knc_workflow
 from check_knc_model import check_knc_model
@@ -312,8 +316,8 @@ def main() -> int:
         default="reference",
         help=(
             "Use 'reference' for a stage0 built from this checkout. "
-            "Use 'bootstrap' for an older published compiler whose diagnostic "
-            "wording is not the current behavior baseline."
+            "Use 'bootstrap' with the first compiler built from this checkout "
+            "by the published seed. Compare that compiler against stage3."
         ),
     )
     args = parser.parse_args()
@@ -375,6 +379,7 @@ def main() -> int:
     results.append(check_project_probes(compiler, stage0, root, out_dir / "project-probes",
                                        stage0_reference=args.stage0_role == "reference"))
     results.append(check_metrics(compiler, root, out_dir / "metrics"))
+    results.append(check_native_optimization(compiler, out_dir / "native-optimization"))
     results.append(check_startup_arguments(compiler, stage0, root, out_dir / "startup-arguments",
                                           stage0_reference=args.stage0_role == "reference"))
     results.append(check_function_names(compiler, stage0, out_dir / "function-names",
@@ -407,9 +412,12 @@ def main() -> int:
     results.append({"name": "vm_version_metadata", "ok": True, "cases": 2})
     results.append(check_vm_cli(compiler, stage0, vm, root, out_dir / "vm-cli",
                                 stage0_reference=args.stage0_role == "reference"))
+    results.append(check_block_dispatch(compiler, stage0, vm, out_dir / "block-dispatch",
+                                        stage0_reference=args.stage0_role == "reference"))
     results.append(check_vm_lifecycle(compiler, vm, root, out_dir / "vm-lifecycle"))
     results.append(check_vm_executor(compiler, root, out_dir / "vm-executor"))
     results.append(check_knc_model(compiler, root, out_dir / "knc-model", vm))
+    results.append(check_string_constants(compiler, vm, out_dir / "string-constants"))
     if args.stage0_role == "reference":
         reference_vm = stage0.parent / ("kinalvm.exe" if os.name == "nt" else "kinalvm")
         baseline_vm = reference_vm if reference_vm.is_file() else None
@@ -1405,6 +1413,13 @@ def main() -> int:
         "stage1 inheritance fixture output differs",
         oop_run,
     )
+    oop_knc = out_dir / "oop-inheritance.knc"
+    oop_vm_build = run([str(compiler), "vm", "build", "--no-module-discovery",
+                        str(oop_project.parent / "src/Main.kn"), "-o", str(oop_knc)], cwd=root)
+    require(oop_vm_build.returncode == 0, "KNC inheritance build failed", oop_vm_build)
+    oop_vm_run = run([str(vm), str(oop_knc)], cwd=root)
+    require(oop_vm_run.returncode == 0 and oop_vm_run.stdout.splitlines() == oop_run.stdout.splitlines(),
+            "KNC inheritance execution differs", oop_vm_run)
     results.append({"name": "oop_inheritance", "ok": True})
 
     runtime_type_project = (
@@ -1793,7 +1808,7 @@ def main() -> int:
     require(block_run.returncode == 0, "stage1 Block fixture execution failed", block_run)
     require(
         block_run.stdout.replace("\r\n", "\n").strip() ==
-        "jump-3\nflow-1\nflow-2\nflow-3\nflow-2\n2\nflow-2\nafter\n7",
+        "jump-3\njump-3\njump-2\nlabels\n2\n9\n10\n5\nflow-1\nflow-2\nflow-3\nflow-2\n2\nflow-2\nafter\n7",
         "stage1 Block fixture output differs",
         block_run,
     )
@@ -2163,15 +2178,13 @@ def main() -> int:
             async_run,
         )
 
+    async_fixtures = root / "tests" / "selfhost" / "fixtures"
     async_diagnostic_cases = [
-        "async_await_outside.kn",
-        "async_await_in_try.kn",
-        "async_await_non_task.kn",
+        async_fixtures / "async_await_outside.kn",
+        root / "tests" / "common" / "error_task_result_mismatch.kn",
+        async_fixtures / "async_await_non_task.kn",
     ]
-    for async_source_name in async_diagnostic_cases:
-        async_source = (
-            root / "tests" / "selfhost" / "fixtures" / async_source_name
-        )
+    for async_source in async_diagnostic_cases:
         async_stage0_diagnostic = run(
             [
                 str(stage0),
@@ -2195,7 +2208,7 @@ def main() -> int:
             and async_stage1_diagnostic.returncode != 0
             and compiler_diagnostic_titles(async_stage0_diagnostic)
             == compiler_diagnostic_titles(async_stage1_diagnostic),
-            f"stage0/stage1 async diagnostics differ for {async_source_name}: "
+            f"stage0/stage1 async diagnostics differ for {async_source.name}: "
             f"stage0={compiler_diagnostic_titles(async_stage0_diagnostic)} "
             f"stage1={compiler_diagnostic_titles(async_stage1_diagnostic)}",
             async_stage1_diagnostic,
@@ -2665,6 +2678,11 @@ def main() -> int:
         "stage1 generic fixture output differs",
         generic_run,
     )
+    generic_symbols = run([str(compiler), "symbols", str(generic_project), "test"], cwd=root)
+    require(generic_symbols.returncode == 0, "generic symbol listing failed", generic_symbols)
+    for identity in ("Forward$int", "Forward$string", "Identity$int", "Identity$string"):
+        require(generic_symbols.stdout.count(f"function=Tests.Selfhost.GenericLibrary.{identity}|") == 1,
+                f"expected exactly one specialization of {identity}", generic_symbols)
     generic_vm = run(
         [str(compiler), "vm", "run", "--project", str(generic_project), "--profile", "vm"],
         cwd=out_dir,
@@ -2735,7 +2753,7 @@ def main() -> int:
     missing_generic_text = (missing_generic.stdout + missing_generic.stderr).lower()
     require(
         missing_generic.returncode != 0 and "generic function" in missing_generic_text,
-        "stage1 accepted a generic call without type arguments",
+        "stage1 accepted a generic call with an unconstrained second type parameter",
         missing_generic,
     )
     results.append({"name": "generic_missing_arguments", "ok": True})
@@ -2816,6 +2834,7 @@ def main() -> int:
         kinalvm_disasm,
     )
     results.append({"name": "kinalvm_selfhost", "ok": True, "sources": len(kinalvm_source_files)})
+    results.append(check_nested_vm(compiler, kinalvm_executable, root, out_dir / "nested-vm"))
     results.append(check_lexer_spans(compiler, stage0, kinalvm_executable, root, out_dir / "lexer-spans",
                                      stage0_reference=args.stage0_role == "reference"))
 

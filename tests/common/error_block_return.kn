@@ -1,0 +1,8 @@
+Unit Tests.BlockReturnError;
+
+Static Function int Main()
+{
+    Block EarlyExit< / Return; / >
+    EarlyExit.Run();
+    Return 0;
+}

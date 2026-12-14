@@ -83,6 +83,12 @@ check` exposes deterministic
 `kinal-call-hir-v1` and `kinal-binary-hir-v1` structural counts for stage
 differential tests.
 
+## Variadic calls
+
+For a direct `[Variadic]` call the parser marks `Expand` on the argument. During overload resolution and generic inference, an expanded array contributes its element type. The selected call keeps fixed parameters separate and groups the remaining arguments into one array. An expansion cannot bind a fixed parameter.
+
+Native and KNC evaluate the explicit arguments once in source order, retaining the source arrays until the copy is complete. They compute the combined length, allocate a new outer array and fill it in order. Omitted defaults run afterwards. The callee still receives one array in the final slot. This uses the existing KNC instructions and leaves C ABI signatures unchanged. See [Functions](../docs/language/functions.md).
+
 ## KNC Unsigned Integer ABI
 
 Unsigned integer operations that differ from their signed equivalents use

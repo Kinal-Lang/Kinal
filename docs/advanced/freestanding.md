@@ -233,6 +233,8 @@ sections and initialize the stack and zero-filled storage before executing it.
 
 ## Limitations with `--runtime none`
 
+`Expand` requires hosted storage for the combined array. In freestanding code pass an array to a fixed array parameter directly. For example, declare `Function int Count(int[] xs)` without `[Variadic]` and call `Count(xs)`. See [E-ARG-00012](error-codes/arguments.md).
+
 When using `--runtime none`, the following language features are unavailable:
 
 | Feature | Reason |

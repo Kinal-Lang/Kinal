@@ -7,15 +7,19 @@ Get IO.Kinal.Compiler.Lex.Lexer;
 Get IO.Kinal.Compiler.Lex.Token;
 Get IO.Kinal.Compiler.Lex.TokenKind;
 Get IO.Kinal.Compiler.Syntax.SyntaxTree;
+Get IO.Kinal.Compiler.Syntax.Specialization;
 Get IO.Kinal.Compiler.Syntax.Nodes;
 
 Class ParseCursor
 {
     Public list Tokens;
+    Public list AddressedNames;
+    Public int TokenCount;
     Public int Position;
     Public SourceFile Source;
     Public list Diagnostics;
     Public int StatementDepth;
+    Public bool ReportBadLiterals;
     Public bool SawStatementDepthLimit;
     Public int PackageLiteralDepth;
     Public int BlockLiteralDepth;
@@ -25,6 +29,7 @@ Class ParseCursor
     Public Safe Constructor(list tokens, SourceFile source, list diagnostics)
     {
         This.Tokens = tokens;
+        This.TokenCount = tokens.Count();
         This.Position = 0;
         This.Source = source;
         This.Diagnostics = diagnostics;
@@ -105,7 +110,11 @@ Safe Function void ReportToken(list diagnostics, SourceFile source, Token token,
     Diagnostic diagnostic = [Diagnostic](diagnostics.Fetch(diagnostics.Count() - 1));
     If (title == "Invalid Unsafe Alias" || title == "Invalid Unsafe Alias Position" ||
         title == "Invalid Unit With Unsafe Alias" || title == "Invalid Get Alias") Return;
-    diagnostic.Got = IO.Kinal.Compiler.Lex.Token.Kind(token) == TokenKind.Eof ? "<end-of-file>" : text;
+    TokenKind kind = IO.Kinal.Compiler.Lex.Token.Kind(token);
+    If (kind == TokenKind.Eof) diagnostic.Got = "<end-of-file>";
+    ElseIf (kind == TokenKind.BadCharacter) diagnostic.Got = "<invalid-char>";
+    ElseIf (kind == TokenKind.BadString) diagnostic.Got = "<unterminated-string>";
+    Else diagnostic.Got = text;
 }
 
 Safe Function void ReportWarningToken(list diagnostics, SourceFile source, Token token,
@@ -365,7 +374,7 @@ Safe Function PreparedTokenStream PrepareTokens(SourceFile source, list tokens, 
 
 Safe Function Token RawAt(ParseCursor cursor, int index)
 {
-    If (index < 0 || index >= cursor.Tokens.Count()) Return null;
+    If (index < 0 || index >= cursor.TokenCount) Return null;
     Return [Token](cursor.Tokens.Fetch(index));
 }
 
@@ -391,7 +400,7 @@ Safe Function bool IsEnd(ParseCursor cursor)
 
 Safe Function void Advance(ParseCursor cursor)
 {
-    If (cursor.Position < cursor.Tokens.Count()) cursor.Position = cursor.Position + 1;
+    If (cursor.Position < cursor.TokenCount) cursor.Position = cursor.Position + 1;
 }
 
 Safe Function bool Match(ParseCursor cursor, TokenKind kind)
@@ -764,7 +773,7 @@ Safe Function int FindFunctionNamePosition(ParseCursor cursor, int start)
     int angleDepth = 0;
     int bracketDepth = 0;
     int parenthesisDepth = 0;
-    While (scan + 1 < cursor.Tokens.Count())
+    While (scan + 1 < cursor.TokenCount)
     {
         TokenKind kind = KindAt(cursor, scan);
         If (angleDepth == 0 && bracketDepth == 0 && parenthesisDepth == 0 &&
@@ -776,7 +785,7 @@ Safe Function int FindFunctionNamePosition(ParseCursor cursor, int start)
             {
                 int depth = 0;
                 int end = scan + 1;
-                While (end < cursor.Tokens.Count())
+                While (end < cursor.TokenCount)
                 {
                     TokenKind genericKind = KindAt(cursor, end);
                     If (genericKind == TokenKind.Less) depth = depth + 1;
@@ -911,13 +920,46 @@ Safe Function ExpressionNode NewExpression(int kind, Token token)
         IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
 }
 
+// Expand(x), Expand[i], obj.Expand and a bare Expand keep their identifier meaning.
+Safe Function bool StartsExpansion(ParseCursor cursor)
+{
+    If (!IsContextual(cursor, "Expand")) Return false;
+    TokenKind next = KindAt(cursor, cursor.Position + 1);
+    Return next == TokenKind.Identifier || next == TokenKind.KwThis || next == TokenKind.KwBase ||
+        next == TokenKind.KwNew || next == TokenKind.KwAwait || next == TokenKind.KwDefault ||
+        next == TokenKind.LeftBrace || next == TokenKind.Number || next == TokenKind.String ||
+        next == TokenKind.Character || next == TokenKind.KwTrue || next == TokenKind.KwFalse ||
+        next == TokenKind.KwNull;
+}
+
 Safe Function void ReadArguments(ParseCursor cursor, ExpressionNode call)
 {
     If (!BuilderExpect(cursor, TokenKind.LeftParen, "Expected '('",
                        "Missing '(' before argument list")) Return;
+    bool sawNamed = false;
+    bool sawExpansion = false;
     While (!IsEnd(cursor) && CurrentKind(cursor) != TokenKind.RightParen)
     {
+        bool named = CurrentKind(cursor) == TokenKind.Identifier &&
+            KindAt(cursor, cursor.Position + 1) == TokenKind.Assign;
+        bool expand = !named && StartsExpansion(cursor);
+        If (expand) { sawExpansion = true; Advance(cursor); }
+        If (named && sawExpansion)
+            Report(cursor, cursor.Diagnostics, cursor.Source, "Invalid Named Argument",
+                "Place named parameters before Expand");
+        If (named) sawNamed = true;
+        ElseIf (sawNamed && !expand)
+            Report(cursor, cursor.Diagnostics, cursor.Source, "Invalid Named Argument",
+                "Positional argument cannot follow named argument");
+        Token start = RawAt(cursor, cursor.Position);
         ExpressionNode argument = ParseExpression(cursor, 1);
+        ExpressionNode supplied = named ? argument.Right : argument;
+        If (supplied != null && supplied.Kind == [int](ExpressionKind.Null) &&
+            supplied.Text == "default" && supplied.TypeSyntax == null)
+            ReportWarningToken(cursor.Diagnostics, cursor.Source, start, "Legacy Default Argument",
+                "Omit the argument to use the parameter default or pass default(Type) for the type default");
+        argument.IsExpansion = expand;
+        argument.IsNamedArgument = named;
         call.AddArgument(argument);
         If (!Match(cursor, TokenKind.Comma)) Break;
     }
@@ -930,7 +972,7 @@ Safe Function bool IsGenericCallArgumentList(ParseCursor cursor)
     If (CurrentKind(cursor) != TokenKind.Less) Return false;
     int depth = 0;
     int index = cursor.Position;
-    While (index < cursor.Tokens.Count())
+    While (index < cursor.TokenCount)
     {
         TokenKind kind = KindAt(cursor, index);
         If (kind == TokenKind.Less) depth = depth + 1;
@@ -1109,7 +1151,7 @@ Safe Function int FindParameterDeclarationEnd(ParseCursor cursor, int start)
     int braceDepth = 0;
     int angleDepth = 0;
     int index = start;
-    While (index < cursor.Tokens.Count())
+    While (index < cursor.TokenCount)
     {
         TokenKind kind = KindAt(cursor, index);
         bool topLevel = parenDepth == 0 && bracketDepth == 0 &&
@@ -1180,7 +1222,14 @@ Safe Function TypeReference ParseTypeSuffixReferences(ParseCursor cursor, int en
     While (cursor.Position < end)
     {
         Token token = CurrentToken(cursor);
-        If (Match(cursor, TokenKind.Star))
+        If (Match(cursor, TokenKind.Question))
+        {
+            TypeReference optional = New TypeReference(TypeSyntaxKind.Nullable, "",
+                IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
+            optional.Element = type;
+            type = optional;
+        }
+        ElseIf (Match(cursor, TokenKind.Star))
         {
             TypeReference pointer = New TypeReference(TypeSyntaxKind.Pointer, "",
                 IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
@@ -1241,6 +1290,33 @@ Safe Function TypeReference ParseTypeReference(ParseCursor cursor, int end, int 
             Advance(cursor);
         }
         type.Name = JoinTokenText(cursor, start, cursor.Position);
+        If (type.Name == "Function" && cursor.Position < end && Match(cursor, TokenKind.Less))
+        {
+            type.Kind = TypeSyntaxKind.Callable;
+            type.Element = ParseTypeReference(cursor, end, depth+1);
+            If (type.Element == null) Report(cursor,cursor.Diagnostics,cursor.Source,
+                "Expected Type","Function type requires a result type");
+            BuilderExpect(cursor,TokenKind.LeftParen,"Expected '('","Missing '(' in function type");
+            TypeReference tail = null;
+            While (cursor.Position < end && CurrentKind(cursor) != TokenKind.RightParen)
+            {
+                TypeReference parameter = ParseTypeReference(cursor,end,depth+1);
+                If (parameter == null) Break;
+                If (tail == null) type.FirstItem = parameter;
+                Else tail.Next = parameter;
+                tail = parameter;
+                If (!Match(cursor,TokenKind.Comma)) Break;
+            }
+            BuilderExpect(cursor,TokenKind.RightParen,"Expected ')'","Missing ')' in function type");
+            BuilderExpect(cursor,TokenKind.Greater,"Expected '>'","Function type is not closed");
+        }
+        ElseIf (type.Name == "IO . Async . Task" && cursor.Position < end && Match(cursor, TokenKind.Less))
+        {
+            type.FirstItem = ParseTypeReference(cursor, end, depth + 1);
+            If (type.FirstItem == null)
+                Report(cursor, cursor.Diagnostics, cursor.Source, "Expected Type", "Task requires one result type");
+            BuilderExpect(cursor, TokenKind.Greater, "Expected '>'", "Task result type is not closed");
+        }
     }
     Return ParseTypeSuffixReferences(cursor, end, type);
 }
@@ -1336,8 +1412,18 @@ Safe Function ExpressionNode ParseFunctionLiteral(ParseCursor cursor)
     Return value;
 }
 
+Safe Function int BlockSafety(TokenKind kind)
+{
+    If (kind == TokenKind.KwUnsafe) Return 3;
+    If (kind == TokenKind.KwTrusted) Return 2;
+    If (kind == TokenKind.KwSafe) Return 1;
+    Return 0;
+}
+
 Safe Function ExpressionNode ParseBlockLiteral(ParseCursor cursor)
 {
+    int safety = BlockSafety(CurrentKind(cursor));
+    If (safety != 0) Advance(cursor);
     Token token = CurrentToken(cursor);
     Advance(cursor);
     string blockName = "";
@@ -1349,11 +1435,12 @@ Safe Function ExpressionNode ParseBlockLiteral(ParseCursor cursor)
     }
     token = CurrentToken(cursor);
     BuilderExpect(cursor, TokenKind.Less, "Expected '<'",
-        "Missing '</' before Block body");
+        "Missing '</' before block body");
     BuilderExpect(cursor, TokenKind.Slash, "Expected '/'",
-        "Missing '</' before Block body");
+        "Missing '</' before block body");
     ExpressionNode value = New ExpressionNode([int](ExpressionKind.BlockLiteral), blockName,
         IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
+    value.BlockSafety = safety;
     value.LiteralId = cursor.NextBlockId;
     cursor.NextBlockId = cursor.NextBlockId + 1;
     StatementNode body = New StatementNode([int](StatementKind.Block), value.Line, value.Column);
@@ -1362,10 +1449,13 @@ Safe Function ExpressionNode ParseBlockLiteral(ParseCursor cursor)
            KindAt(cursor, cursor.Position + 1) == TokenKind.Greater))
         body.AddChild(ParseAstStatement(cursor));
     cursor.BlockLiteralDepth = cursor.BlockLiteralDepth - 1;
+    If (IsEnd(cursor))
+        Report(cursor, cursor.Diagnostics, cursor.Source, "Expected '/>'",
+            "Missing '/>' after block body");
     BuilderExpect(cursor, TokenKind.Slash, "Expected '/'",
-        "Missing '/>' after Block body");
+        "Missing '/>' after block body");
     BuilderExpect(cursor, TokenKind.Greater, "Expected '>'",
-        "Missing '/>' after Block body");
+        "Missing '/>' after block body");
     value.Body = body;
     FinishLiteralSpan(cursor, value);
     Return value;
@@ -1391,77 +1481,152 @@ Safe Function bool IsStringPrefix(string name)
     Return IsFormatPrefix(name) || IsRawPrefix(name) || IsCharacterPrefix(name);
 }
 
-Safe Function void AddFormattedLiteral(ExpressionNode value, string text, bool raw)
+Safe Function void CheckStringEscape(ParseCursor cursor, ExpressionNode literal)
 {
+    If (literal.IsRawString || IO.Text.IndexOf(literal.Text, "\\0") < 0) Return;
+    int length = IO.Text.Length(literal.Text);
+    For (int i = 0; i+1 < length; i++)
+    {
+        If (literal.Text[i] != '\\') Continue;
+        i++;
+        If (literal.Text[i] == '0')
+        {
+            IO.Kinal.Compiler.Core.Diagnostics.Add(cursor.Diagnostics,cursor.Source,"Parser",
+                "Invalid String Escape","Embedded NUL is not allowed in text. Use a byte array.",
+                literal.Line, literal.Column + i - 1, 2);
+            Diagnostic diagnostic = [Diagnostic](cursor.Diagnostics.Fetch(cursor.Diagnostics.Count() - 1));
+            diagnostic.Got = "<invalid-string-escape>";
+            Return;
+        }
+    }
+}
+
+Trusted Function void AddFormattedLiteral(ParseCursor cursor, ExpressionNode value, string token, int start,
+                                         int end, bool escapedBraces, bool raw)
+{
+    string text = IO.Kinal.Compiler.Source.SourceFile.CopyTextSpan(token, start, end - start);
+    If (escapedBraces)
+    {
+        text = IO.Text.Replace(text, "{{", "{");
+        text = IO.Text.Replace(text, "}}", "}");
+    }
     ExpressionNode literal = New ExpressionNode([int](ExpressionKind.String),
         "\"" + text + "\"", value.Line, value.Column);
     literal.IsRawString = raw;
+    CheckStringEscape(cursor,literal);
     value.AddArgument(literal);
 }
 
-Safe Function ExpressionNode ParseFormattedFragment(string text, int line, int column)
+Safe Function void ReportInterpolation(ParseCursor cursor, Token token, int offset,
+                                       string title, string detail, string got)
 {
-    SourceFile source = New SourceFile("<formatted-string>", text);
-    list diagnostics = list.Create();
-    list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
-    If (IO.Kinal.Compiler.Core.Diagnostics.HasAny(diagnostics))
-        Return New ExpressionNode([int](ExpressionKind.Missing), text, line, column);
-    ParseCursor fragment = New ParseCursor(tokens, source, diagnostics);
-    Return ParseExpression(fragment, 1);
+    IO.Kinal.Compiler.Core.Diagnostics.Add(cursor.Diagnostics, cursor.Source, "Parser", title, detail,
+        token.Line, token.Column + offset, 1);
+    Diagnostic diagnostic = [Diagnostic](cursor.Diagnostics.Fetch(cursor.Diagnostics.Count() - 1));
+    diagnostic.Got = got;
 }
 
-Safe Function void ReadFormattedParts(ExpressionNode value, string rawToken, bool raw)
+Safe Function ExpressionNode ParseFormattedFragment(ParseCursor cursor, LexerState state, Token token, int start, int end)
 {
-    int rawLength = IO.Text.Length(rawToken);
-    string body = rawLength >= 2 ? IO.Text.Slice(rawToken, 1, rawLength - 2) : rawToken;
-    char[] chars = body.ToChars();
-    string literal = "";
-    int index = 0;
-    While (index < chars.Length())
+    If (start == end)
     {
-        int current = [int](chars[index]);
-        If (current == 123 && index + 1 < chars.Length() && [int](chars[index + 1]) == 123)
-        {
-            literal = literal + "{";
-            index = index + 2;
-            Continue;
-        }
-        If (current == 125 && index + 1 < chars.Length() && [int](chars[index + 1]) == 125)
-        {
-            literal = literal + "}";
-            index = index + 2;
-            Continue;
-        }
-        If (current == 123)
-        {
-            AddFormattedLiteral(value, literal, raw);
-            literal = "";
-            index = index + 1;
-            int depth = 1;
-            string expressionText = "";
-            While (index < chars.Length() && depth > 0)
-            {
-                int nested = [int](chars[index]);
-                If (nested == 123) depth = depth + 1;
-                ElseIf (nested == 125)
-                {
-                    depth = depth - 1;
-                    If (depth == 0)
-                    {
-                        index = index + 1;
-                        Break;
-                    }
-                }
-                If (depth > 0) expressionText = expressionText + [string](chars[index]);
-                index = index + 1;
-            }
-            value.AddArgument(ParseFormattedFragment(expressionText, value.Line, value.Column));
-            Continue;
-        }
-        literal = literal + [string](chars[index]);
-        index = index + 1;
+        ReportInterpolation(cursor, token, start, "Empty Interpolation",
+            "Formatted string placeholder requires an expression", "{}");
+        Return New ExpressionNode([int](ExpressionKind.String), "\"\"", token.Line, token.Column + start);
     }
-    AddFormattedLiteral(value, literal, raw);
+    // Scan the bounded token span while reporting against the originating source.
+    state.Length = end;
+    state.Position = start;
+    state.Line = token.Line;
+    state.Column = token.Column + start;
+    // The expression parser diagnoses malformed literals as it consumes them.
+    list tokens = IO.Kinal.Compiler.Lex.Lexer.ReadTokenList(state, null);
+    ParseCursor fragment = New ParseCursor(tokens, cursor.Source, cursor.Diagnostics);
+    fragment.AddressedNames = cursor.AddressedNames;
+    fragment.ReportBadLiterals = true;
+    fragment.StatementDepth = cursor.StatementDepth;
+    fragment.SawStatementDepthLimit = cursor.SawStatementDepthLimit;
+    fragment.BlockLiteralDepth = cursor.BlockLiteralDepth;
+    fragment.PackageLiteralDepth = cursor.PackageLiteralDepth;
+    fragment.NextAnonymousFunctionId = cursor.NextAnonymousFunctionId;
+    fragment.NextBlockId = cursor.NextBlockId;
+    ExpressionNode value = ParseExpression(fragment, 1);
+    If (!IsEnd(fragment))
+        Report(fragment, fragment.Diagnostics, fragment.Source, "Invalid Interpolation",
+            "Formatted string placeholder must contain exactly one expression");
+    cursor.SawStatementDepthLimit = fragment.SawStatementDepthLimit;
+    cursor.NextAnonymousFunctionId = fragment.NextAnonymousFunctionId;
+    cursor.NextBlockId = fragment.NextBlockId;
+    Return value;
+}
+
+Trusted Function int FindFormattedClose(string text, int start, int end)
+{
+    int index = start;
+    int depth = 0;
+    While (index < end)
+    {
+        char value = text[index];
+        If (value == '"' || value == '\'')
+        {
+            index++;
+            While (index < end)
+            {
+                char inner = text[index];
+                index++;
+                If (inner == '\\' && index < end) index++;
+                ElseIf (inner == value) Break;
+            }
+            Continue;
+        }
+        If (value == '{') depth++;
+        ElseIf (value == '}')
+        {
+            If (depth == 0) Return index;
+            depth--;
+        }
+        index++;
+    }
+    Return end;
+}
+
+Trusted Function void ReadFormattedParts(ParseCursor cursor, ExpressionNode value, Token token, bool raw)
+{
+    string rawToken = token.Text;
+    LexerState state = New LexerState(cursor.Source, rawToken);
+    int length = state.Length;
+    int end = length >= 2 ? length - 1 : length;
+    int start = length >= 2 ? 1 : 0;
+    int index = start;
+    bool escapedBraces = false;
+    While (index < end)
+    {
+        char current = rawToken[index];
+        If ((current == '{' || current == '}') && index + 1 < end && rawToken[index + 1] == current)
+        {
+            escapedBraces = true;
+            index = index + 2;
+            Continue;
+        }
+        If (current != '{')
+        {
+            index++;
+            Continue;
+        }
+        If (index > start || value.FirstArgument == null)
+            AddFormattedLiteral(cursor,value, rawToken, start, index, escapedBraces, raw);
+        int expressionStart = index + 1;
+        index = FindFormattedClose(rawToken, expressionStart, end);
+        If (index == end)
+            ReportInterpolation(cursor, token, expressionStart, "Invalid Interpolation",
+                "Formatted string placeholder is missing a closing '}'", "<unterminated-interpolation>");
+        value.AddArgument(ParseFormattedFragment(cursor, state, token, expressionStart, index));
+        If (index < end) index++;
+        start = index;
+        escapedBraces = false;
+    }
+    If (start < end || value.FirstArgument == null)
+        AddFormattedLiteral(cursor,value, rawToken, start, end, escapedBraces, raw);
 }
 
 Safe Function ExpressionNode ParsePrefixedString(ParseCursor cursor, string firstPrefix,
@@ -1476,22 +1641,28 @@ Safe Function ExpressionNode ParsePrefixedString(ParseCursor cursor, string firs
         int start = cursor.Position;
         While (!IsEnd(cursor) && CurrentKind(cursor) != TokenKind.RightBracket) Advance(cursor);
         string prefix = JoinTokenText(cursor, start, cursor.Position);
-        Match(cursor, TokenKind.RightBracket);
+        BuilderExpect(cursor, TokenKind.RightBracket, "Expected ']'", "String prefix is not closed");
         If (IsFormatPrefix(prefix)) formatted = true;
         ElseIf (IsRawPrefix(prefix)) raw = true;
         ElseIf (IsCharacterPrefix(prefix)) characters = true;
+        Else Report(cursor, cursor.Diagnostics, cursor.Source, "Unknown String Prefix",
+            "Supported prefixes are [r]/[raw], [f]/[format] and [c]/[chars]");
     }
     Token stringToken = CurrentToken(cursor);
+    If (CurrentKind(cursor) == TokenKind.BadString && cursor.ReportBadLiterals)
+        Report(cursor, cursor.Diagnostics, cursor.Source, "Unterminated String Literal",
+            "String literal is missing a closing quote");
     If (CurrentKind(cursor) == TokenKind.String ||
         CurrentKind(cursor) == TokenKind.BadString) Advance(cursor);
+    Else Report(cursor, cursor.Diagnostics, cursor.Source, "Expected String", "A string prefix requires a literal");
     ExpressionNode value = New ExpressionNode(
         formatted ? [int](ExpressionKind.FormattedString) : [int](ExpressionKind.String),
         IO.Kinal.Compiler.Lex.Token.Text(stringToken),
         IO.Kinal.Compiler.Lex.Token.Line(location), IO.Kinal.Compiler.Lex.Token.Column(location));
     value.IsRawString = raw;
     value.IsCharacterString = characters;
-    If (formatted && !IO.Text.Contains(value.Text, "{IO.Version}"))
-        ReadFormattedParts(value, value.Text, raw);
+    If (formatted) ReadFormattedParts(cursor, value, stringToken, raw);
+    Else CheckStringEscape(cursor,value);
     Return value;
 }
 
@@ -1503,7 +1674,7 @@ Safe Function bool LooksLikeFunctionLiteral(ParseCursor cursor)
     If (first == TokenKind.Less)
     {
         int depth = 0;
-        While (index < cursor.Tokens.Count())
+        While (index < cursor.TokenCount)
         {
             TokenKind kind = KindAt(cursor, index);
             If (kind == TokenKind.Less) depth = depth + 1;
@@ -1533,11 +1704,12 @@ Safe Function bool LooksLikeFunctionLiteral(ParseCursor cursor)
             index = index + 2;
         }
         While (KindAt(cursor, index) == TokenKind.Star) index = index + 1;
+        If (KindAt(cursor, index) == TokenKind.Question) index++;
         While (KindAt(cursor, index) == TokenKind.LeftBracket)
         {
             int depth = 1;
             index = index + 1;
-            While (index < cursor.Tokens.Count() && depth > 0)
+            While (index < cursor.TokenCount && depth > 0)
             {
                 TokenKind kind = KindAt(cursor, index);
                 If (kind == TokenKind.LeftBracket) depth = depth + 1;
@@ -1561,11 +1733,18 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
     }
     If (kind == TokenKind.String || kind == TokenKind.BadString)
     {
+        If (kind == TokenKind.BadString && cursor.ReportBadLiterals)
+            Report(cursor, cursor.Diagnostics, cursor.Source, "Unterminated String Literal",
+                "String literal is missing a closing quote");
         Advance(cursor);
-        Return NewExpression([int](ExpressionKind.String), token);
+        ExpressionNode literal = NewExpression([int](ExpressionKind.String), token);
+        If (kind == TokenKind.String) CheckStringEscape(cursor,literal);
+        Return literal;
     }
     If (kind == TokenKind.Character || kind == TokenKind.BadCharacter)
     {
+        If (kind == TokenKind.BadCharacter && cursor.ReportBadLiterals)
+            IO.Kinal.Compiler.Lex.Lexer.ReportBadCharacter(cursor.Source, token, cursor.Diagnostics);
         Advance(cursor);
         Return NewExpression([int](ExpressionKind.Character), token);
     }
@@ -1577,7 +1756,27 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
     If (kind == TokenKind.KwNull || kind == TokenKind.KwDefault)
     {
         Advance(cursor);
-        Return NewExpression([int](ExpressionKind.Null), token);
+        ExpressionNode value = NewExpression([int](ExpressionKind.Null), token);
+        If (kind == TokenKind.KwDefault && Match(cursor, TokenKind.LeftParen))
+        {
+            int start = cursor.Position;
+            int depth = 0;
+            While (!IsEnd(cursor))
+            {
+                If (CurrentKind(cursor) == TokenKind.RightParen)
+                {
+                    If (depth == 0) Break;
+                    depth = depth - 1;
+                }
+                If (CurrentKind(cursor) == TokenKind.LeftParen) depth = depth + 1;
+                Advance(cursor);
+            }
+            If (start == cursor.Position)
+                Report(cursor, cursor.Diagnostics, cursor.Source, "Expected type", "default(Type) requires a type");
+            value.TypeSyntax = ReadTypeReference(cursor, start, cursor.Position);
+            BuilderExpect(cursor, TokenKind.RightParen, "Expected ')'", "Missing ')' after default type");
+        }
+        Return value;
     }
     If (kind == TokenKind.Identifier || kind == TokenKind.KwThis ||
         kind == TokenKind.KwBase ||
@@ -1591,7 +1790,7 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
         Advance(cursor);
         ExpressionNode nested = ParseExpression(cursor, 1);
         BuilderExpect(cursor, TokenKind.RightParen, "Expected ')'",
-            "Parenthesized expression is not closed");
+            "Missing ')'");
         Return nested;
     }
     If (kind == TokenKind.LeftBrace) Return ParseArrayLiteral(cursor);
@@ -1600,7 +1799,8 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
     If (kind == TokenKind.KwSwitch) Return ParseSwitchExpression(cursor);
     If (kind == TokenKind.KwFunction && LooksLikeFunctionLiteral(cursor))
         Return ParseFunctionLiteral(cursor);
-    If (kind == TokenKind.KwBlock) Return ParseBlockLiteral(cursor);
+    If (kind == TokenKind.KwBlock || (BlockSafety(kind) != 0 &&
+        KindAt(cursor, cursor.Position + 1) == TokenKind.KwBlock)) Return ParseBlockLiteral(cursor);
     If (kind == TokenKind.LeftBracket)
     {
         Advance(cursor);
@@ -1621,7 +1821,14 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
         TypeReference typeSyntax = ReadTypeReference(cursor, typeStart, cursor.Position);
         BuilderExpect(cursor, TokenKind.RightBracket, "Expected ']'",
             "Cast or string-prefix list is not closed");
-        If (IsStringPrefix(typeName)) Return ParsePrefixedString(cursor, typeName, token);
+        If (CurrentKind(cursor) != TokenKind.LeftParen &&
+            (IsStringPrefix(typeName) || CurrentKind(cursor) == TokenKind.String))
+        {
+            If (!IsStringPrefix(typeName))
+                Report(cursor, cursor.Diagnostics, cursor.Source, "Unknown String Prefix",
+                    "Supported prefixes are [r]/[raw], [f]/[format] and [c]/[chars]");
+            Return ParsePrefixedString(cursor, typeName, token);
+        }
         ExpressionNode cast = New ExpressionNode([int](ExpressionKind.Cast), typeName,
             IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
         cast.TypeSyntax = typeSyntax;
@@ -1637,12 +1844,37 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
     {
         Advance(cursor);
         int typeStart = cursor.Position;
-        While (!IsEnd(cursor) && CurrentKind(cursor) != TokenKind.LeftParen) Advance(cursor);
+        While (!IsEnd(cursor) && CurrentKind(cursor) != TokenKind.LeftParen &&
+            CurrentKind(cursor) != TokenKind.LeftBracket && CurrentKind(cursor) != TokenKind.Semicolon &&
+            CurrentKind(cursor) != TokenKind.RightBrace)
+        {
+            If (CurrentKind(cursor) == TokenKind.Less)
+                SkipBalancedUnchecked(cursor, TokenKind.Less, TokenKind.Greater);
+            Else Advance(cursor);
+        }
+        // An array-valued T can contribute inner suffixes after specialization.
+        // Only the last bracket pair supplies the runtime count.
+        While (CurrentKind(cursor) == TokenKind.LeftBracket)
+        {
+            int start = cursor.Position;
+            SkipBalancedUnchecked(cursor, TokenKind.LeftBracket, TokenKind.RightBracket);
+            If (CurrentKind(cursor) != TokenKind.LeftBracket)
+            {
+                cursor.Position = start;
+                Break;
+            }
+        }
         ExpressionNode value = New ExpressionNode([int](ExpressionKind.NewObject),
             JoinTokenText(cursor, typeStart, cursor.Position),
             IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
         value.TypeSyntax = ReadTypeReference(cursor, typeStart, cursor.Position);
-        ReadArguments(cursor, value);
+        If (Match(cursor, TokenKind.LeftBracket))
+        {
+            // The allocation count is a value, never a static array bound.
+            value.Left = ParseExpression(cursor, 1);
+            BuilderExpect(cursor, TokenKind.RightBracket, "Expected ']'", "Missing ']' after array length");
+        }
+        Else ReadArguments(cursor, value);
         Return value;
     }
     If (kind == TokenKind.Eof)
@@ -1660,6 +1892,7 @@ Safe Function ExpressionNode ParsePrimary(ParseCursor cursor)
 Safe Function ExpressionNode ParsePostfix(ParseCursor cursor)
 {
     ExpressionNode value = ParsePrimary(cursor);
+    If (value.Kind == [int](ExpressionKind.Missing)) Return value;
     While (true)
     {
         Token token = CurrentToken(cursor);
@@ -1683,14 +1916,17 @@ Safe Function ExpressionNode ParsePostfix(ParseCursor cursor)
             value = call;
             Continue;
         }
-        If (kind == TokenKind.Dot)
+        bool safeAccess = kind == TokenKind.Question && KindAt(cursor, cursor.Position + 1) == TokenKind.Dot;
+        If (kind == TokenKind.Dot || safeAccess)
         {
+            If (safeAccess) Advance(cursor);
             Advance(cursor);
             Token memberToken = CurrentToken(cursor);
             Advance(cursor);
             ExpressionNode member = New ExpressionNode([int](ExpressionKind.Member),
                 IO.Kinal.Compiler.Lex.Token.Text(memberToken), value.Line, value.Column);
             member.Left = value;
+            member.NullSafe = safeAccess;
             value = member;
             Continue;
         }
@@ -1701,13 +1937,14 @@ Safe Function ExpressionNode ParsePostfix(ParseCursor cursor)
                 value.Line, value.Column);
             index.Left = value;
             index.Right = ParseExpression(cursor, 1);
-            Match(cursor, TokenKind.RightBracket);
+            BuilderExpect(cursor, TokenKind.RightBracket, "Expected ']'", "Missing ']' after index");
             value = index;
             Continue;
         }
         If (kind == TokenKind.PlusPlus || kind == TokenKind.MinusMinus)
         {
-            ExpressionNode unary = NewExpression([int](ExpressionKind.Unary), token);
+            ExpressionNode unary = New ExpressionNode([int](ExpressionKind.Unary),
+                IO.Kinal.Compiler.Lex.Token.Text(token), value.Line, value.Column);
             unary.Operator = kind;
             unary.IsPostfix = true;
             unary.Left = value;
@@ -1724,8 +1961,7 @@ Safe Function ExpressionNode ParseUnary(ParseCursor cursor)
 {
     TokenKind kind = CurrentKind(cursor);
     If (kind == TokenKind.Not || kind == TokenKind.Minus ||
-        kind == TokenKind.Plus || kind == TokenKind.Tilde ||
-        kind == TokenKind.Star || kind == TokenKind.Ampersand ||
+        kind == TokenKind.Tilde || kind == TokenKind.Star || kind == TokenKind.Ampersand ||
         kind == TokenKind.KwAwait || kind == TokenKind.PlusPlus ||
         kind == TokenKind.MinusMinus)
     {
@@ -1734,6 +1970,9 @@ Safe Function ExpressionNode ParseUnary(ParseCursor cursor)
         ExpressionNode unary = NewExpression([int](ExpressionKind.Unary), token);
         unary.Operator = kind;
         unary.Left = ParseUnary(cursor);
+        If (kind == TokenKind.Ampersand && cursor.AddressedNames != null && unary.Left != null &&
+            (unary.Left.Kind == [int](ExpressionKind.Name) || unary.Left.Kind == [int](ExpressionKind.Member)))
+            cursor.AddressedNames.Add(unary.Left.Text);
         Return unary;
     }
     Return ParsePostfix(cursor);
@@ -1748,13 +1987,17 @@ Safe Function ExpressionNode ParseExpression(ParseCursor cursor, int minimumPrec
         TokenKind operatorKind = IO.Kinal.Compiler.Lex.Token.Kind(operatorToken);
         If (cursor.PackageLiteralDepth > 0 &&
             operatorKind == TokenKind.Greater) Break;
-        int precedence = BinaryPrecedence(operatorKind);
+        bool coalesce = operatorKind == TokenKind.Question &&
+            KindAt(cursor, cursor.Position + 1) == TokenKind.Question;
+        int precedence = coalesce ? 2 : BinaryPrecedence(operatorKind);
         If (precedence < minimumPrecedence || precedence == 0) Break;
         Advance(cursor);
         ExpressionNode binary = NewExpression([int](ExpressionKind.Binary), operatorToken);
         binary.Operator = operatorKind;
+        binary.Coalesce = coalesce;
+        If (coalesce) Advance(cursor);
         binary.Left = left;
-        int nextMinimum = IsRightAssociative(operatorKind) ? precedence : precedence + 1;
+        int nextMinimum = coalesce || IsRightAssociative(operatorKind) ? precedence : precedence + 1;
         binary.Right = ParseExpression(cursor, nextMinimum);
         left = binary;
     }
@@ -1810,7 +2053,7 @@ Safe Function int FindDeclarationName(ParseCursor cursor, bool allowContextualNa
     If (firstKind == TokenKind.Less)
     {
         int depth = 0;
-        While (index < cursor.Tokens.Count())
+        While (index < cursor.TokenCount)
         {
             TokenKind packageKind = KindAt(cursor, index);
             If (packageKind == TokenKind.Less) depth = depth + 1;
@@ -1838,13 +2081,28 @@ Safe Function int FindDeclarationName(ParseCursor cursor, bool allowContextualNa
             If (!IsNameToken(KindAt(cursor, index + 1))) Return -1;
             index = index + 2;
         }
+        If (KindAt(cursor, index) == TokenKind.Less &&
+            (JoinTokenText(cursor, cursor.Position, index) == "IO . Async . Task" ||
+             RawAt(cursor,cursor.Position).Text == "Function"))
+        {
+            int depth = 1;
+            index++;
+            While (index < cursor.TokenCount && depth > 0)
+            {
+                If (KindAt(cursor, index) == TokenKind.Less) depth++;
+                ElseIf (KindAt(cursor, index) == TokenKind.Greater) depth--;
+                index++;
+            }
+            If (depth != 0) Return -1;
+        }
     }
     While (KindAt(cursor, index) == TokenKind.Star) index = index + 1;
+    If (KindAt(cursor, index) == TokenKind.Question) index++;
     While (KindAt(cursor, index) == TokenKind.LeftBracket)
     {
         int bracketDepth = 1;
         index = index + 1;
-        While (index < cursor.Tokens.Count() && bracketDepth > 0)
+        While (index < cursor.TokenCount && bracketDepth > 0)
         {
             TokenKind bracketKind = KindAt(cursor, index);
             If (bracketKind == TokenKind.LeftBracket) bracketDepth = bracketDepth + 1;
@@ -1853,6 +2111,7 @@ Safe Function int FindDeclarationName(ParseCursor cursor, bool allowContextualNa
         }
         If (bracketDepth != 0) Return -1;
     }
+    If (KindAt(cursor, index + 1) == TokenKind.Colon) Return -1;
     TokenKind candidate = KindAt(cursor, index);
     If (candidate == TokenKind.Identifier ||
         (allowContextualName && IsNameToken(candidate))) Return index;
@@ -1917,10 +2176,16 @@ Safe Function StatementNode ParseAstForeach(ParseCursor cursor)
         "Foreach statement requires a header");
     int declarationStart = cursor.Position;
     int separator = declarationStart;
-    While (!IsEnd(cursor) && KindAt(cursor, separator) != TokenKind.KwIn &&
+    While (separator < cursor.TokenCount && KindAt(cursor, separator) != TokenKind.KwIn &&
            KindAt(cursor, separator) != TokenKind.KwIs &&
-           KindAt(cursor, separator) != TokenKind.RightParen) separator = separator + 1;
+           KindAt(cursor, separator) != TokenKind.RightParen &&
+           KindAt(cursor, separator) != TokenKind.Eof) separator = separator + 1;
+    If (separator < declarationStart + 2 ||
+        (KindAt(cursor, separator) != TokenKind.KwIn && KindAt(cursor, separator) != TokenKind.KwIs))
+        Report(cursor, cursor.Diagnostics, cursor.Source, "Invalid Foreach", "Expected type, variable and In or Is");
     int nameIndex = separator - 1;
+    If (KindAt(cursor, nameIndex) != TokenKind.Identifier)
+        Report(cursor, cursor.Diagnostics, cursor.Source, "Expected Identifier", "Expected Foreach variable name");
     value.TypeName = JoinTokenText(cursor, declarationStart, nameIndex);
     value.TypeSyntax = ReadTypeReference(cursor, declarationStart, nameIndex);
     value.Name = IO.Kinal.Compiler.Lex.Token.Text(RawAt(cursor, nameIndex));
@@ -2020,38 +2285,20 @@ Safe Function StatementNode ParseAstTry(ParseCursor cursor)
     Return value;
 }
 
-Safe Function StatementNode ParseAstUnsafeBlock(ParseCursor cursor)
+Safe Function StatementNode ParseNamedBlock(ParseCursor cursor)
 {
     Token token = CurrentToken(cursor);
-    bool isUnsafe = CurrentKind(cursor) == TokenKind.KwUnsafe;
+    int nameIndex = cursor.Position + (BlockSafety(CurrentKind(cursor)) == 0 ? 1 : 2);
+    Token nameToken = RawAt(cursor, nameIndex);
     StatementNode value = New StatementNode([int](StatementKind.UnsafeBlock),
         IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token));
-    value.IsUnsafe = isUnsafe;
-    Advance(cursor);
-    If (isUnsafe)
-        BuilderExpect(cursor, TokenKind.KwBlock, "Expected Block",
-            "Unsafe Block statement requires Block");
-    value.Name = IO.Kinal.Compiler.Lex.Token.Text(CurrentToken(cursor));
-    Advance(cursor);
-    value.Line = IO.Kinal.Compiler.Lex.Token.Line(CurrentToken(cursor));
-    value.Column = IO.Kinal.Compiler.Lex.Token.Column(CurrentToken(cursor));
-    BuilderExpect(cursor, TokenKind.Less, "Expected '<'",
-        "Missing '</' before Block body");
-    BuilderExpect(cursor, TokenKind.Slash, "Expected '/'",
-        "Missing '</' before Block body");
-    cursor.BlockLiteralDepth = cursor.BlockLiteralDepth + 1;
-    While (!IsEnd(cursor) &&
-           !(CurrentKind(cursor) == TokenKind.Slash &&
-             KindAt(cursor, cursor.Position + 1) == TokenKind.Greater))
-        value.AddChild(ParseAstStatement(cursor));
-    cursor.BlockLiteralDepth = cursor.BlockLiteralDepth - 1;
-    If (IsEnd(cursor))
-        Report(cursor, cursor.Diagnostics, cursor.Source, "Expected '/>'",
-            "Missing '/>' after block body");
-    BuilderExpect(cursor, TokenKind.Slash, "Expected '/'",
-        "Missing '/>' after block body");
-    BuilderExpect(cursor, TokenKind.Greater, "Expected '>'",
-        "Missing '/>' after block body");
+    value.TypeName = "IO.Type.Object.Block";
+    value.Name = IO.Kinal.Compiler.Lex.Token.Text(nameToken);
+    value.NameLine = IO.Kinal.Compiler.Lex.Token.Line(nameToken);
+    value.NameColumn = IO.Kinal.Compiler.Lex.Token.Column(nameToken);
+    value.Expression = ParseBlockLiteral(cursor);
+    value.IsUnsafe = value.Expression.BlockSafety == 3;
+    Match(cursor, TokenKind.Semicolon);
     Return value;
 }
 
@@ -2188,6 +2435,13 @@ Safe Function StatementNode ParseAstStatementCore(ParseCursor cursor)
     TokenKind kind = CurrentKind(cursor);
     int line = IO.Kinal.Compiler.Lex.Token.Line(token);
     int column = IO.Kinal.Compiler.Lex.Token.Column(token);
+    If (kind == TokenKind.KwBlock || (BlockSafety(kind) != 0 &&
+        KindAt(cursor, cursor.Position + 1) == TokenKind.KwBlock))
+    {
+        int nameIndex = cursor.Position + (kind == TokenKind.KwBlock ? 1 : 2);
+        If (KindAt(cursor, nameIndex) == TokenKind.Identifier &&
+            KindAt(cursor, nameIndex + 1) == TokenKind.Less) Return ParseNamedBlock(cursor);
+    }
     Switch (kind)
     {
         Case(TokenKind.LeftBrace)
@@ -2277,17 +2531,6 @@ Safe Function StatementNode ParseAstStatementCore(ParseCursor cursor)
                 "Throw statement must end with ';'");
             Return value;
         }
-        Case(TokenKind.KwUnsafe)
-        {
-            If (KindAt(cursor, cursor.Position + 1) == TokenKind.KwBlock)
-                Return ParseAstUnsafeBlock(cursor);
-        }
-        Case(TokenKind.KwBlock)
-        {
-            If (KindAt(cursor, cursor.Position + 1) == TokenKind.Identifier &&
-                KindAt(cursor, cursor.Position + 2) == TokenKind.Less)
-                Return ParseAstUnsafeBlock(cursor);
-        }
         Case(TokenKind.KwFunction)
         {
             If (cursor.BlockLiteralDepth > 0)
@@ -2320,18 +2563,8 @@ Safe Function StatementNode ParseAstStatementCore(ParseCursor cursor)
                 Advance(cursor);
                 StatementNode value = New StatementNode([int](StatementKind.Record), line, column);
                 value.Name = IO.Kinal.Compiler.Lex.Token.Text(CurrentToken(cursor));
-                Advance(cursor);
-                If (CurrentKind(cursor) == TokenKind.LeftBrace)
-                {
-                    value.FirstChild = ParseAstBlock(cursor);
-                    value.LastChild = value.FirstChild;
-                }
-                ElseIf (!(CurrentKind(cursor) == TokenKind.Slash &&
-                         KindAt(cursor, cursor.Position + 1) == TokenKind.Greater))
-                {
-                    value.FirstChild = ParseAstStatement(cursor);
-                    value.LastChild = value.FirstChild;
-                }
+                BuilderExpect(cursor, TokenKind.Identifier, "Expected Identifier", "Expected record name");
+                Match(cursor, TokenKind.Semicolon);
                 Return value;
             }
         }
@@ -2341,13 +2574,7 @@ Safe Function StatementNode ParseAstStatementCore(ParseCursor cursor)
             {
                 Advance(cursor);
                 StatementNode value = New StatementNode([int](StatementKind.Jump), line, column);
-                If (CurrentKind(cursor) == TokenKind.Identifier &&
-                    KindAt(cursor, cursor.Position + 1) == TokenKind.Semicolon)
-                {
-                    value.Name = IO.Kinal.Compiler.Lex.Token.Text(CurrentToken(cursor));
-                    Advance(cursor);
-                }
-                Else value.Expression = ParseExpression(cursor, 1);
+                value.Expression = ParseExpression(cursor, 1);
                 BuilderExpect(cursor, TokenKind.Semicolon, "Expected Semicolon",
                     "Jump statement must end with ';'");
                 Return value;
@@ -2499,6 +2726,24 @@ Safe Function FunctionDecl ReadFunctionNode(ParseCursor cursor, bool constructor
             "Generic type parameter list is not closed");
     }
     ReadParameters(cursor, value);
+    If (IO.Kinal.Compiler.Lex.Token.Text(CurrentToken(cursor)) == "Where")
+    {
+        Advance(cursor);
+        While (!IsEnd(cursor))
+        {
+            Token name = CurrentToken(cursor);
+            TypeParameterDecl parameter = value.FirstTypeParameter;
+            While (parameter != null && parameter.Name != name.Text) parameter = parameter.Next;
+            Advance(cursor);
+            BuilderExpect(cursor, TokenKind.Colon, "Expected ':'", "Missing type constraint");
+            string bound = ReadQualifiedName(cursor);
+            If (parameter == null || !IO.Text.IsEmpty(parameter.Constraint))
+                ReportToken(cursor.Diagnostics, cursor.Source, name, "Generic constraint",
+                    "Unknown or repeated type parameter");
+            Else parameter.Constraint = bound;
+            If (!Match(cursor, TokenKind.Comma)) Break;
+        }
+    }
     If (Match(cursor, TokenKind.KwBy)) value.Abi = ReadQualifiedName(cursor);
     If (!Match(cursor, TokenKind.Semicolon)) value.Body = ParseAstBlock(cursor);
     FinishFunctionSpan(cursor, value);
@@ -3154,7 +3399,7 @@ Safe Function void ReadAliasDeclaration(ParseCursor cursor, SyntaxTree tree)
 }
 
 Safe Function SyntaxTree Build(SourceFile source, list tokens, list diagnostics,
-                              bool allowRecovery = false)
+                              bool allowRecovery = false, bool defer = false)
 {
     int errorsBefore = IO.Kinal.Compiler.Core.Diagnostics.ErrorCount(diagnostics);
     PreparedTokenStream prepared = PrepareTokens(source, tokens, diagnostics);
@@ -3183,12 +3428,21 @@ Safe Function SyntaxTree Build(SourceFile source, list tokens, list diagnostics,
             "Missing ';' after Unit");
     }
     SyntaxTree tree = New SyntaxTree(source, unitName);
+    tree.AddressedNames = list.Create();
+    cursor.AddressedNames = tree.AddressedNames;
     While (CurrentKind(cursor) == TokenKind.KwGet ||
            CurrentKind(cursor) == TokenKind.KwAlias)
     {
         If (CurrentKind(cursor) == TokenKind.KwGet)
             ReadGetDeclaration(cursor, tree);
         Else ReadAliasDeclaration(cursor, tree);
+    }
+
+    If (defer && IO.Kinal.Compiler.Syntax.Specialization.Candidate(tokens))
+    {
+        // Discovery needs the complete import prologue, not instantiated bodies.
+        tree.DeferredTemplates = true;
+        Return tree;
     }
 
     Block TopLevelDispatch< /

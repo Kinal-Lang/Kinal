@@ -46,9 +46,18 @@ def extract_seed(download: Path, tag: str, host: str, destination: Path) -> None
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         extract_zip_safely(archive, Path(tmp))
         bundle = Path(tmp) / name
-        if not (bundle / exe_name("kinal")).is_file():
+        compiler = bundle / exe_name("kinal")
+        if not compiler.is_file():
             raise SystemExit(f"Missing bootstrap compiler in {archive.name}")
-        check_host_binary(bundle / ("kinal.bin" if host.startswith("linux-") else exe_name("kinal")), host)
+        # Linux C SDKs used a shell launcher. Self-hosted SDKs ship the
+        # ELF executable as kinal, with no separate kinal.bin.
+        if host.startswith("linux-"):
+            with compiler.open("rb") as entry:
+                if entry.read(2) == b"#!":
+                    compiler = bundle / "kinal.bin"
+                    if not compiler.is_file():
+                        raise SystemExit(f"Missing bootstrap compiler binary in {archive.name}")
+        check_host_binary(compiler, host)
         bundle.rename(destination)
 
 

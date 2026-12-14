@@ -1,5 +1,14 @@
 # 测试指南
 
+## 原生优化回归测试
+
+用配套的 LLVM 工具和宿主性能采集库运行以下命令。第一条命令验证优化等级、LTO、CPU 属性、快速浮点、项目覆盖、符号裁剪、优化报告，以及 PGO 从采集到回用的流程。第二条命令在 Windows 上比较 22 个用例，结果目录必须尚不存在。
+
+```sh
+python -X utf8 tests/selfhost/check_native_optimization.py path/to/kinal out/native-opt --pgo
+python -X utf8 benchmarks/native_optimization.py path/to/kinal.exe out/native-bench --pgo
+```
+
 本文覆盖 C 编译器（`apps/kinal`）、由它构建的 VM，以及共享运行时和标准库。命令均从仓库根目录执行。自举编译器的 bootstrap、对等性测试属于独立流程。
 
 ## 构建与运行
@@ -45,6 +54,8 @@ python tests/check_stdlib_coverage.py
 ```
 
 以上显式编译器路径使用 Windows 拼写；Linux／macOS 去掉 `.exe`。`x.py test` 不接受位置参数形式的源文件名。检查单个程序可直接使用 `kinal build`／`run`，或向 `tests/run_tests.py` 提供小型临时清单。
+
+修改可变参数时，在 Native 和 KNC 上运行 `variadic_functions`、`variadic_expand` 和 `variadic_members`，检查求值顺序、空数组与多次展开、向 `any[]` 转发、泛型推断、重载平局和数组共享。清单还覆盖了错误调用和非法声明。`tests/selfhost/check_freestanding.py` 检查缺少 Hosted 存储时能否拒绝展开。
 
 ## 清单约定
 

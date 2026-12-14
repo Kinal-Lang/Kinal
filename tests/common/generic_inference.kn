@@ -1,0 +1,50 @@
+Unit Tests.Inference;
+Get IO.Console;
+Get IO.Collections;
+
+[Overload] [SymbolName("ChooseGeneric")]
+Static Function int Choose<T>(T value)
+{
+    List<T> values = New List<T>();
+    values.Add(value);
+    Return 1;
+}
+[Overload] [SymbolName("ChooseNumber")] Static Function int Choose(int value) { Return 2; }
+[Overload] [SymbolName("ChooseOther")] Static Function int Choose(any value) { Return 3; }
+
+Function T Keep<T>(T value)
+{
+    List<T> hidden = New List<T>();
+    hidden.Add(value);
+    Return hidden.Fetch(0);
+}
+Function T First<T>(List<T> items) { Return items.Fetch(0); }
+Function V Lookup<K,V>(Dict<K,V> items, K key) { Return items.Fetch(key); }
+Function T Nested<T>(List<List<T>> items) { Return First(items.Fetch(0)); }
+Class Box<T>
+{
+    Public T Value;
+    Public Function U Convert<U>(U item) { Return item; }
+}
+Class Other
+{
+    Public Function U Convert<U>(U item) { Return item; }
+}
+Static Function int Main()
+{
+    List<int> xs = New List<int>();
+    xs.Add(42);
+    List<List<int>> rows = New List<List<int>>();
+    rows.Add(xs);
+    Dict<string,int> values = New Dict<string,int>();
+    values.Store("n", 4);
+    If (Keep(42) != 42 || Keep<int>(7) != 7 || First(xs) != 42) Return 1;
+    If (Nested(rows) != 42 || Lookup(key = "n", items = values) != 4) Return 2;
+    Box<int> box = New Box<int>();
+    Other other = New Other();
+    If (box.Convert("hi") != "hi" || box.Convert<string>("ok") != "ok") Return 3;
+    If (other.Convert(9) != 9 || Keep(First(xs)) != 42) Return 4;
+    If (Choose(2) != 2 || Choose("s") != 1 || Choose<int>(1) != 1) Return 5;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

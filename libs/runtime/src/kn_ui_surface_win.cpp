@@ -491,9 +491,12 @@ extern "C" void kn_ui_code(HWND h,const wchar_t *str,const char *runs,int x,int 
         while(*p){char *end=nullptr;strtol(p,&end,10);if(end==p)break;
             long col=strtol(end,&end,10),len=strtol(end,&end,10);unsigned rgb=strtoul(end,&end,16);
             if(*end!='\n'||col<0||len<=0)break;p=end+1;
+            DWRITE_TEXT_RANGE range={(UINT32)col,(UINT32)len};
+            // Bit 24 adds italic styling to the existing RGB run format.
+            line->layout->SetFontStyle((rgb & 0x1000000) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,range);
             ID2D1SolidColorBrush *ink=nullptr;
-            if(SUCCEEDED(s->draw->CreateSolidColorBrush(D2D1::ColorF(rgb),&ink))){
-                DWRITE_TEXT_RANGE range={(UINT32)col,(UINT32)len};line->layout->SetDrawingEffect(ink,range);ink->Release();}
+            if(SUCCEEDED(s->draw->CreateSolidColorBrush(D2D1::ColorF(rgb & 0xffffff),&ink))){
+                line->layout->SetDrawingEffect(ink,range);ink->Release();}
         }
     }
     s->draw->DrawTextLayout(D2D1::Point2F((float)x,(float)y),line->layout,brush(s,color));

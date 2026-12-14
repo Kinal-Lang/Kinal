@@ -14,22 +14,22 @@ Get IO.Kinal.Compiler.Project.ProjectConfig;
 Class ProjectReader
 {
     Public SourceFile Source;
-    Public list Tokens;
     Public list Diagnostics;
-    Public int Position;
+    Private LexerState Lexer;
+    Private Token Current;
+    Private list ProjectDiagnostics;
 
     Public Safe Constructor(string manifestPath, list diagnostics)
     {
         This.Source = IO.Kinal.Compiler.Source.SourceFile.Load(manifestPath);
         This.Diagnostics = diagnostics;
-        This.Tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(This.Source, diagnostics);
-        This.Position = 0;
+        This.Lexer = IO.Kinal.Compiler.Lex.Lexer.StartTokenStream(This.Source);
+        This.Current = IO.Kinal.Compiler.Lex.Lexer.NextToken(This.Lexer, diagnostics);
     }
 
     Public Safe Function Token RawToken()
     {
-        If (This.Position < 0 || This.Position >= This.Tokens.Count()) Return null;
-        Return [Token](This.Tokens.Fetch(This.Position));
+        Return This.Current;
     }
 
     Public Safe Function TokenKind Kind()
@@ -49,7 +49,8 @@ Class ProjectReader
 
     Public Safe Function void Advance()
     {
-        If (This.Position < This.Tokens.Count()) This.Position = This.Position + 1;
+        If (This.AtEnd()) This.Current = null;
+        Else This.Current = IO.Kinal.Compiler.Lex.Lexer.NextToken(This.Lexer, This.Diagnostics);
     }
 
     Public Safe Function bool MatchKind(TokenKind kind)
@@ -71,7 +72,8 @@ Class ProjectReader
         Token token = This.RawToken();
         int length = IO.Text.Length(This.Text());
         If (length < 1) length = 1;
-        IO.Kinal.Compiler.Core.Diagnostics.Add(This.Diagnostics, This.Source, "Project", title, detail,
+        If (This.ProjectDiagnostics == null) This.ProjectDiagnostics = list.Create();
+        IO.Kinal.Compiler.Core.Diagnostics.Add(This.ProjectDiagnostics, This.Source, "Project", title, detail,
             IO.Kinal.Compiler.Lex.Token.Line(token), IO.Kinal.Compiler.Lex.Token.Column(token), length);
     }
 
@@ -91,25 +93,8 @@ Class ProjectReader
 
     Public Safe Function string DecodeString(string raw)
     {
-        char[] chars = raw.ToChars();
-        If (chars.Length() < 2 || [int](chars[0]) != 34) Return raw;
-        string result = "";
-        int i = 1;
-        While (i < chars.Length() - 1)
-        {
-            char value = chars[i];
-            If ([int](value) == 92 && i + 1 < chars.Length() - 1)
-            {
-                i = i + 1;
-                value = chars[i];
-                If ([int](value) == 110) value = [char](10);
-                ElseIf ([int](value) == 114) value = [char](13);
-                ElseIf ([int](value) == 116) value = [char](9);
-            }
-            result = result + [string](value);
-            i = i + 1;
-        }
-        Return result;
+        If (!IO.Text.StartsWith(raw, "\"")) Return raw;
+        Return IO.Kinal.Compiler.Lex.Token.DecodeString(raw, true);
     }
 
     Public Safe Function string ReadScalar()
@@ -324,6 +309,20 @@ Class ProjectReader
             ElseIf (field == "target") profile.Target = This.ReadScalarAssignment();
             ElseIf (field == "output") profile.Output = This.ReadScalarAssignment();
             ElseIf (field == "entrysymbol") profile.EntrySymbol = This.ReadScalarAssignment();
+            ElseIf (field == "optimization" || field == "lto" || field == "cpu" || field == "pgouse")
+            {
+                string value = This.ReadScalarAssignment();
+                If (IO.Text.IsEmpty(value)) This.Report("Invalid Value", "Build." + field + " must not be empty");
+                If (field == "optimization") profile.Optimization = IO.Text.ToLower(value);
+                ElseIf (field == "lto") profile.LTO = IO.Text.ToLower(value);
+                ElseIf (field == "cpu") profile.CPU = IO.Text.ToLower(value);
+                Else profile.PgoUse = value;
+            }
+            ElseIf (field == "fastmath") profile.FastMath = This.ReadBooleanAssignment("Build.FastMath");
+            ElseIf (field == "strip") profile.Strip = This.ReadBooleanAssignment("Build.Strip");
+            ElseIf (field == "optreport") profile.OptReport = This.ReadBooleanAssignment("Build.OptReport");
+            ElseIf (field == "pgogenerate") profile.PgoGenerate = This.ReadBooleanAssignment("Build.PgoGenerate");
+            ElseIf (field == "strictnull") profile.StrictNull = This.ReadBooleanAssignment("Build.StrictNull");
             ElseIf (field == "hideconsole") profile.HideConsole = This.ReadBooleanAssignment("Build.HideConsole");
             ElseIf (field == "linker") profile.Linker = IO.Text.ToLower(This.ReadScalarAssignment());
             ElseIf (field == "linkerpath") profile.LinkerPath = This.ReadScalarAssignment();
@@ -376,6 +375,16 @@ Class ProjectReader
     }
 
     Public Safe Function ProjectConfig Read()
+    {
+        ProjectConfig project = This.ReadProject();
+        // Lexical errors anywhere in the input take precedence over project syntax.
+        While (!This.AtEnd()) This.Advance();
+        If (IO.Kinal.Compiler.Core.Diagnostics.HasAny(This.Diagnostics)) Return New ProjectConfig(This.Source.Path);
+        If (This.ProjectDiagnostics != null) This.CopyList(This.Diagnostics, This.ProjectDiagnostics);
+        Return project;
+    }
+
+    Private Safe Function ProjectConfig ReadProject()
     {
         ProjectConfig project = New ProjectConfig(This.Source.Path);
         If (IO.Kinal.Compiler.Core.Diagnostics.HasAny(This.Diagnostics)) Return project;

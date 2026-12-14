@@ -372,6 +372,7 @@ static void compile_init_link_options(KnLinkOptions *out,
     out->artifact_kind = cfg->artifact_kind;
     out->include_runtime = include_runtime;
     out->lto_mode = cfg->lto_mode;
+    out->optimization = cfg->optimization.level;
     out->env_kind = cfg->env_kind;
     out->runtime_mode = cfg->runtime_mode;
     out->panic_mode = cfg->panic_mode;
@@ -393,6 +394,7 @@ static void compile_init_sema_options(KnSemaOptions *out,
 {
     kn_memset(out, 0, sizeof(*out));
     out->require_entry = require_entry;
+    out->strict_null = cfg->strict_null;
     out->env_kind = cfg->env_kind;
     out->entry_name = entry_name;
     out->target_os = sema_info_os_from_triple(cfg->target_triple);
@@ -427,6 +429,8 @@ static void compile_init_codegen_options(KnCodegenOptions *out,
 {
     kn_memset(out, 0, sizeof(*out));
     out->target_triple = cfg->target_triple;
+    out->cpu = cfg->optimization.cpu;
+    out->fast_math = cfg->optimization.fast_math;
     out->emit_kind = emit_kind;
     out->emit_entry = emit_entry;
     out->emit_pic = emit_pic;
@@ -923,6 +927,10 @@ static int compile_non_kinal_inputs(const StrList *inputs,
         kn_write_str("frontend emit requires at least one Kinal source input\n");
         return -1;
     }
+    if (inputs->count == 1 && classify_input(inputs->items[0]) == KN_INPUT_LL &&
+        cfg->emit_mode != KN_EMIT_LINK && native_optimization_active(&cfg->optimization))
+        return optimize_llvm_ir(cfg, inputs->items[0], out_path, cfg->emit_mode,
+                                cfg->artifact_kind == KN_ARTIFACT_SHARED_LIB, out_path);
     if (cfg->emit_mode == KN_EMIT_OBJECT)
     {
         if (inputs->count != 1)
@@ -989,7 +997,13 @@ static int compile_non_kinal_inputs(const StrList *inputs,
             return -1;
         }
         int use_bc = (kind == KN_INPUT_LL && cfg->lto_mode != KN_LTO_OFF && cfg->linker_kind == KN_LINKER_LLD);
-        if (use_bc)
+        if (kind == KN_INPUT_LL && native_optimization_active(&cfg->optimization))
+        {
+            if (!derive_temp_obj_path(out_path, cfg->target_triple, temp_count + 1, temp_objs[temp_count], sizeof(temp_objs[temp_count])) ||
+                optimize_llvm_ir(cfg, path, temp_objs[temp_count], KN_EMIT_OBJECT,
+                                 cfg->artifact_kind == KN_ARTIFACT_SHARED_LIB, temp_objs[temp_count]) != 0) return -1;
+        }
+        else if (use_bc)
         {
             if (!derive_temp_bc_input_path(out_path, temp_count + 1, temp_objs[temp_count], sizeof(temp_objs[temp_count])))
                 return -1;
@@ -1051,6 +1065,7 @@ static int compile_non_kinal_inputs(const StrList *inputs,
         }
     }
 
+    if (!add_profile_runtime(cfg, extra_items, &extra_count, (int)(sizeof(extra_items)/sizeof(extra_items[0])))) return -1;
     KnLinkOptions link_opts;
     compile_init_link_options(&link_opts, cfg, link_inputs[0], extra_items,
                               extra_count, include_runtime, link_entry_symbol);
@@ -1064,7 +1079,7 @@ static int compile_non_kinal_inputs(const StrList *inputs,
         kn_write_str(link_opts.out_path ? link_opts.out_path : "<null>");
         kn_write_str("\n");
     }
-    if (invoke_linker(&link_opts) != 0)
+    if (invoke_linker(&link_opts) != 0 || strip_native(cfg) != 0)
     {
         kn_write_str("link failed\n");
         return -1;
@@ -1081,6 +1096,7 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
 {
     if (!cfg || !cfg->out_path || !cfg->target_triple)
         return -1;
+    if (check_native_options(cfg)) return -1;
     if (!ensure_output_parent(cfg->out_path))
     {
         kn_write_str("failed to create output directory for: ");
@@ -1105,7 +1121,8 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
                                         : entry_name;
 
     // Fast path for direct object linking to avoid unnecessary frontend work.
-    if (cfg->emit_mode == KN_EMIT_LINK && in_count == 1 && in_paths && in_paths[0] &&
+    if (!cfg->optimization.strip && !native_optimization_active(&cfg->optimization) &&
+        cfg->emit_mode == KN_EMIT_LINK && in_count == 1 && in_paths && in_paths[0] &&
         classify_input(in_paths[0]) == KN_INPUT_OBJ && cfg->link_item_count == 0)
     {
         if (target_is_windows(cfg->target_triple) &&
@@ -1125,7 +1142,7 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
         KnLinkOptions link_opts;
         compile_init_link_options(&link_opts, cfg, in_paths[0], cfg->link_items,
                                   cfg->link_item_count, include_runtime, link_entry_symbol);
-        if (invoke_linker(&link_opts) != 0)
+        if (invoke_linker(&link_opts) != 0 || strip_native(cfg) != 0)
         {
             kn_write_str("link failed\n");
             return -1;
@@ -1171,6 +1188,22 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
     }
     trace_log(trace, "compile:inputs_ready");
 
+    if (native_optimization_active(&cfg->optimization))
+    {
+        bool has_ir = false;
+        for (int i = 0; i < all_inputs.count; ++i)
+            if (classify_input(all_inputs.items[i]) == KN_INPUT_LL) has_ir = true;
+        if (!kn_inputs.count && !has_ir)
+        {
+            kn_write_str("optimization requires Kinal or LLVM IR input\n");
+            return -1;
+        }
+        if (has_ir && cfg->optimization.fast_math)
+        {
+            kn_write_str("fast math requires Kinal source inputs\n");
+            return -1;
+        }
+    }
     if (kn_inputs.count == 0)
     {
         trace_log(trace, "compile:nonfx");
@@ -1311,6 +1344,7 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
     }
 
     SourceList sources = {0};
+    KnTemplateBatch *pending_templates = 0;
     uint64_t t_parse = now_ms();
     for (int i = 0; i < inputs.count; i++)
     {
@@ -1344,7 +1378,7 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
         }
         kn_memset(fsrc, 0, sizeof(KnSource));
         kn_source_init(fsrc, path, src, sz);
-        parse_program(fsrc, &metas, &funcs, &imports, &classes, &interfaces, &structs, &enums, &globals);
+        kn_parse_unit(&pending_templates, fsrc, &metas, &funcs, &imports, &classes, &interfaces, &structs, &enums, &globals);
         sourcelist_add(&sources, fsrc);
 
         /* Explicit official-package imports are resolved for both single-file
@@ -1380,6 +1414,7 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
             }
         }
     }
+    kn_parse_instances(pending_templates, &metas, &funcs, &classes, &interfaces, &structs, &enums, &globals);
     if (resolve_import_modules)
         compile_resolve_package_symbol_imports(&imports, &metas, &funcs, &classes,
                                                &interfaces, &structs, &enums, &globals);
@@ -1467,7 +1502,13 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
     char cg_obj[KN_MAX_PATH];
     int emit_kind = KN_CODEGEN_OBJECT;
     int emit_lto_bitcode = 0;
-    if (cfg->emit_mode == KN_EMIT_LINK)
+    int optimized_ir = native_optimization_active(&cfg->optimization);
+    if (optimized_ir)
+    {
+        if (!derive_temp_ir_path(out_path, cg_out, sizeof(cg_out))) return -1;
+        emit_kind = KN_CODEGEN_LLVM_IR;
+    }
+    else if (cfg->emit_mode == KN_EMIT_LINK)
     {
         if (cfg->lto_mode == KN_LTO_OFF)
         {
@@ -1512,13 +1553,25 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
     compile_init_codegen_options(&cg_opts, cfg, emit_kind, need_entry, emit_pic, entry_name);
     if (kn_codegen(cg_out, &metas, &funcs, &imports, &classes, &interfaces, &structs, &enums, &globals, &cg_opts) != 0)
         return -1;
+    if (optimized_ir)
+    {
+        const char *optimized_output = out_path;
+        if (cfg->emit_mode == KN_EMIT_LINK)
+        {
+            if (!derive_obj_path(out_path, cfg->target_triple, cg_obj, sizeof(cg_obj))) return -1;
+            optimized_output = cg_obj;
+        }
+        int rc = optimize_llvm_ir(cfg, cg_out, optimized_output, cfg->emit_mode, emit_pic, out_path);
+        if (!cfg->keep_temps) try_delete_file(cg_out);
+        if (rc != 0) return -1;
+    }
     p_codegen = now_ms() - t_codegen;
     trace_log(trace, "codegen:ok");
 
     if (cfg->emit_mode == KN_EMIT_LINK)
     {
-        const char *primary_obj = cg_out;
-        if (cfg->lto_mode != KN_LTO_OFF && !emit_lto_bitcode)
+        const char *primary_obj = optimized_ir ? cg_obj : cg_out;
+        if (!optimized_ir && cfg->lto_mode != KN_LTO_OFF && !emit_lto_bitcode)
         {
             if (!derive_obj_path(out_path, cfg->target_triple, cg_obj, sizeof(cg_obj)))
                 return -1;
@@ -1554,7 +1607,13 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
                     return -1;
                 }
                 int use_bc = (k == KN_INPUT_LL && cfg->lto_mode != KN_LTO_OFF && cfg->linker_kind == KN_LINKER_LLD);
-                if (use_bc)
+                if (k == KN_INPUT_LL && native_optimization_active(&cfg->optimization))
+                {
+                    if (!derive_temp_obj_path(out_path, cfg->target_triple, temp_count + 20, temp_objs[temp_count], sizeof(temp_objs[temp_count])) ||
+                        optimize_llvm_ir(cfg, p, temp_objs[temp_count], KN_EMIT_OBJECT,
+                                         cfg->artifact_kind == KN_ARTIFACT_SHARED_LIB, temp_objs[temp_count]) != 0) return -1;
+                }
+                else if (use_bc)
                 {
                     if (!derive_temp_bc_input_path(out_path, temp_count + 20, temp_objs[temp_count], sizeof(temp_objs[temp_count])))
                         return -1;
@@ -1613,12 +1672,13 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
 
         trace_log(trace, "link:start");
         uint64_t t_link = now_ms();
+        if (!add_profile_runtime(cfg, extra_items, &extra_count, (int)(sizeof(extra_items)/sizeof(extra_items[0])))) return -1;
         KnLinkOptions link_opts;
         compile_init_link_options(&link_opts, cfg, primary_obj, extra_items,
                                   extra_count, include_runtime, link_entry_symbol);
         link_opts.exports = exports;
         link_opts.export_count = export_count;
-        if (invoke_linker(&link_opts) != 0)
+        if (invoke_linker(&link_opts) != 0 || strip_native(cfg) != 0)
         {
             kn_write_str("link failed\n");
             return -1;
@@ -1627,7 +1687,8 @@ static int kn_compile(int in_count, const char **in_paths, const KnCompileConfig
         {
             for (int ti = 0; ti < temp_count; ti++)
                 try_delete_file(temp_objs[ti]);
-            if (cfg->lto_mode == KN_LTO_OFF)
+            if (optimized_ir) try_delete_file(cg_obj);
+            else if (cfg->lto_mode == KN_LTO_OFF)
             {
                 try_delete_file(cg_out);
             }

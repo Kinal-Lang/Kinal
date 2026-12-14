@@ -37,7 +37,7 @@ int x;          // numeric storage starts at zero; explicit initialization is cl
 string text;
 ```
 
-The current compiler accepts these declarations and zero-initializes numeric/fixed-array storage. There is no general definite-assignment error as described by older documentation. Initialize references explicitly: default string representation currently differs between Native and VM (see [Backend Support](../advanced/backend-support.md)).
+Numeric storage starts at zero. In compatibility mode an uninitialized string starts at `null` on Native and KNC. Use `string text = "";` for an empty string. Strict mode checks that non-null references have a value before you read them.
 
 ### Array-Style Declaration
 
@@ -46,7 +46,7 @@ int[3] nums;             // fixed array with zeroed elements
 int[] vals = { 1, 2, 3 }; // dynamic array
 ```
 
-In hosted programs, `int[2][4] grid;` creates four independent rows of two integers. The rightmost bound is the outer length. With `int[2][4] grid = {{7}};`, the first row is `{7, 0}` and each remaining row is `{0, 0}`. With `int[][4] grid;`, each row starts empty. Placing an existing array variable in the initializer shares its backing with that row. Padding applies at declaration. A literal supplied by a later assignment, a function argument or a return expression keeps its actual row lengths.
+In hosted programs, `int[2][4] grid;` creates four independent rows of two integers. The rightmost bound is the outer length. With `int[2][4] grid = {{7}};`, the first row is `{7, 0}` and each remaining row is `{0, 0}`. With `int[][4] grid;`, each row starts empty. Placing an existing array variable in the initializer shares its backing with that row. A fixed target pads each level of a short literal in a declaration, assignment, argument or return expression. Unassigned string elements default to `null`, distinct from `""`.
 
 In hosted programs, a default struct gets storage for each of its fixed-array fields. Given `Struct Row { int[3] Cells; }`, declaring `Row[2] rows;` creates two independent three-element arrays. Writing to `rows[0].Cells[1]` leaves `rows[1].Cells[1]` untouched. Copying an existing row copies its array descriptor, so the copy shares that row's cells.
 
@@ -121,44 +121,38 @@ Static Function int Main()
 }
 ```
 
-## The `default` Value
-
-`default` represents the zero value of a type, commonly used in function calls with default arguments:
+## Zero values and omitted arguments
 
 ```kinal
-Function int Add(int a = 1, int b = 2)
-{
-    Return a + b;
-}
+Function int Read(int count = 12) { Return count; }
 
-Add(default, default);  // uses both defaults: 1 + 2 = 3
-Add(10, default);       // 10 + 2 = 12
-Add(default, 5);        // 1 + 5 = 6
+int a = Read();              // 12
+int b = Read(default(int));  // 0
+int c = default;             // 0
 ```
 
-`default` can also be assigned to a variable to represent the zero value of that type:
-```kinal
-int n = default;     // 0
-string s = "";       // explicitly request an empty string
-bool b = default;    // false
-```
+`default(T)` supplies the zero value of `T`, including in calls. A bare `default` in a call still selects the declared parameter default and emits `W-SYN-00003`. Replace `Read(default)` with `Read()`. Use [named arguments](functions.md) to skip an earlier parameter.
 
-## The `null` Value
+## Nullable references
 
-Reference types (class instances, string, any, list, dict, etc.) can be assigned `null`:
+Add `--strict-null` to a build or set `StrictNull = true;` in the selected profile’s `Build` block. In strict mode `User` and `string` require values. `User?` and `string?` also accept `null`. A nullable reference uses the same representation as the original reference.
 
 ```kinal
-string s = null;
-MyClass obj = null;
-any a = null;
-
-If (s == null)
+Function string Display(User? user)
 {
-    IO.Console.PrintLine("null string reference");
+    If (user == null) Return "guest";
+    Return user.Name;
 }
 ```
 
-Primitive value types (`int`, `bool`, `char`, etc.) **cannot** be `null`.
+The check refines local variables and parameters on the continuing path. Reassignment or a call that can modify a captured variable can invalidate a previous check. Save a property read in a local before testing and using it.
+
+- Initialize every non-null field on all normal constructor exits, including early returns. An implicit constructor relies on field initializers.
+- Supply every element of `User[2]`. For slots that can start empty, declare `User?[10] users;`.
+- `Optional<User>.Some(null)` is invalid. `Optional<User?>.Some(null)` represents a present value containing `null`.
+- `any` remains dynamic. Primitive values such as `int` and `bool` cannot hold `null`.
+
+When migrating, check nullable results at their source. For example, `string text = IO.File.ReadIfExists(path) ?? "";` handles a missing file. See [null-safe operators](operators.md).
 
 ## Global Variables
 

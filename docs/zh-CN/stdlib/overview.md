@@ -1,13 +1,13 @@
 # 标准库总览
 
-本参考介绍 Kinal 工具链使用的标准库。Kinal 1.0.0 随 SDK 交付自举编译器。`IO.*` 是单元命名体系。编译器内建、KinalVM 和 freestanding 的支持范围，请查看各 API 的包和后端要求。
+本参考介绍 Kinal 工具链使用的标准库。Kinal 1.1.0 随 SDK 交付自举编译器。`IO.*` 是单元命名体系。编译器内建、KinalVM 和 freestanding 的支持范围，请查看各 API 的包和后端要求。
 
 ## 包、单元与运行时
 
 | 来源 | 提供内容 |
 |------|----------|
 | 编译器内建 | IO.Type、IO.Collection、IO.Error、IO.GC、IO.Meta、IO.Volatile、IO.Panic，以及 Target／Host／Runtime／Version 常量 |
-| IO.Core 包 | IO.Console、Text、File、Directory、Path、Time、System、Memory、Char、Math |
+| IO.Core 包 | IO.Console、Text、File、Directory、Path、Time、System、Memory、Char、Math、Utf8、Convert、Process、Environment、Random、Collections |
 | 独立官方包 | IO.Json、IO.Request、IO.Web、IO.UI、IO.Cat |
 | IO.Async 内建接口 | Task、Async／Await 支持及子进程操作；底层仍依赖相应运行时 |
 
@@ -19,6 +19,9 @@
 |------|------|------|
 | `IO.Console` | 控制台输入输出 | [→](console.md) |
 | `IO.Text` | 字符串处理工具 | [→](text.md) |
+| IO.Utf8、IO.Convert、IO.Random | Unicode、严格数值解析、随机数 | [→](utilities.md) |
+| IO.Environment、IO.Process | 环境变量、子进程与输出捕获 | [→](utilities.md) |
+| IO.Collections | 列表排序、反转、克隆与批量追加 | [→](collections.md) |
 | `IO.File` | 文件操作 | [→](filesystem.md) |
 | `IO.Directory` | 目录操作 | [→](filesystem.md) |
 | `IO.Path` | 路径拼接、拆分、规范化 | [→](path.md) |
@@ -57,7 +60,7 @@ Static Function int Main()
 
 - 标准库中 Safe 函数可以调用 Trusted 桥接接口；Trusted 不表示自动校验指针和资源所有权。
 - Native 与 KinalVM 均支持集合、JSON 解析与格式化、文本拆分与拼接、按行读写和目录枚举。通用 Await 和 `IO.Async.Run` 目前需要 Native。
-- IO.Request／Web 需要相应原生资产；HTTPS 还需要 OpenSSL 3。IO.UI 2.0 在 Windows Native 和桌面 VM 上通过 Direct3D 11、Direct2D 和 DirectWrite 绘制控件。
+- IO.Request／Web 2.0 在 Windows 使用系统 TLS，在 Linux 使用 OpenSSL 3 或 GnuTLS。IO.UI 2.0 在 Windows Native 和桌面 VM 上通过 Direct3D 11、Direct2D 和 DirectWrite 绘制控件。
 - freestanding 按 none／alloc／gc profile 限制可用功能，不能导入任意 hosted 包。
 - 返回 bool、null、空文本、错误状态和抛出异常是不同契约；各页分别说明，不应统一假定“失败总会抛异常”。
 

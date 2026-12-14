@@ -11,14 +11,16 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 
 
-RUNTIME_CONSTANTS = '''Unit Tests.RuntimeConstants;
+RUNTIME_CONSTANTS = r'''Unit Tests.RuntimeConstants;
 Get IO.Runtime;
 Get IO.Console;
 int GlobalBackend = IO.Runtime.Current;
 bool GlobalVm = IO.Runtime.IsVM;
 string GlobalName = IO.Runtime.Name;
+string GlobalVersion = [f]"{IO.Version}/{IO.Version.VM}";
 int Calls = 0;
 [LinkName("abs")]
 Extern Function i32 NativeAbs(i32 value) By C;
@@ -53,6 +55,13 @@ Trusted Static Function int Main()
     IO.Console.PrintLine(GlobalBackend);
     IO.Console.PrintLine(GlobalVm);
     IO.Console.PrintLine(GlobalName);
+    If (IO.Version != IO.Version.String || IO.Version.VM != IO.Version.VM.String) Return 9;
+    IO.Console.PrintLine(GlobalVersion);
+    IO.Console.PrintLine([f]"{IO.Version.Major}.{IO.Version.Minor}.{IO.Version.Patch}");
+    IO.Console.PrintLine([f]"{IO.Version.VM.Major}.{IO.Version.VM.Minor}.{IO.Version.VM.Patch}");
+    IO.Console.PrintLine([f]"{{IO.Version}}\t{IO.Version}:{Touch()}/{Calls}");
+    IO.Console.PrintLine([r][f]"raw\t{IO.Version}");
+    If (Calls != 3) Return 10;
     Return 0;
 }
 '''
@@ -99,8 +108,19 @@ def check_vm_cli(compiler: Path, stage0: Path, vm: Path, root: Path, out: Path,
 
     source = out / "Runtime.kn"
     source.write_text(RUNTIME_CONSTANTS, encoding="utf-8")
-    expected_vm = "vm-branch\n2\ntrue\nKinal.VM\n"
-    expected_native = "native-branch\n1\nfalse\nKinal.Native\n"
+    sys.path.insert(0, str(root))
+    from infra.scripts.x.vm_metadata import read_component_version
+    version = read_component_version(root, "kinal")
+    vm_version = read_component_version(root, "kinalvm")
+
+    def version_output(runtime: str) -> str:
+        language_parts = ".".join(str(int(n)) for n in version.split("."))
+        vm_parts = ".".join(str(int(n)) for n in (runtime or "0.0.0").split("."))
+        return (f"{version}/{runtime}\n{language_parts}\n{vm_parts}\n"
+                f"{{IO.Version}}\t{version}:true/3\nraw\\t{version}\n")
+
+    expected_vm = "vm-branch\n2\ntrue\nKinal.VM\n" + version_output(vm_version)
+    expected_native = "native-branch\n1\nfalse\nKinal.Native\n" + version_output("")
     for label, tool in tools:
         output = out / f"{label}-runtime.knc"
         invoke(label + "-runtime-build", [tool, "vm", "build", "--no-module-discovery", source, "-o", output])

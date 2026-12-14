@@ -1,0 +1,44 @@
+Unit IO.Text;
+Get IO.Kinal.Runtime;
+Get IO.Runtime;
+
+// Retain the source for the lifetime of the view. Never retain a borrowed pointer.
+Public Class View
+{
+    Private string Owner;
+    Private int Size;
+    Public Property int Length { Get { Return Size; } }
+
+    Public Trusted Constructor(string text)
+    {
+        Owner = text == null ? "" : text;
+        Size = IO.Text.Length(Owner);
+        If (IO.Runtime.IsVM) __ViewInit(This, Owner);
+    }
+
+    Public Trusted Function string Slice(int start, int length)
+    {
+        If (IO.Runtime.IsVM) Return __ViewSlice(This, start, length);
+        Else Return __TextSliceChars([char*](Owner), Size, start, length);
+    }
+
+    Public Trusted Function int IndexOf(string needle, int start = 0)
+    {
+        If (start < 0) start = 0;
+        If (start > Size) Return -1;
+        If (IO.Runtime.IsVM) Return __ViewIndexOf(This, needle, start);
+        Else
+        {
+            char* source = [char*](Owner);
+            int index = IO.Text.IndexOf([string](source + start), needle);
+            Return index < 0 ? -1 : start + index;
+        }
+    }
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(318)]
+Trusted Function void __ViewInit(View view, string text) {}
+[IO.Kinal.Runtime.KncIntrinsic(319)]
+Trusted Function string __ViewSlice(View view, int start, int length) { Return view.Slice(start, length); }
+[IO.Kinal.Runtime.KncIntrinsic(320)]
+Trusted Function int __ViewIndexOf(View view, string needle, int start) { Return view.IndexOf(needle, start); }

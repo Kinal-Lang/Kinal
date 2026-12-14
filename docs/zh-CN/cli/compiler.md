@@ -148,6 +148,57 @@ kinal build [选项] <文件.kn> [文件2.kn ...]
 | `bare64` | `x86_64-unknown-none-elf` |
 | `bare-arm64` | `aarch64-unknown-none-elf` |
 
+### 原生编译优化
+
+`build` 和 `run` 都支持下列选项。请把它们放在程序参数分隔符 `--` 之前。它们只影响 Native 构建，VM 字节码编译器会拒绝这些命令行选项。
+
+| 选项 | 用途 |
+|---|---|
+| `-O0` | 尽量减少优化，便于排查问题。不会自动生成调试符号。 |
+| `-O1` | 使用较轻量的优化流程。 |
+| `-O2` | 优化常规应用的运行性能。发布构建可以从这一档开始测。 |
+| `-O3` | 尝试更积极的优化，需实测速度和体积。 |
+| `-Os`、`-Oz` | 优先缩小代码体积，`-Oz` 对体积的权重更高。 |
+| `--cpu=generic` | 使用适合目标平台分发的通用指令集。 |
+| `--cpu=native` | 使用本机 CPU 及指令集特性，要求目标平台与宿主一致。 |
+| `--cpu=<name>` | 指定目标架构的 LLVM CPU 名称，例如 x86-64 上的 `znver4`。 |
+| `--lto=off`、`--lto=thin`、`--lto=full` | 选择[链接时优化](../advanced/linking.md)，单独写 `--lto` 等价于 full。 |
+| `--pgo-generate`、`--pgo-use=<file>` | 插入性能采集代码或使用合并后的 LLVM 性能数据。 |
+| `--fast-math` | 允许重排、融合浮点运算，放宽对有符号零、NaN、无穷大的要求。 |
+| `--strip` | 用 `llvm-strip` 移除可执行文件或动态库中的符号。调试时建议另存未裁剪的副本。 |
+| `--opt-report` | 在 `<输出文件>.opt.yaml` 中记录 LLVM 对内联、向量化和循环展开的决策。 |
+
+```sh
+kinal run main.kn -O1 -- input.txt
+kinal build main.kn -O2 --lto=thin -o app
+kinal build main.kn -O3 --cpu=native --lto=full --opt-report -o app-local
+kinal build main.kn -Oz --strip -o app-small
+kinal build main.kn -O2 --emit ir -o main.ll
+```
+
+不指定选项时沿用原生代码生成流程，默认关闭 LTO。单独设置 CPU、快速浮点、PGO 或优化报告时，未指定等级则使用 O2。单独裁剪符号不会改变优化等级。显式等级也适用于 IR、汇编和目标文件输出。启用 LTO 时，等级控制链接前的优化。链接器还可能采用自己的优化策略，体积模式在链接时可映射到等级 2。O0 配合 LTO 时仍可清理不可达的平台分支。
+
+面向特定 CPU 生成的程序可能在其他机器上遇到不支持的指令。分发时请选用兼容的指令集。即使在 O3 下也需要显式开启快速浮点。代码依赖严格的 IEEE 浮点行为时请保持关闭。优化等级不会放宽 Kinal 的类型和边界检查。
+
+报告记录单个模块的编译优化，不包括链接器的最终优化。没有匹配的决策时，文件可能为空。自举版 `kinal run` 会在当前目录写入 `kinal-run.opt.yaml`。需要稳定的报告文件名时，建议用单一源码入口并指定输出。可用 `--show-link` 检查工具参数，用 `--time` 测量构建各阶段的耗时。
+
+### 性能引导优化
+
+PGO 适用于当前宿主上的 Native Hosted 可执行程序，需要配套的 LLVM 工具链、compiler-rt 性能采集库和 `llvm-profdata`。选择能代表实际使用情况的负载。在 Windows PowerShell 中，可将 SDK 及其 `linker/` 目录加入 PATH 后执行以下命令。
+
+```powershell
+kinal build main.kn -O2 --pgo-generate -o train.exe
+$env:LLVM_PROFILE_FILE = "$PWD/workload.profraw"
+.\train.exe
+Remove-Item Env:LLVM_PROFILE_FILE
+llvm-profdata merge workload.profraw -o workload.profdata
+kinal build main.kn -O2 --pgo-use=workload.profdata -o app.exe
+```
+
+在 POSIX 上可用 `LLVM_PROFILE_FILE=workload.profraw ./train` 运行采集程序。测试多组负载时，分别保存原始数据，一并传给 `llvm-profdata merge`。采集和使用阶段建议保持源码、CPU、优化等级和 LTO 设置一致。代码变化后应重新采集。采集与使用互斥，均要求高于 O0 的优化等级。原始数据需合并后才能使用。
+
+[项目配置](project-files.md) 可以保存这些设置。命令行参数优先，可用 `--no-fast-math`、`--no-strip`、`--no-opt-report`、`--no-pgo` 和 `--lto=off` 关闭项目中启用的选项。
+
 ### 链接选项
 
 | 选项 | 说明 |
@@ -184,6 +235,7 @@ kinal build [选项] <文件.kn> [文件2.kn ...]
 
 | 选项 | 说明 |
 |------|------|
+| `--strict-null` | 检查可空引用和确定赋值，默认关闭。详见[可空引用](../language/variables.md)。 |
 | `--no-module-discovery` | 禁用自动模块发现 |
 | `--keep-temps` | 保留中间文件 |
 
@@ -223,6 +275,8 @@ kinal build [选项] <文件.kn> [文件2.kn ...]
 
 ## kinal run
 
+支持与 `build` 相同的[原生编译优化](#原生编译优化)选项。
+
 编译源文件为原生可执行文件并立即执行，执行完成后自动删除临时文件，适合快速迭代，体验类似 `go run`。
 
 ```
@@ -231,6 +285,7 @@ kinal run [选项] <文件.kn> [-- 程序参数...]
 
 | 选项 | 说明 |
 |------|------|
+| `--strict-null` | 检查可空引用和确定赋值，默认关闭。详见[可空引用](../language/variables.md)。 |
 | `--no-module-discovery` | 禁用源文件/模块自动发现 |
 | `--project <文件\|目录>` | 从 `kinal.knproj` 或旧项目清单运行 |
 | `--profile <名称>` | 选择 `kinal.knproj` 中的 Profile |
@@ -284,7 +339,7 @@ kinal build main.kn --emit ir --keep-temps
 
 ```bash
 # 优化构建，启用 LTO
-kinal build main.kn -o app --lto
+kinal build main.kn -o app -O2 --lto=thin
 
 # 静态库
 kinal build mylib.kn --kind static -o libmylib.a

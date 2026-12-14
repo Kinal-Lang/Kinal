@@ -1,0 +1,36 @@
+Unit Tests.TypedFunctions;
+Get IO.Console;
+Function T Keep<T>(T value) { Return value; }
+Function int Twice(int x) { Return x * 2; }
+Function int Apply(Function<int(int)> f, int x) {Return f(x);}
+Function Function<int(int)> Make(int value) {
+    Return Function int(int x) { Return x + value; };
+}
+Class Holder {
+    Public Function<int(int)> Op;
+    Public Constructor(Function<int(int)> f) { This.Op = f; }
+    Public Function int Run(int n) { Return Op(n); }
+    Public Static Function int Next(int n) { Return n + 1; }
+}
+Function void Each(Function<void(int)> action) { action(2); }
+int total;
+Function void Accum(int x) { total = total + x; }
+Static Function int Main()
+{
+    Function<int(int)> op = Twice;
+    If (op(3)!=6 || Apply(Twice,4)!=8) Return 1;
+    Function<int(int)> add = Make(5);
+    If (add(7)!=12 || Apply(add,3)!=8) Return 2;
+    Holder holder = New Holder(add);
+    If (holder.Op(1) != 6 || holder.Run(3) != 8) Return 3;
+    Function<int(int)> next = Holder.Next;
+    Object.Function dynamic = next;
+    If (next(5) != 6 || Make(2)(4) != 6 || [int](dynamic(6)) != 7) Return 5;
+    Each(Accum);
+    If (total != 2) Return 4;
+    Function<int(int)> inferred = Keep(Twice);
+    Function<int(int)> selected = total == 2 ? Holder.Next : inferred;
+    If (inferred(10) != 20 || selected(10) != 11) Return 6;
+    IO.Console.PrintLine("ok");
+    Return 0;
+}

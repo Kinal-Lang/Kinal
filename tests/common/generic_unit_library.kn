@@ -1,0 +1,21 @@
+Unit Tests.GenericLibrary;
+Get IO.Collections;
+
+Class Item { Public int LibraryValue; }
+Function int Local()
+{
+    List<Item> items = New List<Item>();
+    Item value = New Item();
+    value.LibraryValue = 7;
+    items.Add(value);
+    Return items.Fetch(0).LibraryValue;
+}
+
+Class Cell<T>
+{
+    Public T Value;
+    Public Constructor(T value) { This.Value = value; }
+}
+
+Function Cell<T> Wrap<T>(T value) { Return New Cell<T>(value); }
+Function T Unwrap<T>(Cell<T> cell) { Return cell.Value; }

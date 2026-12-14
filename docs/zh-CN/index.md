@@ -1,6 +1,6 @@
 # Kinal 语言文档
 
-[Kinal 1.0.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) 是首个自举发行版，随 SDK 提供用 Kinal 编写、由 Kinal 自身构建的编译器。旧版 C 编译器和特定后端的说明在各页标注。建议先阅读安装与 Hello World，再查项目、语言和 API 参考。[Native／VM 支持](advanced/backend-support.md)说明后端限制。
+[Kinal 1.1.0](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) 支持泛型类型、类型化集合、可变参数和原生优化配置。从 1.0 升级时，请先阅读[迁移指南](getting-started/upgrading.md)。首次使用请从安装指南和 Hello World 开始。[Native／VM 支持](advanced/backend-support.md)说明后端限制。
 
 > **Kinal** 是一门静态类型、面向对象的通用编译型语言，基于 LLVM 构建原生代码，并内置 KNC 字节码虚拟机（KinalVM）以双链路使用。设计目标是：语法清晰直观、安全等级分明、工具链完整。
 
@@ -12,6 +12,7 @@
 | 文档 | 说明 |
 |------|------|
 | [安装指南](getting-started/installation.md) | 如何安装 Kinal 编译器和工具链 |
+| [从 1.0 升级](getting-started/upgrading.md) | SDK 更换、源码迁移与字节码兼容 |
 | [Hello World](getting-started/hello-world.md) | 编写并运行你的第一个 Kinal 程序 |
 | [项目结构](getting-started/project-structure.md) | 单文件、多文件与 Package 的组织方式 |
 
@@ -23,7 +24,7 @@
 | [变量与常量](language/variables.md) | `Var`、`Const`、类型推断 |
 | [运算符](language/operators.md) | 算术、逻辑、位运算、类型转换 |
 | [控制流](language/control-flow.md) | `If`/`Else`、`While`、`For`、`Switch`、`Break`/`Continue` |
-| [函数](language/functions.md) | 函数声明、参数默认值、命名参数、类型参数、匿名函数 |
+| [函数](language/functions.md) | 函数声明、参数默认值、命名参数、可变参数与 `Expand`、类型参数、匿名函数 |
 | [类与继承](language/classes.md) | `Class`、构造函数、访问控制、继承、虚方法 |
 | [接口](language/interfaces.md) | `Interface` 声明与实现 |
 | [结构体与枚举](language/structs-enums.md) | `Struct`、`Enum` 及底层类型 |
@@ -52,11 +53,13 @@
 | [IO.System](stdlib/system.md) | 系统调用、动态库 |
 | [IO.Meta](stdlib/meta.md) | 运行时元数据查询 |
 | [IO.Core](stdlib/core.md) | `IO.Char` 与 `IO.Math` |
+| [IO.Core 实用工具](stdlib/utilities.md) | UTF-8、转换、随机数、环境与进程 |
 | [IO.Json](stdlib/json.md) | JSON 对象、列表、格式化与包装类型 |
 | [IO.Request](stdlib/request.md) | 对外 HTTP 客户端 |
 | [IO.UI](stdlib/ui.md) | 原生桌面 UI 包 |
 | [IO.UI 自定义控件](stdlib/ui-custom-controls.md) | 绘制、输入、动画与 Studio 注册 |
 | [IO.UI 2.0 API 参考](stdlib/ui-reference.md) | 控件、事件、绘制接口与常见问题 |
+| [IO.UI 1.0 参考](stdlib/ui-legacy.md) | 仍使用 1.0 的项目可查阅此版本的 API |
 | [IO.Web](stdlib/web.md) | 内嵌 HTTP 服务包 |
 | [IO.Cat](stdlib/cat.md) | 示例包 |
 
@@ -69,6 +72,7 @@
 | [KinalVM](cli/vm.md) | 字节码虚拟机与 `.knc` 格式 |
 | [代码格式化](cli/fmt.md) | `kinal fmt` 使用说明 |
 | [Package 系统](cli/packages.md) | `.knpkg.json`、`.klib` 与包管理 |
+| [CLI 设计](cli/cli-spec.md) | 开发者扩展命令行的约定 |
 
 ### ⚙️ 进阶主题
 | 文档 | 说明 |
@@ -79,6 +83,7 @@
 | [错误码参考](advanced/error-codes/index.md) | 编译器与 LSP 共享诊断码、错误示例、原因与修复方式 |
 | [裸机与嵌入式](advanced/freestanding.md) | `--freestanding`、`--runtime`、无宿主环境 |
 | [跨平台交叉编译](advanced/cross-compilation.md) | `--target`、目标三元组与平台别名 |
+| [原生编译优化](cli/compiler.md#原生编译优化) | 优化等级、目标 CPU、PGO、符号裁剪及优化报告 |
 | [链接与 LTO](advanced/linking.md) | 链接器后端、LTO、静态/动态库 |
 | [运行时环境常量](advanced/runtime-environment-constants.md) | 区分 KinalVM 与原生后端的编译期常量 |
 | [IO.Version 版本常量](advanced/version-constants.md) | 在源码中获取编译器与 KinalVM 版本信息的编译期常量 |

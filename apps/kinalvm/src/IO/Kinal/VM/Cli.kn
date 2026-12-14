@@ -8,6 +8,7 @@ Get Stdlib By IO.Kinal.VM.Stdlib;
 Get Binary By IO.Kinal.VM.Binary;
 Get BuildInfo By IO.Kinal.VM.BuildInfo;
 Get IO.Kinal.VM.Disassembler;
+Get IO.Runtime;
 
 Unsafe Static Function Bytecode.Program TryLoadEmbedded()
 {
@@ -45,7 +46,8 @@ Unsafe Static Function Bytecode.Program TryLoadEmbedded()
 
 Unsafe Function int Run(string[] args)
 {
-    Bytecode.Program program = TryLoadEmbedded();
+    Bytecode.Program program = null;
+    If (IO.Runtime.IsNative) program = TryLoadEmbedded();
     int firstArgument = 0;
     If (program == null && args.Length() >= 1 && (args[0] == "--version" || args[0] == "-V"))
     {

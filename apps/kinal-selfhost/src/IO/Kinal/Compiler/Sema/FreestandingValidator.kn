@@ -78,6 +78,8 @@ Class FreestandingValidator
             If (current.Operator == TokenKind.KwAwait)
                 This.Reject("Await requires a runtime", current.Syntax);
             If (kind == [int](HirExpressionKind.Cast)) This.CheckConversion(current.Type, current.Left);
+            If (kind == [int](HirExpressionKind.StringJoin))
+                This.Reject("string operation requires a Kinal runtime package", current.Syntax);
             If (kind == [int](HirExpressionKind.Binary))
             {
                 If (current.Left != null) This.CheckConversion(current.Left.Type, current.Right);

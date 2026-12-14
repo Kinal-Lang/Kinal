@@ -96,7 +96,7 @@ Freestanding 的任务／异常／分配支持需要目标运行时 hook，core-
 
 ## 错误处理与验证
 
-当前 Sema 拒绝 Try／Catch 内的 Await。需要恢复时，可在 Try／Catch 内使用受支持的同步 Run 边界，或将异步工作安排在处理区域之外。Async 声明不会把失败自动变成成功结果。应在声称支持的后端上验证输出和终止行为，语义检查不能代替调度执行。
+Native 的异步函数可以在 `Try` 和 `Catch` 里使用 `Await`。任务失败会进入相应的异常处理程序。任务跨函数传递时，用 `IO.Async.Task<int>` 等类型保留结果类型。局部变量 `IO.Async.Task work = Fetch(1);` 可以从初始化表达式推断结果类型，之后只能接收结果类型相同的任务。未声明结果类型的普通 `Task` 参数不能直接等待。
 
 ```bash
 kinal run async-demo.kn

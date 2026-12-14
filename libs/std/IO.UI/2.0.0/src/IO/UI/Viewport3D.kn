@@ -125,7 +125,7 @@ Public Class Viewport3D By Canvas
         }
         g.Write(Text,10,4,w-55,20,StyleText(0xffcdd6f4),_Font==null?12:_Font.Size,_Font==null?600:[int](_Font.Weight));
         g.Write([string](_zoom)+"%",w-51,4,43,20,0xffa6adc8,10,500,true,TextAlignment.Center);
-        If(BorderWidth>0)g.Box(0,0,w,h,StyleBorder(HasFocus?0xff89b4fa:0xff45475a),r,BorderWidth);
+        If(BorderWidth>0)g.Box(0,0,w,h,StyleBorder([u32](HasFocus?0xff89b4fa:0xff45475a)),r,BorderWidth);
     }
 
     Public Override Function void OnSurfaceEvent(IO.UI.SurfaceInput input){

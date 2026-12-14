@@ -113,6 +113,7 @@ All subcommands that produce file output use a unified output option:
 --no-superloop       ← Explicitly disabled
 
 --keep-temps         ← Disabled by default; explicitly enabled
+--strict-null        ← Enable strict null checking for this build
 ```
 
 ### 3.4 Multi-Value Options

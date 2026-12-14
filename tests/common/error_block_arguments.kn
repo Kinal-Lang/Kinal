@@ -1,0 +1,12 @@
+Unit Tests.BlockArgumentError;
+
+Static Function int Main()
+{
+    Const int locked = 1;
+    Block Flow< / locked = 2; Jump "invalid"; Record End; / >
+    Flow.Run(1);
+    Flow.Jump(other = 1);
+    Flow.RunUntil("invalid");
+    Flow.JumpAndRunUntil(start = 1, start = 2);
+    Return 0;
+}

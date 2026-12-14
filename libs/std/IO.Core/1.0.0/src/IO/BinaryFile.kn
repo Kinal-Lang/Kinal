@@ -1,0 +1,159 @@
+Unit IO.File;
+Get IO.Error;
+Get IO.Text;
+Get IO.Runtime;
+Get IO.Kinal.Runtime;
+Get IO.Kinal.Runtime.Native;
+
+// Build a traced language array with a single allocation, including on stage0.
+// Add copies the borrowed prefix before the native block is released.
+Struct __ByteSpan { byte* Data; i64 Length; }
+Struct __ByteArray { byte[] Data; }
+
+Unsafe Function byte[] __TakeBytes(byte* memory, u64 count)
+{
+    If (memory == null) Throw New IO.Error("IO.File", "Cannot read byte buffer");
+    If (count == 0) { IO.Kinal.Runtime.Native.HeapFree(memory); Return {}; }
+    If (count > [u64](2147483647))
+    {
+        IO.Kinal.Runtime.Native.HeapFree(memory);
+        Throw New IO.Error("IO.File", "Buffer too large, use a stream");
+    }
+    __ByteArray prefix;
+    __ByteSpan* span = [__ByteSpan*](&prefix);
+    span[0].Data = memory;
+    span[0].Length = [i64](count - 1);
+    byte[] data = prefix.Data.Add(memory[count - 1]);
+    IO.Kinal.Runtime.Native.HeapFree(memory);
+    Return data;
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(298)]
+Trusted Function byte[] ReadAllBytes(string path)
+{
+    u64 count = 0;
+    byte* data = IO.Kinal.Runtime.Native.FileReadAllBytes(path, &count);
+    If (data == null) Throw New IO.Error("IO.File", "Cannot read file: " + path);
+    Return __TakeBytes(data, count);
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(299)]
+Trusted Function bool WriteAllBytes(string path, byte[] data)
+{
+    byte* p = null;
+    If (data.Length() > 0) p = &data[0];
+    Return IO.Kinal.Runtime.Native.FileWriteAllBytes(path, p, [u64](data.Length())) != 0;
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(300)]
+Trusted Function bool AppendBytes(string path, byte[] data)
+{
+    byte* p = null;
+    If (data.Length() > 0) p = &data[0];
+    Return IO.Kinal.Runtime.Native.FileAppendBytes(path, p, [u64](data.Length())) != 0;
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(301)]
+Trusted Function bool WriteAllBytesAtomic(string path, byte[] data)
+{
+    byte* p = null;
+    If (data.Length() > 0) p = &data[0];
+    Return IO.Kinal.Runtime.Native.FileWriteAtomic(path, p, [u64](data.Length())) != 0;
+}
+
+[IO.Kinal.Runtime.KncIntrinsic(302)]
+Trusted Function bool WriteAllTextAtomic(string path, string text)
+{
+    Return IO.Kinal.Runtime.Native.FileWriteAtomic(path, [byte*](text), [u64](IO.Text.Length(text))) != 0;
+}
+
+// VM handles are local to the execution context. Native addresses never cross it.
+[IO.Kinal.Runtime.KncIntrinsic(303)]
+Trusted Function int __Open(string path, int mode) { Throw "Missing stream host"; }
+[IO.Kinal.Runtime.KncIntrinsic(304)]
+Trusted Function byte[] __Read(int id, int count) { Throw "Missing stream host"; }
+[IO.Kinal.Runtime.KncIntrinsic(305)]
+Trusted Function bool __Write(int id, byte[] data) { Throw "Missing stream host"; }
+[IO.Kinal.Runtime.KncIntrinsic(306)]
+Trusted Function int __Position(int id, int offset) { Throw "Missing stream host"; }
+[IO.Kinal.Runtime.KncIntrinsic(307)]
+Trusted Function bool __Flush(int id) { Throw "Missing stream host"; }
+[IO.Kinal.Runtime.KncIntrinsic(308)]
+Trusted Function bool __Close(int id) { Throw "Missing stream host"; }
+
+Public Class Stream
+{
+    Private byte* Handle;
+    Private int Id;
+    Private bool Closed;
+    Private bool Readable;
+
+    Public Trusted Constructor(string path, int mode)
+    {
+        Readable = mode == 0;
+        If (IO.Runtime.IsVM) Id = __Open(path, mode);
+        Else
+        {
+            Handle = IO.Kinal.Runtime.Native.StreamOpen(path, [i32](mode));
+            If (Handle == null) Throw New IO.Error("IO.File", "Cannot open stream: " + path);
+        }
+    }
+
+    Public Trusted Function byte[] Read(int count)
+    {
+        If (Closed || !Readable || count < 0 || count > 2147483647)
+            Throw New IO.Error("IO.File", "Invalid stream read");
+        If (IO.Runtime.IsVM) Return __Read(Id, count);
+        Else
+        {
+            u64 size = 0;
+            byte* data = IO.Kinal.Runtime.Native.StreamRead(Handle, [u64](count), &size);
+            Return __TakeBytes(data, size);
+        }
+    }
+
+    Public Trusted Function bool Write(byte[] data)
+    {
+        If (Closed || Readable) Return false;
+        If (IO.Runtime.IsVM) Return __Write(Id, data);
+        Else
+        {
+            byte* p = null;
+            If (data.Length() > 0) p = &data[0];
+            Return IO.Kinal.Runtime.Native.StreamWrite(Handle, p, [u64](data.Length())) != 0;
+        }
+    }
+
+    Public Trusted Function int Position()
+    {
+        If (Closed) Return -1;
+        If (IO.Runtime.IsVM) Return __Position(Id, -1);
+        Else Return [int](IO.Kinal.Runtime.Native.StreamPosition(Handle, -1));
+    }
+
+    Public Trusted Function bool Seek(int offset)
+    {
+        If (Closed || offset < 0) Return false;
+        If (IO.Runtime.IsVM) Return __Position(Id, offset) == offset;
+        Else Return IO.Kinal.Runtime.Native.StreamPosition(Handle, [i64](offset)) == [i64](offset);
+    }
+
+    Public Trusted Function bool Flush()
+    {
+        If (Closed || Readable) Return false;
+        If (IO.Runtime.IsVM) Return __Flush(Id);
+        Else Return IO.Kinal.Runtime.Native.StreamFlush(Handle) != 0;
+    }
+
+    Public Trusted Function bool Close()
+    {
+        If (Closed) Return true;
+        Closed = true;
+        If (IO.Runtime.IsVM) Return __Close(Id);
+        Else Return IO.Kinal.Runtime.Native.StreamClose(Handle) != 0;
+    }
+}
+
+Trusted Function Stream OpenRead(string path) { Return New Stream(path, 0); }
+Trusted Function Stream OpenWrite(string path) { Return New Stream(path, 1); }
+Trusted Function Stream OpenAppend(string path) { Return New Stream(path, 2); }

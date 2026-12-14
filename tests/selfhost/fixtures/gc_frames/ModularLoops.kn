@@ -26,7 +26,7 @@ Function int FoldGenerator(int start, int end, int state)
 
 Function int FoldLiteral(int state)
 {
-    string text = "abé\0hidden";
+    string text = "abé\\0hidden";
     int i = 0;
     While (i < text.Length())
     {
@@ -128,7 +128,7 @@ Function bool CheckModularLoops()
     For (int k = 0; k < seeds.Length(); k++)
     {
         int seed = seeds[k];
-        string literal = "abé\0hidden";
+        string literal = "abé\\0hidden";
         int hash = seed;
         For (int i = 0; i < literal.Length(); i++) hash = (hash * 31 + [int](literal[i])) % 1000000007;
         If (FoldLiteral(seed) != hash) Return false;
