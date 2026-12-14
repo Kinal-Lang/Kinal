@@ -64,6 +64,9 @@ KinalVM 通过生成的 `apps/kinalvm/src/IO/Kinal/VM/BuildInfo.kn` Unit 嵌入
 `python -m infra.scripts.x.vm_metadata --check` 检查同步状态。C 和自举 VM
 构建流程也会自动刷新此文件。发行包包含对应的根目录 `VERSION` 文件。
 
+`apps/kinalvm/kinal.knproj` 和 `apps/kinalvm/windows.knproj` 中的 Native 配置使用
+`Optimization = O2` 优化解释器本身。`vm` 配置生成可移植的 KNC，不带 Native 优化选项。
+
 详见 [releasing.md](releasing.md)。
 
 ## 选择与核对 C 工具链

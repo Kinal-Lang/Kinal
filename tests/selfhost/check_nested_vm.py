@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import time
 
 
 def check_nested_vm(compiler: Path, runner: Path, root: Path, out: Path) -> dict:
@@ -57,16 +58,27 @@ def check_nested_vm(compiler: Path, runner: Path, root: Path, out: Path) -> dict
                    "nullable_refs",
                    "variadic_expand", "variadic_members",
                    "generic_resolution", "generic_collections", "generic_callable", "generic_constraint"))
+    nested_seconds = {}
     for source in parity:
         build("build", "--no-module-discovery", source, "-o", executable)
         build("vm", "build", "--no-module-discovery", source, "-o", image)
         reference = execute(executable=executable)
-        assert reference[0] == 0 and execute(image) == execute(interpreter, image) == reference, source
+        direct = execute(image)
+        start = time.monotonic()
+        try:
+            nested = execute(interpreter, image)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f"Nested KinalVM timed out on {source.name} after {exc.timeout}s") from exc
+        nested_seconds[source.name] = round(time.monotonic() - start, 3)
+        assert reference[0] == 0 and direct == nested == reference, (source, reference, direct, nested)
 
     image.write_bytes(b"wrong!")
     compare(image, exit_code=1)
     compare(out / "does-not-exist.knc", exit_code=1)
-    return {"name": "nested_kinalvm", "ok": True, "subjects": len(subjects) + len(parity)}
+    slowest = max(nested_seconds, key=nested_seconds.get)
+    print(f"[OK] Nested KinalVM parity, slowest {slowest} ({nested_seconds[slowest]:.3f}s)")
+    return {"name": "nested_kinalvm", "ok": True, "subjects": len(subjects) + len(parity),
+            "nested_seconds": nested_seconds}
 
 
 if __name__ == "__main__":

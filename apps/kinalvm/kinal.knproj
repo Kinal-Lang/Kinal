@@ -27,6 +27,7 @@ Project KinalVM
         {
             Backend = Native;
             Environment = Hosted;
+            Optimization = O2;
             Output = "../../out/kinalvm/kinalvm.exe";
         }
     }

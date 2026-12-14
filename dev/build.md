@@ -68,6 +68,10 @@ editing `VERSION`, regenerate it with `python -m infra.scripts.x.vm_metadata`;
 and selfhost VM build helpers also refresh it automatically. Distribution bundles
 include the matching canonical `VERSION` file.
 
+The Native interpreter profiles in `apps/kinalvm/kinal.knproj` and
+`apps/kinalvm/windows.knproj` use `Optimization = O2`. This optimizes the interpreter
+itself. The `vm` profile emits portable KNC with no Native optimization flags.
+
 See [releasing.md](releasing.md) for details.
 
 ## Selecting and Checking a C Toolchain

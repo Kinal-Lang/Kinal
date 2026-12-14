@@ -14,11 +14,11 @@ Project KinalVMDesktop
     Profile "windows"
     {
         Source { Entry = "windows/Main.kn"; Sets = ["vm", "surface"]; Mode = ReachableUnits; }
-        Build { Backend = Native; Environment = Hosted; Output = "../../out/kinalvm/kinalvm-desktop.exe"; }
+        Build { Backend = Native; Environment = Hosted; Optimization = O2; Output = "../../out/kinalvm/kinalvm-desktop.exe"; }
     }
     Profile "standalone"
     {
         Source { Entry = "windows/PackMain.kn"; Sets = ["vm", "surface"]; Mode = ReachableUnits; }
-        Build { Backend = Native; Environment = Hosted; Output = "../../out/kinalvm/kinalvm-standalone.exe"; }
+        Build { Backend = Native; Environment = Hosted; Optimization = O2; Output = "../../out/kinalvm/kinalvm-standalone.exe"; }
     }
 }
