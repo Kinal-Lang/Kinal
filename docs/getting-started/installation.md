@@ -156,7 +156,7 @@ The extension supports `.kn`, `.kinal`, and `.knproj`, plus **Kinal: New Project
 
 ## Building the self-hosted compiler
 
-To reproduce the 1.1.0 build, extract the Kinal 1.0.0 SDK for your host and follow the [build prerequisites](../../dev/build.md). From the 1.1.0 source tree, supply the directory containing `kinal` or `kinal.exe`.
+Extract the SDK for your host and follow the [build prerequisites](../../dev/build.md). Match the SDK to `SEED_TAG` in the source checkout’s `.github/workflows/ci.yml`. The development branch uses Kinal 1.1.0. To reproduce the tagged 1.1.0 release, use Kinal 1.0.0. From the source root, supply the directory containing `kinal` or `kinal.exe`.
 
 ```sh
 python x.py selfhost-bootstrap --stage0-bundle /path/to/extracted-sdk --max-stage 3

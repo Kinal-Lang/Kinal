@@ -107,7 +107,7 @@ The two backends share language analysis but have different runtime capabilities
 ## Repository Layout
 
     Kinal/
-    apps/  kinal/ kinal-lsp/ kinalvm/
+    apps/  kinal-selfhost/ kinal/ kinal-lsp/ kinalvm/
     libs/  runtime/ std/
     docs/  zh-CN/
     dev/
@@ -121,7 +121,7 @@ Compare stage0 and stage3 build time, startup time, and runtime on Windows with 
 
 ## Building from Source
 
-The self-hosted compiler lives in `apps/kinal-selfhost`. Use the [Kinal 1.0.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) for your host and the toolchain described in the build guide. Point `--stage0-bundle` to the extracted directory containing `kinal` or `kinal.exe`.
+The self-hosted compiler lives in `apps/kinal-selfhost`. Use the [Kinal 1.1.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) for your host and the toolchain described in the build guide. Point `--stage0-bundle` to the extracted directory containing `kinal` or `kinal.exe`.
 
     python x.py selfhost-bootstrap --stage0-bundle path/to/sdk --max-stage 3
 

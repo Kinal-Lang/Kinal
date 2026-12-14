@@ -1,6 +1,6 @@
 # Build Guide
 
-The 1.1 SDK builds from the pinned 1.0.0 release using `python x.py selfhost-bootstrap --stage0-bundle <sdk>`. The resulting public compiler is stage3. See the [release process](releasing.md) for convergence checks and packaging. The CMake and `x.py dist` commands below also support the C maintenance toolchain.
+The development branch builds from the pinned 1.1.0 SDK using `python x.py selfhost-bootstrap --stage0-bundle <sdk>`. The resulting public compiler is stage3. See the [release process](releasing.md) for convergence checks and packaging. The CMake and `x.py dist` commands below also support the C maintenance toolchain.
 
 ## Prerequisites
 
@@ -33,10 +33,10 @@ On an Intel Mac with Homebrew, run `python3 infra/scripts/install_macos_llvm.py`
 
 Use the same [Kinal-ThirdParty](https://github.com/Kinal-Lang/Kinal-ThirdParty) revision as the checkout step in `.github/workflows/ci.yml`. Place it next to the Kinal repository. The bootstrap uses the LLVM manifests, cJSON and CivetWeb from that directory and uses Zig to build target runtime objects.
 
-Download the ZIP and its `SHA256SUMS-<host>.txt` from the [pinned release](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0) into a directory such as `seed-download`. The following commands use Windows x64 as an example. Substitute your host tag and choose a destination that does not exist yet.
+Download the ZIP and its `SHA256SUMS-<host>.txt` from the [pinned release](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0) into a directory such as `seed-download`. The following commands use Windows x64 as an example. Substitute your host tag and choose a destination that does not exist yet.
 
 ```sh
-python -m infra.scripts.selfhost_release extract-seed seed-download v1.0.0 win-x64 out/selfhost/stage0-host
+python -m infra.scripts.selfhost_release extract-seed seed-download v1.1.0 win-x64 out/selfhost/stage0-host
 python x.py selfhost-bootstrap --stage0-bundle out/selfhost/stage0-host --max-stage 3
 ```
 

@@ -156,7 +156,7 @@ kinal build --lang zh hello.kn
 
 ## 从源码构建自举编译器
 
-要复现 1.1.0 构建，请解压同平台的 Kinal 1.0.0 SDK，按[构建指南](../../../dev/zh-CN/build.md)准备工具链，然后在 1.1.0 源码根目录执行以下命令。将路径替换为包含 `kinal` 或 `kinal.exe` 的目录。
+按[构建指南](../../../dev/zh-CN/build.md)准备工具链，解压同平台的 SDK。版本以当前源码中 `.github/workflows/ci.yml` 的 `SEED_TAG` 为准。开发分支使用 Kinal 1.1.0，复现 v1.1.0 标签的构建则使用 Kinal 1.0.0。在源码根目录执行以下命令，将路径替换为包含 `kinal` 或 `kinal.exe` 的目录。
 
 ```sh
 python x.py selfhost-bootstrap --stage0-bundle /path/to/extracted-sdk --max-stage 3

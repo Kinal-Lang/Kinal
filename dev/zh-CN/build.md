@@ -1,6 +1,6 @@
 # 构建指南
 
-1.1 SDK 以固定的 1.0.0 发行包为种子，使用 `python x.py selfhost-bootstrap --stage0-bundle <sdk>` 构建 stage3 编译器。收敛检查和打包步骤见[发行流程](releasing.md)。下文中的 CMake 和 `x.py dist` 命令也用于维护 C 工具链。
+开发分支以固定的 1.1.0 SDK 为自举起点，使用 `python x.py selfhost-bootstrap --stage0-bundle <sdk>` 构建 stage3 编译器。收敛检查和打包步骤见[发行流程](releasing.md)。下文中的 CMake 和 `x.py dist` 命令也用于维护 C 工具链。
 
 ## 前置依赖
 
@@ -30,10 +30,10 @@ zstd、libxml2）。共享库构建采用原子替换；链接失败会直接报
 
 在 Kinal 仓库旁检出 [Kinal-ThirdParty](https://github.com/Kinal-Lang/Kinal-ThirdParty)，提交号与 `.github/workflows/ci.yml` 的检出步骤保持一致。自举过程用到其中的 LLVM 清单、cJSON、CivetWeb，并通过 Zig 构建各目标平台的运行时对象。
 
-从[指定版本](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0)下载对应平台的 ZIP 和 `SHA256SUMS-<host>.txt`，放入 `seed-download` 目录。以下示例适用于 Windows x64。请按主机替换平台名，解压目标目录应尚未创建。
+从[指定版本](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0)下载对应平台的 ZIP 和 `SHA256SUMS-<host>.txt`，放入 `seed-download` 目录。以下示例适用于 Windows x64。请按主机替换平台名，解压目标目录应尚未创建。
 
 ```sh
-python -m infra.scripts.selfhost_release extract-seed seed-download v1.0.0 win-x64 out/selfhost/stage0-host
+python -m infra.scripts.selfhost_release extract-seed seed-download v1.1.0 win-x64 out/selfhost/stage0-host
 python x.py selfhost-bootstrap --stage0-bundle out/selfhost/stage0-host --max-stage 3
 ```
 

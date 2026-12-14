@@ -218,7 +218,7 @@ Kinal/
 
 ## 从源码构建
 
-自举编译器位于 `apps/kinal-selfhost`。按构建指南准备工具链并解压对应平台的 [Kinal 1.0.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.0.0)。将 `--stage0-bundle` 指向含有 `kinal` 或 `kinal.exe` 的目录。
+自举编译器位于 `apps/kinal-selfhost`。按构建指南准备工具链并解压对应平台的 [Kinal 1.1.0 SDK](https://github.com/Kinal-Lang/Kinal/releases/tag/v1.1.0)。将 `--stage0-bundle` 指向含有 `kinal` 或 `kinal.exe` 的目录。
 
 ```sh
 python x.py selfhost-bootstrap --stage0-bundle path/to/sdk --max-stage 3

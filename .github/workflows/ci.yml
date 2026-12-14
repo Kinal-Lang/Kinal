@@ -28,7 +28,7 @@ env:
   ZIG_VERSION: "0.15.2"
   PYTHON_VERSION: "3.12"
   PYTHONUTF8: "1"
-  SEED_TAG: v1.0.0
+  SEED_TAG: v1.1.0
 
 jobs:
   bootstrap:
