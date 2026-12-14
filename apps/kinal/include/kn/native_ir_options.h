@@ -11,11 +11,13 @@ static void kn_apply_ir_options(LLVMModuleRef module, const char *cpu, int fast_
     int native_cpu = cpu && !strcmp(cpu, "native");
     char *name = native_cpu ? LLVMGetHostCPUName() : NULL;
     char *features = native_cpu ? LLVMGetHostCPUFeatures() : NULL;
-    if (native_cpu) cpu = name;
+    // Some AArch64 hosts expose CPU features but report only "generic".
+    // Preserve the resolved model in exported IR for an explicit native build.
+    if (native_cpu) cpu = name && *name ? name : "generic";
     for (LLVMValueRef fn = LLVMGetFirstFunction(module); fn; fn = LLVMGetNextFunction(fn))
     {
         if (LLVMIsDeclaration(fn)) continue;
-        if (cpu && *cpu && strcmp(cpu, "generic"))
+        if (cpu && *cpu && (native_cpu || strcmp(cpu, "generic")))
             LLVMAddTargetDependentFunctionAttr(fn, "target-cpu", cpu);
         if (features && *features)
             LLVMAddTargetDependentFunctionAttr(fn, "target-features", features);

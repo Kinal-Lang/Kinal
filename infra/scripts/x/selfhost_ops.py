@@ -211,21 +211,28 @@ def package_selfhost_toolchain(stage0: Path, stage1: Path) -> None:
         if source_dir.is_dir():
             shutil.rmtree(source_dir)
 
-    linker_source = stage0_root / "linker"
-    if linker_source.is_dir():
-        shutil.copytree(linker_source, stage1_root / "linker", dirs_exist_ok=True)
-    write_selfhost_clang_wrapper(stage1_root)
-
-    # Archive and foreign-object linking use the same selected LLVM toolchain
-    # as the bridge.  These are native host tools; copying a target linker does
-    # not imply that a foreign executable can be executed on this host.
+    # The self-hosted seed may already contain Homebrew tools with mode
+    # 0555. Install each tool once, preferring the LLVM used by the bridge.
     llvm_bin = llvm_bin_dir(detect_llvm_dir())
+    names = ("llvm-ar", "llvm-lib", "lld-link", "ld64.lld", "llvm-strip", "llvm-profdata")
+    candidates = (llvm_bin / exe_name(name) for name in names)
+    tools = [tool for tool in candidates if tool.is_file()]
+    generated = [exe_name("clang"), *(tool.name for tool in tools)]
+    if not is_windows():
+        generated.append("ld.lld")
+    linker_source = stage0_root / "linker"
     linker_target = stage1_root / "linker"
+    if linker_target.exists():
+        if (linker_target.resolve() != stage1_root.resolve() / "linker"
+                or linker_source.resolve().is_relative_to(linker_target.resolve())):
+            raise SystemExit("Unsafe bootstrap linker directory")
+        shutil.rmtree(linker_target)
+    if linker_source.is_dir():
+        shutil.copytree(linker_source, linker_target, ignore=shutil.ignore_patterns(*generated))
     linker_target.mkdir(parents=True, exist_ok=True)
-    for name in ("llvm-ar", "llvm-lib", "lld-link", "ld64.lld", "llvm-strip", "llvm-profdata"):
-        tool = llvm_bin / exe_name(name)
-        if tool.is_file():
-            shutil.copy2(tool, linker_target / tool.name)
+    write_selfhost_clang_wrapper(stage1_root)
+    for tool in tools:
+        shutil.copy2(tool, linker_target / tool.name)
 
     # PIC shared artifacts and explicitly requested cross-target builds need
     # the platform ABI source/headers as well as prebuilt host leaves. Runtime

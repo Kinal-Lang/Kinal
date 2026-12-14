@@ -44,7 +44,14 @@ def copy_stage_support(source: Path, target: Path) -> None:
     for directory in ("bridge", "linker", "llvm", "runtime", "stdpkg"):
         candidate = source / directory
         if candidate.is_dir():
-            shutil.copytree(candidate, target / directory, dirs_exist_ok=True)
+            destination = target / directory
+            # A previous run can leave read-only Homebrew tools in linker/.
+            if directory == "linker" and destination.exists():
+                require(destination.resolve() == target.resolve() / directory
+                        and not candidate.resolve().is_relative_to(destination.resolve()),
+                        "unsafe stage linker directory")
+                shutil.rmtree(destination)
+            shutil.copytree(candidate, destination, dirs_exist_ok=True)
     for name in ("VERSION", "kinalvm", "kinalvm.exe"):
         candidate = source / name
         if candidate.is_file():

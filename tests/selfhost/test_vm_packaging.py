@@ -71,6 +71,14 @@ class VmPackagingTests(unittest.TestCase):
                 file = llvm / name
                 file.write_bytes(name.encode())
                 file.chmod(0o755)
+            # New seeds already bundle the archive tools. Homebrew's copies
+            # are executable but not writable, even by their owner.
+            seed_ar = source / "linker/llvm-ar"
+            seed_ar.write_bytes(b"old archive tool")
+            if sys.platform != "win32":
+                seed_ar.chmod(0o555)
+                (llvm / "llvm-ar").chmod(0o555)
+            (source / "linker/seed-only").write_bytes(b"keep")
             (bridge / "kn_selfhost_llvm.o").write_bytes(b"bridge")
             with (patch.object(selfhost_ops, "is_windows", return_value=False),
                   patch.object(selfhost_ops, "exe_name", side_effect=lambda name: name),
@@ -79,7 +87,10 @@ class VmPackagingTests(unittest.TestCase):
                   patch.object(selfhost_ops, "detect_llvm_dir", return_value=llvm),
                   patch.object(selfhost_ops, "llvm_bin_dir", return_value=llvm),
                   patch.object(selfhost_ops, "write_selfhost_clang_wrapper")):
-                selfhost_ops.package_selfhost_toolchain(source / "kinal", target / "kinal")
+                for _ in range(2):
+                    selfhost_ops.package_selfhost_toolchain(source / "kinal", target / "kinal")
+            self.assertEqual(seed_ar.read_bytes(), b"old archive tool")
+            self.assertEqual((target / "linker/seed-only").read_bytes(), b"keep")
             for name, contents in runtime_files.items():
                 self.assertEqual((target / "runtime" / name).read_bytes(), contents)
             for name in ("llvm-ar", "llvm-lib", "lld-link", "ld64.lld"):
@@ -100,7 +111,10 @@ class VmPackagingTests(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(path)
             target.mkdir()
-            bootstrap.copy_stage_support(source, target)
+            if sys.platform != "win32":
+                (source / "linker/llvm-ar").chmod(0o555)
+            for _ in range(2):
+                bootstrap.copy_stage_support(source, target)
             for path in ("runtime/src/kn_runtime.c", "runtime/include/kn/freestanding.h", "linker/llvm-ar"):
                 self.assertEqual((target / path).read_text(), path)
 

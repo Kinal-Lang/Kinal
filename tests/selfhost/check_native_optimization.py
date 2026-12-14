@@ -58,10 +58,13 @@ Static Function int Main() { IO.Console.PrintLine([int](Calc(3.0, 4.0))); Return
     assert "fmul fast" not in ir.read_text()
     build("-O0", "--fast-math", "--cpu=native", "--emit", "ir", "-o", ir)
     text = ir.read_text()
-    assert "fmul fast" in text and "target-cpu" in text
-    if platform.machine().lower() in ("amd64", "x86_64"):
-        build("-O2", "--cpu=znver4", "--emit", "ir", "-o", ir)
-        assert '"target-cpu"="znver4"' in ir.read_text()
+    assert "fmul fast" in text, [line for line in text.splitlines() if "fmul" in line][:4]
+    assert '"target-cpu"="' in text, [line for line in text.splitlines() if "attributes #" in line][:4]
+    arch = platform.machine().lower()
+    if arch in ("amd64", "x86_64", "aarch64", "arm64"):
+        model = "znver4" if arch in ("amd64", "x86_64") else "cortex-a76"
+        build("-O2", "--cpu=" + model, "--emit", "ir", "-o", ir)
+        assert f'"target-cpu"="{model}"' in ir.read_text()
     build("-O1", "--emit", "asm", "-o", out / "probe.s")
     build("-Os", "--emit", "obj", "-o", out / "probe.o")
     assert (out / "probe.s").stat().st_size and (out / "probe.o").stat().st_size
