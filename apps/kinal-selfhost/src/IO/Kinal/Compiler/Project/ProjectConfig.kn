@@ -256,6 +256,9 @@ Class ProjectConfig
     Public bool IsLegacy;
     Public string RootDirectory;
     Public string DefaultProfile;
+    Public string LspProfile;
+    Public list LspExtraSets;
+    Public bool StrictProjectScope;
     Public list PackageRoots;
     Public list OfficialPackageRoots;
     Public list PackagePins;
@@ -271,6 +274,8 @@ Class ProjectConfig
         This.RootDirectory = IO.Path.Directory(This.ManifestPath);
         If (IO.Text.IsEmpty(This.RootDirectory)) This.RootDirectory = ".";
         This.DefaultProfile = "";
+        This.LspProfile = "";
+        This.LspExtraSets = list.Create();
         This.PackageRoots = list.Create();
         This.OfficialPackageRoots = list.Create();
         This.PackagePins = list.Create();
@@ -452,7 +457,22 @@ Class ProjectConfig
         Return false;
     }
 
-    Public Safe Function list DiscoverSources(string profileName, list selected = null)
+    // Unsaved buffers use the same roots, globs, and ignore list as files
+    // found on disk. A buffer in a different workspace cannot opt itself in.
+    Private Safe Function void IncludeOverlays(list sources, ResolvedSourceSet sourceSet, list overlays)
+    {
+        If (overlays == null) Return;
+        For (int i = 0; i < overlays.Count(); i++)
+        {
+            string file = [string](overlays.Fetch(i));
+            If (sources.Contains(file) || This.IsWorkspaceIgnored(file)) Continue;
+            string ext = IO.Text.ToLower(IO.Path.Extension(file));
+            If ((ext == "kn" || ext == "kinal" || ext == "fx" || sourceSet.Files.Contains(file)) &&
+                sourceSet.ContainsPath(file)) This.AddUniqueSource(sources, file);
+        }
+    }
+
+    Public Safe Function list DiscoverSources(string profileName, list selected = null, list overlays = null)
     {
         list sources = list.Create();
         ProjectProfileConfig profile = This.FindProfile(profileName);
@@ -461,12 +481,14 @@ Class ProjectConfig
         int index = 0;
         While (index < selected.Count())
         {
-            This.DiscoverResolvedSourceSet(sources, [ResolvedSourceSet](selected.Fetch(index)));
+            ResolvedSourceSet sourceSet = [ResolvedSourceSet](selected.Fetch(index));
+            This.DiscoverResolvedSourceSet(sources, sourceSet);
+            This.IncludeOverlays(sources, sourceSet, overlays);
             index = index + 1;
         }
         string entry = This.ResolvePath(profile.Entry);
         If (This.FirstSourceSet == null && !IO.Text.IsEmpty(profile.Entry) &&
-            IO.File.Exists(entry))
+            (IO.File.Exists(entry) || (overlays != null && overlays.Contains(entry))))
         {
             This.AddUniqueSource(sources, entry);
             // Without explicit sets, discover beside the entry, then apply
@@ -476,7 +498,9 @@ Class ProjectConfig
                 SourceSetConfig implicitSet = New SourceSetConfig("");
                 implicitSet.RequireUnit = false;
                 implicitSet.Roots.Add(IO.Path.Directory(entry));
-                This.DiscoverSourceSet(sources, implicitSet);
+                ResolvedSourceSet resolved = New ResolvedSourceSet(This, implicitSet);
+                This.DiscoverResolvedSourceSet(sources, resolved);
+                This.IncludeOverlays(sources, resolved, overlays);
             }
         }
         Return sources;

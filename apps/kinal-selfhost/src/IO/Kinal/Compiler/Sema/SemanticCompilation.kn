@@ -1,6 +1,7 @@
 Unit IO.Kinal.Compiler.Sema.SemanticCompilation;
 
 Get IO.Text;
+Get IO.Collections;
 Get IO.Host;
 Get IO.Kinal.Compiler.Core.Diagnostics;
 Get IO.Kinal.Compiler.Core.CompileSession;
@@ -222,6 +223,9 @@ Enum PropertyUse { Read, Write, Update }
 
 Class SemanticCompilation
 {
+    // Empty for builds and project diagnostics. A single-document check
+    // still resolves all declarations, including overloads and type bounds.
+    Private string BodyPath;
     Public CompileSession Session;
     Public UnitSymbol FirstUnit;
     Private UnitSymbol LastUnit;
@@ -1109,7 +1113,8 @@ Class SemanticCompilation
             This.CheckExpression(syntax, parameter.DefaultValue);
             parameter = parameter.Next;
         }
-        This.CheckStatement(syntax, function.Body);
+        If (IO.Text.IsEmpty(This.BodyPath) || syntax.Source.Path == This.BodyPath)
+            This.CheckStatement(syntax, function.Body);
     }
 
     Public Safe Function void AddFunctionSymbol(FunctionSymbol function)
@@ -6750,7 +6755,7 @@ Class SemanticCompilation
         If (expression.Operator != TokenKind.Plus || child == null ||
             child.Kind != [int](ExpressionKind.Binary) || child.Operator != TokenKind.Plus)
             Return This.BindBinaryStep(syntax, function, scope, expression, null);
-        list pending = list.Create();
+        Var pending = New List<ExpressionNode>();
         ExpressionNode cursor = expression;
         While (cursor != null && cursor.Kind == [int](ExpressionKind.Binary) &&
                cursor.Operator == TokenKind.Plus)
@@ -6759,13 +6764,8 @@ Class SemanticCompilation
             cursor = cursor.Left;
         }
         HirExpression prefix = This.BindExpression(syntax, function, scope, cursor);
-        int index = pending.Count();
-        While (index > 0)
-        {
-            index = index - 1;
-            ExpressionNode site = [ExpressionNode](pending.Fetch(index));
-            prefix = This.BindBinaryStep(syntax, function, scope, site, prefix);
-        }
+        While (!pending.IsEmpty())
+            prefix = This.BindBinaryStep(syntax, function, scope, pending.Pop(), prefix);
         Return prefix;
     }
 
@@ -7559,7 +7559,8 @@ Class SemanticCompilation
             {
                 HirModule module = This.FindHirModule(function.UnitName);
                 SyntaxTree syntax = function.Syntax;
-                If (syntax != null && module != null)
+                If (syntax != null && module != null &&
+                    (IO.Text.IsEmpty(This.BodyPath) || syntax.Source.Path == This.BodyPath))
                 {
                     HirFunction body = function.IsLiteral ?
                         [HirFunction](This.BoundLiteralBodies.TryFetch(function.Name, null)) : null;
@@ -7571,6 +7572,12 @@ Class SemanticCompilation
             function = function.Next;
         }
         This.BoundLiteralBodies = null;
+    }
+
+    Public Safe Function bool AnalyzeDocument(string path)
+    {
+        This.BodyPath = path;
+        Return This.Analyze();
     }
 
     Public Safe Function bool Analyze()

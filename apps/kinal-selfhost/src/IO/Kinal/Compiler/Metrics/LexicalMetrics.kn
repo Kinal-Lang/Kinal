@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Metrics.LexicalMetrics;
 
+Get IO.Collections;
 Get IO.Text;
 Get IO.Kinal.Compiler.Metrics.Model;
 Get IO.Kinal.Compiler.Lex.Token;
@@ -39,8 +40,8 @@ Safe Function void FileLines(MetricFile file)
     int tokenRemaining = 0; int flags = 0;
     int blockStart = -1;
     bool blockComment = false; bool lineComment = false;
-    list tokens = file.Unit.Tokens;
-    Token token = tokens.Count() == 0 ? null : [Token](tokens.Fetch(0));
+    List<Token> tokens = file.Unit.Tokens;
+    Token token = tokens.Count() == 0 ? null : tokens[0];
     While (index < chars.Length())
     {
         char current = chars[index];
@@ -49,7 +50,7 @@ Safe Function void FileLines(MetricFile file)
             tokenRemaining = IO.Text.Length(token.Text);
             file.Tokens++;
             tokenIndex++;
-            token = tokenIndex < tokens.Count() ? [Token](tokens.Fetch(tokenIndex)) : null;
+            token = tokenIndex < tokens.Count() ? tokens[tokenIndex] : null;
         }
         If (tokenRemaining > 0) { flags = flags | 1; tokenRemaining--; }
         Else
@@ -88,13 +89,13 @@ Safe Function bool IsDelimiter(TokenKind kind)
         kind == TokenKind.Comma || kind == TokenKind.Semicolon || kind == TokenKind.Eof;
 }
 
-Safe Function int FirstToken(list tokens, int line, int column)
+Safe Function int FirstToken(List<Token> tokens, int line, int column)
 {
     int low = 0; int high = tokens.Count();
     While (low < high)
     {
         int mid = low + (high - low) / 2;
-        Token token = [Token](tokens.Fetch(mid));
+        Token token = tokens[mid];
         If (IO.Kinal.Compiler.Metrics.Model.Before(token.Line, token.Column, line, column)) low = mid + 1;
         Else high = mid;
     }
@@ -104,12 +105,12 @@ Safe Function int FirstToken(list tokens, int line, int column)
 Safe Function void FunctionTokens(MetricFunction function)
 {
     If (function.Kind == "initializer") Return;
-    list tokens = function.File.Unit.Tokens;
+    List<Token> tokens = function.File.Unit.Tokens;
     int index = FirstToken(tokens, function.StartLine, function.StartColumn);
     int lastLine = -1;
     While (index < tokens.Count())
     {
-        Token token = [Token](tokens.Fetch(index));
+        Token token = tokens[index];
         If (!IO.Kinal.Compiler.Metrics.Model.Before(token.Line, token.Column, function.EndLine, function.EndColumn)) Break;
         bool nested = false;
         int child = 0;

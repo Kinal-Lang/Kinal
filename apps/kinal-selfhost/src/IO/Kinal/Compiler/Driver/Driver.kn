@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Driver;
 
+Get IO.Collections;
 Get IO.Console;
 Get IO.Kinal.Compiler.Driver.CliOutput;
 Get IO.File;
@@ -968,7 +969,7 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
             While (tokenIndex < unit.Tokens.Count())
             {
                 lines.Add(IO.Kinal.Compiler.Lex.Token.MachineDump(
-                    [Token](unit.Tokens.Fetch(tokenIndex))));
+                    unit.Tokens[tokenIndex]));
                 tokenIndex = tokenIndex + 1;
             }
             sourceIndex = sourceIndex + 1;
@@ -1025,6 +1026,12 @@ Trusted Function int EmitBuildRequest(CompileSession session, SemanticCompilatio
         If (!emitted) IO.Kinal.Compiler.Driver.CliOutput.Line("native backend failed: " + backend.Error);
         backend.Dispose();
         If (!emitted) { linker.Cleanup(); Return 1; }
+        If (optimize && request.Mode == "build-ir" && !linker.FinishOptimizedIr(output))
+        {
+            IO.Kinal.Compiler.Driver.CliOutput.Line("failed to finalize optimized IR: " + output);
+            linker.Cleanup();
+            Return 1;
+        }
         request.CodegenMillis = IO.Time.GetTick() - codegenStarted;
         If (request.Trace) IO.Kinal.Compiler.Driver.CliOutput.Line("[Trace] codegen:ok");
         If (request.Mode == "build") objects.Add(backendOutput);
@@ -1705,11 +1712,11 @@ Safe Function int Run(string[] args)
         }
         SourceFile source = IO.Kinal.Compiler.Source.SourceFile.Load(input);
         list diagnostics = list.Create();
-        list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
+        List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
         int i = 0;
         While (i < tokens.Count())
         {
-            Token token = [Token](tokens.Fetch(i));
+            Token token = tokens[i];
             If (command == "lex") IO.Kinal.Compiler.Driver.CliOutput.Line(IO.Kinal.Compiler.Lex.Token.Dump(token));
             If (command == "tokens") IO.Kinal.Compiler.Driver.CliOutput.Line(IO.Kinal.Compiler.Lex.Token.MachineDump(token));
             i = i + 1;

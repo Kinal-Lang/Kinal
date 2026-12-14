@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Core.Diagnostics;
 
+Get IO.Collections;
 Get IO.Console;
 Get IO.Text;
 Get IO.File;
@@ -451,13 +452,13 @@ Safe Function string ColoredLine(string text, bool color)
     If (!color || text == "") Return text;
     SourceFile source = New SourceFile("<diagnostic>", text);
     list ignored = list.Create();
-    list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, ignored);
+    List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, ignored);
     string result = "";
     int position = 0;
     int index = 0;
     While (index < tokens.Count())
     {
-        Token token = [Token](tokens.Fetch(index));
+        Token token = tokens[index];
         If (token.Kind == TokenKind.Eof) Break;
         int start = token.Column - 1;
         If (start > position) result = result + IO.Text.Slice(text, position, start - position);

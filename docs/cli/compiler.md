@@ -180,6 +180,8 @@ kinal build main.kn -O2 --emit ir -o main.ll
 
 With no options the existing Native code generation path stays in effect. LTO defaults to off. Specifying CPU, fast math, PGO or an optimization report without a level selects O2. Strip alone leaves optimization unchanged. An explicit level also applies to IR, assembly and object output. With LTO, the level controls pre-link optimization. The linker may use a separate optimization policy, including level 2 for size modes. At O0 the compiler can still remove unreachable platform branches before LTO.
 
+When compiling Kinal source to optimized LLVM IR, the self-hosted compiler removes the leading Clang comment that names its temporary input file. This makes it possible to compare the saved files byte for byte across output directories. The LLVM source filename and instructions are preserved.
+
 A binary built for a specific CPU may use instructions unavailable on another machine. Choose a compatible baseline for distribution. Fast math is always opt-in, including at O3. Avoid it when code depends on exact IEEE floating-point behavior. The optimization level does not relax Kinal's type or bounds checks.
 
 A report covers compilation of a module and can be empty when there are no matching decisions. It does not include final linker passes. For `kinal run`, the selfhost driver writes `kinal-run.opt.yaml` in the current directory. For stable report names prefer a single source build with an explicit output. Use `--show-link` to inspect native tool arguments and `--time` to measure build phases.

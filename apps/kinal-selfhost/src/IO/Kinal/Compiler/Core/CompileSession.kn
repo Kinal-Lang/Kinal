@@ -1,5 +1,7 @@
 Unit IO.Kinal.Compiler.Core.CompileSession;
 
+Get IO.Collections;
+Get IO.Kinal.Compiler.Lex.Token;
 Get IO.File;
 Get IO.Path;
 Get IO.Text;
@@ -19,11 +21,11 @@ Get IO.Kinal.Compiler.Project.ProjectLoader;
 Class CompilationUnit
 {
     Public SourceFile Source;
-    Public list Tokens;
+    Public List<Token> Tokens;
     Public SyntaxTree Syntax;
     Public CompilationUnit Next;
 
-    Public Safe Constructor(SourceFile source, list tokens, SyntaxTree syntax)
+    Public Safe Constructor(SourceFile source, List<Token> tokens, SyntaxTree syntax)
     {
         This.Source = source;
         This.Tokens = tokens;
@@ -36,12 +38,12 @@ Class ProjectSourceProbe
 {
     Public string Path;
     Public SyntaxTree Syntax;
-    Public list Tokens;
+    Public List<Token> Tokens;
     Public list Diagnostics;
     Public bool Selected;
     Public ProjectSourceProbe Next;
 
-    Public Safe Constructor(string path, SyntaxTree syntax, list tokens, list diagnostics)
+    Public Safe Constructor(string path, SyntaxTree syntax, List<Token> tokens, list diagnostics)
     {
         This.Path = path;
         This.Syntax = syntax;
@@ -55,13 +57,13 @@ Class ProjectSourceProbe
 // Selection order is private to the worklist. Parsing still walks the original probe list.
 Class ProjectReachability
 {
-    Private dict ByUnit;
-    Private list Pending;
+    Private Dict<string, List<ProjectSourceProbe>> ByUnit;
+    Private List<ProjectSourceProbe> Pending;
 
     Public Safe Constructor(ProjectSourceProbe first)
     {
-        This.ByUnit = dict.Create();
-        This.Pending = list.Create();
+        This.ByUnit = New Dict<string, List<ProjectSourceProbe>>();
+        This.Pending = New List<ProjectSourceProbe>();
         ProjectSourceProbe probe = first;
         While (probe != null)
         {
@@ -69,11 +71,11 @@ Class ProjectReachability
             string name = probe.Syntax.UnitName;
             If (!IO.Text.IsEmpty(name))
             {
-                list files = [list](This.ByUnit.TryFetch(name, null));
+                List<ProjectSourceProbe> files = This.ByUnit.TryFetch(name, null);
                 If (files == null)
                 {
-                    files = list.Create();
-                    This.ByUnit.Set(name, files);
+                    files = New List<ProjectSourceProbe>(1);
+                    This.ByUnit[name] = files;
                 }
                 files.Add(probe);
             }
@@ -83,18 +85,14 @@ Class ProjectReachability
 
     Private Safe Function void SelectUnit(string name)
     {
-        list files = [list](This.ByUnit.TryFetch(name, null));
+        List<ProjectSourceProbe> files = This.ByUnit.TryFetch(name, null);
         If (files == null) Return;
         // Every file in an open Unit is selected together.
-        ProjectSourceProbe first = [ProjectSourceProbe](files.Fetch(0));
-        If (first.Selected) Return;
-        int index = 0;
-        While (index < files.Count())
+        If (files[0].Selected) Return;
+        Foreach (ProjectSourceProbe probe In files)
         {
-            ProjectSourceProbe probe = [ProjectSourceProbe](files.Fetch(index));
             probe.Selected = true;
             This.Pending.Add(probe);
-            index = index + 1;
         }
     }
 
@@ -112,9 +110,10 @@ Class ProjectReachability
     Public Safe Function void FollowImports()
     {
         int index = 0;
+        // Imports append to Pending during traversal. Read its current length.
         While (index < This.Pending.Count())
         {
-            ProjectSourceProbe source = [ProjectSourceProbe](This.Pending.Fetch(index));
+            ProjectSourceProbe source = This.Pending[index];
             ImportDecl import = source.Syntax.FirstImport;
             While (import != null)
             {
@@ -141,6 +140,7 @@ Class CompileSession
     Public ProjectConfig Project;
     Public ProjectProfileConfig Profile;
     Public list OfficialSources;
+    Public list PackageSources;
     Public TargetInfo Target;
     Public string RequestedTarget;
     Public string RequestedBackend;
@@ -148,7 +148,20 @@ Class CompileSession
     Public bool Trace;
     Public list SourcePaths;
     Private list SelectedSourceSets;
-    Public dict ProjectProbeCache;
+    Public Dict<string, ProjectSourceProbe> ProjectProbeCache;
+    // An editor can collect syntax diagnostics separately while it walks
+    // imports. It must publish those diagnostics before semantic analysis.
+    Public list RecoveryDiagnostics;
+    Public list OverlayPaths;
+
+    // Only explicitly supplied buffers can stand in for files that do not
+    // exist yet. Ordinary SourceManager.Load calls are never overlays.
+    Public Safe Function void Overlay(SourceFile source)
+    {
+        If (This.OverlayPaths == null) This.OverlayPaths = list.Create();
+        This.OverlayPaths.Add(source.Path);
+        This.Sources.Remember(source);
+    }
     Public CompilationUnit FirstUnit;
     Private bool TemplatesReady;
     Public Specializer Generics;
@@ -212,7 +225,7 @@ Class CompileSession
         This.FrontendMode = "";
         This.Trace = false;
         This.SourcePaths = list.Create();
-        This.ProjectProbeCache = dict.Create();
+        This.ProjectProbeCache = New Dict<string, ProjectSourceProbe>();
         This.FirstUnit = null;
         This.ParsedPaths = dict.Create();
         This.EntryUnitName = "";
@@ -242,7 +255,15 @@ Class CompileSession
 
     Public Safe Function bool LoadProject(string manifestPath, string profileName, string explicitEntry = "")
     {
-        This.Project = IO.Kinal.Compiler.Project.ProjectLoader.Load(manifestPath, This.Diagnostics);
+        ProjectConfig config = IO.Kinal.Compiler.Project.ProjectLoader.Load(manifestPath, This.Diagnostics);
+        Return This.ConfigureProject(config, profileName, explicitEntry);
+    }
+
+    // The editor can supply a parsed manifest with unsaved text and its
+    // own profile selection, while sharing the compiler's source graph.
+    Public Safe Function bool ConfigureProject(ProjectConfig config, string profileName, string explicitEntry = "")
+    {
+        This.Project = config;
         If (This.HasErrors()) Return false;
         This.Profile = This.Project.FindProfile(profileName);
         If (This.Profile == null)
@@ -275,7 +296,7 @@ Class CompileSession
         }
         If (This.HasErrors()) Return false;
         This.SelectedSourceSets = This.Project.ResolveSourceSets(This.Profile.Name);
-        This.SourcePaths = This.Project.DiscoverSources(This.Profile.Name, This.SelectedSourceSets);
+        This.SourcePaths = This.Project.DiscoverSources(This.Profile.Name, This.SelectedSourceSets, This.OverlayPaths);
         If (This.SourcePaths.Count() == 0)
         {
             This.ReportProject("No source files", "selected profile did not discover any Kinal sources");
@@ -400,7 +421,7 @@ Class CompileSession
         If (This.Trace && This.FrontendMode != "build-tokens")
             IO.Kinal.Compiler.Driver.CliOutput.Line("[Trace] parse:source");
         SourceFile source = This.Sources.Load(path);
-        If (!IO.File.Exists(source.Path))
+        If (!IO.File.Exists(source.Path) && (This.OverlayPaths == null || !This.OverlayPaths.Contains(source.Path)))
         {
             IO.Kinal.Compiler.Core.Diagnostics.Add(This.Diagnostics, source, "Source",
                 "Source file not found", source.Path, 1, 1, 1);
@@ -411,12 +432,13 @@ Class CompileSession
 
     Public Safe Function CompilationUnit ParseSource(SourceFile source)
     {
-        list tokens = null;
+        List<Token> tokens = null;
         SyntaxTree syntax = null;
-        ProjectSourceProbe probe = This.ProjectProbeCache.Contains(source.Path) ?
-            [ProjectSourceProbe](This.ProjectProbeCache.Fetch(source.Path)) : null;
+        ProjectSourceProbe probe = This.ProjectProbeCache.TryFetch(source.Path, null);
+        bool recover = This.RecoveryDiagnostics != null;
+        list issues = recover ? This.RecoveryDiagnostics : This.Diagnostics;
         If (This.FrontendMode != "build-tokens" && probe != null &&
-            !IO.Kinal.Compiler.Core.Diagnostics.HasAny(probe.Diagnostics))
+            (recover || !IO.Kinal.Compiler.Core.Diagnostics.HasAny(probe.Diagnostics)))
         {
             // Discovery and compilation share one immutable source snapshot.
             // Publish warnings only when the source actually participates.
@@ -425,16 +447,16 @@ Class CompileSession
             int index = 0;
             While (index < probe.Diagnostics.Count())
             {
-                This.Diagnostics.Add(probe.Diagnostics.Fetch(index));
+                issues.Add(probe.Diagnostics.Fetch(index));
                 index = index + 1;
             }
         }
         Else
         {
-            tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, This.Diagnostics);
-            If (This.HasErrors()) Return null;
+            tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, issues);
+            If (!recover && This.HasErrors()) Return null;
             syntax = This.FrontendMode == "build-tokens" ? New SyntaxTree(source, "") :
-                IO.Kinal.Compiler.Syntax.Parser.Build(source, tokens, This.Diagnostics, false, true);
+                IO.Kinal.Compiler.Syntax.Parser.Build(source, tokens, issues, recover, true);
         }
         If (This.Trace) IO.Kinal.Compiler.Core.Diagnostics.PrintAll(This.Diagnostics);
         If (syntax == null) Return null;
@@ -456,12 +478,12 @@ Class CompileSession
     Public Safe Function ProjectSourceProbe ProbeProjectSource(string path)
     {
         string canonical = IO.Kinal.Compiler.Source.SourcePath.Canonical(path);
-        If (This.ProjectProbeCache.Contains(canonical))
-            Return [ProjectSourceProbe](This.ProjectProbeCache.Fetch(canonical));
+        ProjectSourceProbe cached = This.ProjectProbeCache.TryFetch(canonical, null);
+        If (cached != null) Return cached;
         // Use the same BOM normalization and source identity as ParseFile.
         SourceFile source = This.Sources.Load(canonical);
         list diagnostics = list.Create();
-        list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
+        List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, diagnostics);
         SyntaxTree syntax = IO.Kinal.Compiler.Syntax.Parser.Build(
             source, tokens, diagnostics, true, true);
         // Recovery retains Unit/import relationships for erroneous files.
@@ -471,7 +493,7 @@ Class CompileSession
         ProjectSourceProbe probe = New ProjectSourceProbe(source.Path, syntax, tokens, diagnostics);
         // A compilation session sees an immutable source snapshot. Reuse the
         // same probe for validation, reachability, and dependency indexing.
-        This.ProjectProbeCache.Set(canonical, probe);
+        This.ProjectProbeCache[canonical] = probe;
         Return probe;
     }
 

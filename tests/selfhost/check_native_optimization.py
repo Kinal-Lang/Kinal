@@ -65,6 +65,15 @@ Static Function int Main() { IO.Console.PrintLine([int](Calc(3.0, 4.0))); Return
         model = "znver4" if arch in ("amd64", "x86_64") else "cortex-a76"
         build("-O2", "--cpu=" + model, "--emit", "ir", "-o", ir)
         assert f'"target-cpu"="{model}"' in ir.read_text()
+    # Generated IR must be reproducible across output locations. Compare
+    # the actual bytes, including line endings and the leading comments.
+    relocated = out / "other output" / "second.ll"
+    relocated.parent.mkdir(exist_ok=True)
+    for output in (ir, relocated):
+        build("-O2", "--emit", "ir", "-o", output)
+    assert ir.read_bytes() == relocated.read_bytes()
+    assert b'source_filename = "kinal.selfhost.output"' in ir.read_bytes()
+    assert b".backend.ll" not in ir.read_bytes()
     build("-O1", "--emit", "asm", "-o", out / "probe.s")
     build("-Os", "--emit", "obj", "-o", out / "probe.o")
     assert (out / "probe.s").stat().st_size and (out / "probe.o").stat().st_size

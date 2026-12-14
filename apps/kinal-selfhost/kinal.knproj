@@ -27,6 +27,7 @@ Project KinalSelfhost
         {
             Backend = Native;
             Environment = Hosted;
+            Optimization = O2;
             Output = "../../out/selfhost/stage1/kinal.exe";
         }
 

@@ -20,23 +20,30 @@ KINDS = ("list", "List<Token>", "Token[]")
 
 
 def variant(text, kind):
-    if kind == "list":
+    # Lexing and specialization produce List<Token>. Count the cost of
+    # materializing the cursor's chosen representation for each source.
+    if kind == "List<Token>":
         return text
-    # The lexer and specialization pipeline still supply a dynamic list.
-    # Include conversion in parse time, exactly as a cursor-only migration would.
-    init = ("New List<Token>(tokens.Count())" if kind == "List<Token>"
-            else "New Token[tokens.Count()]")
-    put = ("This.Tokens.Add([Token](tokens.Fetch(i)));" if kind == "List<Token>"
-           else "This.Tokens[i] = [Token](tokens.Fetch(i));")
+    if kind == "Token[]":
+        init, access = "tokens.ToArray()", "cursor.Tokens[index]"
+    elif kind == "list":
+        init = ("list.Create();\n"
+                "        For (int i = 0; i < tokens.Count(); i++) This.Tokens.Add(tokens[i])")
+        access = "[Token](cursor.Tokens.Fetch(index))"
+    else:
+        raise ValueError(f"Unknown cursor storage {kind}")
+    # The shared angle matcher still takes the original typed list.
     for old, new in [
-        ("Get IO.Text;", "Get IO.Text;\nGet IO.Collections;"),
-        ("Public list Tokens;", f"Public {kind} Tokens;"),
-        ("This.Tokens = tokens;", f"This.Tokens = {init};\n"
-         f"        For (int i = 0; i < tokens.Count(); i++) {put}"),
-        ("Return [Token](cursor.Tokens.Fetch(index));", "Return cursor.Tokens[index];"),
+        ("Public List<Token> Tokens;\n    Public list AddressedNames;",
+         f"Public {kind} Tokens;\n    Public List<Token> Original;\n    Public list AddressedNames;"),
+        ("This.Tokens = tokens;\n        This.TokenCount",
+         f"This.Original = tokens;\n        This.Tokens = {init};\n        This.TokenCount"),
+        ("cursor.Tokens, cursor.Position, TokenKind.Less", "cursor.Original, cursor.Position, TokenKind.Less"),
+        ("cursor.Tokens, index, TokenKind.Less", "cursor.Original, index, TokenKind.Less"),
+        ("Return cursor.Tokens[index];", f"Return {access};"),
     ]:
-        if old not in text:
-            raise ValueError(f"ParseCursor has changed, missing {old!r}")
+        if text.count(old) != 1:
+            raise ValueError(f"ParseCursor has changed, expected one {old!r}")
         text = text.replace(old, new, 1)
     return text
 
@@ -87,7 +94,8 @@ def compare(compiler, out, samples, work):
         rng.shuffle(order)
         for kind, level in order:
             profile, elapsed = run(tools[kind, level], "build", "--project", PROJECT,
-                                   "--profile", "stage1", "--emit", "check", "--time")
+                                   "--profile", "stage1", "--emit", "check", "--time",
+                                   "-o", work / "sample.kcheck")
             values = {k: int(v) for k, v in re.findall(r"\[Profile\] (\w+): (\d+) ms", profile)}
             if not {"parse", "sema", "total"} <= values.keys():
                 raise ValueError(profile[:500])

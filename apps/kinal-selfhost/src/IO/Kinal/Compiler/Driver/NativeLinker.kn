@@ -9,6 +9,7 @@ Get IO.Host;
 Get IO.Path;
 Get IO.Text;
 Get IO.Kinal.Runtime;
+Get IO.Kinal.Runtime.Native;
 Get IO.Kinal.Compiler.Core.CompileSession;
 Get IO.Kinal.Compiler.Core.TargetInfo;
 Get IO.Kinal.Compiler.Project.ProjectConfig;
@@ -169,6 +170,28 @@ Class NativeLinker
             IO.Kinal.Compiler.Driver.CliOutput.Line("[Optimization] -" + This.Profile.EffectiveOptimization() +
                 " LTO=" + This.Profile.LTO + " report=" + report);
         }
+    }
+
+    // Clang derives its leading ModuleID comment from the input path. For
+    // compiler-generated IR this names a temporary .backend.ll next to -o.
+    // Leave source_filename and every instruction byte unchanged.
+    Public Trusted Function bool FinishOptimizedIr(string path)
+    {
+        u64 size = 0;
+        byte* bytes = IO.Kinal.Runtime.Native.FileReadAllBytes(path, &size);
+        If (bytes == null) Return false;
+        string prefix = "; ModuleID = '";
+        u64 count = [u64](IO.Text.Length(prefix));
+        bool ok = size > 0;
+        If (size > count && IO.Kinal.Runtime.Native.MemoryCompare(bytes, [byte*](prefix), count) == 0)
+        {
+            While (count < size && bytes[count] != [byte](10)) count++;
+            count++;
+            ok = count < size &&
+                IO.Kinal.Runtime.Native.FileWriteAllBytes(path, bytes + count, size - count) != 0;
+        }
+        IO.Kinal.Runtime.Native.HeapFree(bytes);
+        Return ok;
     }
 
     Public Trusted Function int CompileIntermediate(string input, string output, string mode)

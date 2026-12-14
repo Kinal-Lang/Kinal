@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Lex.Lexer;
 
+Get IO.Collections;
 Get IO.Text;
 Get IO.Kinal.Runtime.Native;
 Get IO.Kinal.Compiler.Core.Diagnostics;
@@ -607,9 +608,9 @@ Safe Function Token NextToken(LexerState state, list diagnostics)
     Return token;
 }
 
-Safe Function list ReadTokenList(LexerState state, list diagnostics)
+Safe Function List<Token> ReadTokenList(LexerState state, list diagnostics)
 {
-    list tokens = list.Create();
+    List<Token> tokens = New List<Token>();
     While (true)
     {
         Token token = NextToken(state, diagnostics);
@@ -619,7 +620,7 @@ Safe Function list ReadTokenList(LexerState state, list diagnostics)
     Return tokens;
 }
 
-Safe Function list Tokenize(SourceFile source, list diagnostics)
+Safe Function List<Token> Tokenize(SourceFile source, list diagnostics)
 {
     Return ReadTokenList(StartTokenStream(source), diagnostics);
 }

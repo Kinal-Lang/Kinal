@@ -94,6 +94,8 @@ Class MetaDecl
 
 Class ParameterDecl
 {
+    Public int Line;
+    Public int Column;
     Public string Name;
     Public string TypeName;
     Public TypeReference TypeSyntax;

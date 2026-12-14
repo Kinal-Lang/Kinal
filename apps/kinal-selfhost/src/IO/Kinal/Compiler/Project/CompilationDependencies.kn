@@ -69,6 +69,7 @@ Safe Function void PrepareProjectDependencies(CompileSession session,
         Return;
     }
     session.OfficialSources = catalog.OfficialSources;
+    session.PackageSources = catalog.Sources;
     If (!session.IsFreestanding()) LoadCatalogRuntimeSources(session, catalog);
     If (!session.HasErrors())
     {
@@ -78,5 +79,5 @@ Safe Function void PrepareProjectDependencies(CompileSession session,
     // Only selected CompilationUnits must survive into Sema/codegen. Keeping
     // every discovery token stream alive makes later GC work scale with the
     // entire installed library, including sources this build never uses.
-    session.ProjectProbeCache = dict.Create();
+    session.ProjectProbeCache.Clear();
 }

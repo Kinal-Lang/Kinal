@@ -19,9 +19,9 @@ Class ProjectReader
     Private Token Current;
     Private list ProjectDiagnostics;
 
-    Public Safe Constructor(string manifestPath, list diagnostics)
+    Public Safe Constructor(string manifestPath, list diagnostics, SourceFile overlay = null)
     {
-        This.Source = IO.Kinal.Compiler.Source.SourceFile.Load(manifestPath);
+        This.Source = overlay == null ? IO.Kinal.Compiler.Source.SourceFile.Load(manifestPath) : overlay;
         This.Diagnostics = diagnostics;
         This.Lexer = IO.Kinal.Compiler.Lex.Lexer.StartTokenStream(This.Source);
         This.Current = IO.Kinal.Compiler.Lex.Lexer.NextToken(This.Lexer, diagnostics);
@@ -235,7 +235,7 @@ Class ProjectReader
             "Workspace body is not closed");
     }
 
-    Public Safe Function void ReadLsp()
+    Public Safe Function void ReadLsp(ProjectConfig project)
     {
         If (!This.ExpectKind(TokenKind.LeftBrace, "Expected '{'",
                              "Lsp body is missing")) Return;
@@ -243,10 +243,10 @@ Class ProjectReader
         {
             string field = IO.Text.ToLower(This.Text());
             This.Advance();
-            If (field == "profile") This.ReadScalarAssignment();
-            ElseIf (field == "extrasets") This.ReadListAssignment();
+            If (field == "profile") project.LspProfile = This.ReadScalarAssignment();
+            ElseIf (field == "extrasets") project.LspExtraSets = This.ReadListAssignment();
             ElseIf (field == "strictprojectscope")
-                This.ReadBooleanAssignment("Lsp.StrictProjectScope");
+                project.StrictProjectScope = This.ReadBooleanAssignment("Lsp.StrictProjectScope");
             Else This.RejectUnknownField("Lsp", field);
         }
         This.ExpectKind(TokenKind.RightBrace, "Expected '}'",
@@ -402,7 +402,7 @@ Class ProjectReader
             ElseIf (field == "packages")
                 This.ReadPackages(project.PackageRoots, project.OfficialPackageRoots, project.PackagePins);
             ElseIf (field == "workspace") This.ReadWorkspace(project);
-            ElseIf (field == "lsp") This.ReadLsp();
+            ElseIf (field == "lsp") This.ReadLsp(project);
             Else This.RejectUnknownField("Project", field);
         }
         This.ExpectKind(TokenKind.RightBrace, "Expected '}'", "Project body is not closed");

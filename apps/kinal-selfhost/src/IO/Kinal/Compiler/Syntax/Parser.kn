@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Syntax.Parser;
 
+Get IO.Collections;
 Get IO.Text;
 Get IO.Kinal.Compiler.Core.Diagnostics;
 Get IO.Kinal.Compiler.Source.SourceFile;
@@ -12,7 +13,7 @@ Get IO.Kinal.Compiler.Syntax.Nodes;
 
 Class ParseCursor
 {
-    Public list Tokens;
+    Public List<Token> Tokens;
     Public list AddressedNames;
     Public int TokenCount;
     Public int Position;
@@ -20,13 +21,16 @@ Class ParseCursor
     Public list Diagnostics;
     Public int StatementDepth;
     Public bool ReportBadLiterals;
+    // The editor parses source declarations before specialization, including
+    // generic local types. Keep ordinary compiler parsing unchanged.
+    Public bool TemplateSyntax;
     Public bool SawStatementDepthLimit;
     Public int PackageLiteralDepth;
     Public int BlockLiteralDepth;
     Public int NextAnonymousFunctionId;
     Public int NextBlockId;
 
-    Public Safe Constructor(list tokens, SourceFile source, list diagnostics)
+    Public Safe Constructor(List<Token> tokens, SourceFile source, list diagnostics)
     {
         This.Tokens = tokens;
         This.TokenCount = tokens.Count();
@@ -44,25 +48,25 @@ Class ParseCursor
 
 Class UnsafeAliasRule
 {
-    Public list SourceTokens;
-    Public list TargetTokens;
+    Public List<Token> SourceTokens;
+    Public List<Token> TargetTokens;
     Public UnsafeAliasRule Next;
 
     Public Safe Constructor()
     {
-        This.SourceTokens = list.Create();
-        This.TargetTokens = list.Create();
+        This.SourceTokens = New List<Token>();
+        This.TargetTokens = New List<Token>();
         This.Next = null;
     }
 
-    Public Safe Function bool Matches(list tokens, int position)
+    Public Safe Function bool Matches(List<Token> tokens, int position)
     {
         If (position + This.SourceTokens.Count() > tokens.Count()) Return false;
         int i = 0;
         While (i < This.SourceTokens.Count())
         {
-            Token expected = [Token](This.SourceTokens.Fetch(i));
-            Token actual = [Token](tokens.Fetch(position + i));
+            Token expected = This.SourceTokens[i];
+            Token actual = tokens[position + i];
             If (IO.Kinal.Compiler.Lex.Token.Kind(expected) !=
                     IO.Kinal.Compiler.Lex.Token.Kind(actual) ||
                 IO.Kinal.Compiler.Lex.Token.Text(expected) !=
@@ -75,11 +79,11 @@ Class UnsafeAliasRule
 
 Class PreparedTokenStream
 {
-    Public list Tokens;
+    Public List<Token> Tokens;
     Public bool HasUnsafeAlias;
     Public bool HasPreparationError;
 
-    Public Safe Constructor(list tokens, bool hasUnsafeAlias, bool hasPreparationError)
+    Public Safe Constructor(List<Token> tokens, bool hasUnsafeAlias, bool hasPreparationError)
     {
         This.Tokens = tokens;
         This.HasUnsafeAlias = hasUnsafeAlias;
@@ -87,13 +91,13 @@ Class PreparedTokenStream
     }
 }
 
-Safe Function Token ListTokenAt(list tokens, int index)
+Safe Function Token ListTokenAt(List<Token> tokens, int index)
 {
     If (index < 0 || index >= tokens.Count()) Return null;
-    Return [Token](tokens.Fetch(index));
+    Return tokens[index];
 }
 
-Safe Function TokenKind ListTokenKindAt(list tokens, int index)
+Safe Function TokenKind ListTokenKindAt(List<Token> tokens, int index)
 {
     Return IO.Kinal.Compiler.Lex.Token.Kind(ListTokenAt(tokens, index));
 }
@@ -204,7 +208,7 @@ Safe Function bool CanUseUnsafeAliasTarget(TokenKind kind, bool allowTokens)
     Return allowTokens && IsUnsafeAliasOperatorOrPunctuation(kind);
 }
 
-Safe Function bool IsUnsafeAliasTerminator(list tokens, int position)
+Safe Function bool IsUnsafeAliasTerminator(List<Token> tokens, int position)
 {
     If (ListTokenKindAt(tokens, position) != TokenKind.Semicolon) Return false;
     If (position + 1 >= tokens.Count()) Return true;
@@ -213,7 +217,7 @@ Safe Function bool IsUnsafeAliasTerminator(list tokens, int position)
         IO.Kinal.Compiler.Lex.Token.Line(ListTokenAt(tokens, position));
 }
 
-Safe Function PreparedTokenStream PrepareTokens(SourceFile source, list tokens, list diagnostics)
+Safe Function PreparedTokenStream PrepareTokens(SourceFile source, List<Token> tokens, list diagnostics)
 {
     UnsafeAliasRule firstRule = null;
     bool hasUnsafeAlias = false;
@@ -340,7 +344,7 @@ Safe Function PreparedTokenStream PrepareTokens(SourceFile source, list tokens, 
     }
 
     If (!hasUnsafeAlias) Return New PreparedTokenStream(tokens, false, false);
-    list prepared = list.Create();
+    List<Token> prepared = New List<Token>(tokens.Count() - position);
     While (position < tokens.Count())
     {
         UnsafeAliasRule match = firstRule;
@@ -356,7 +360,7 @@ Safe Function PreparedTokenStream PrepareTokens(SourceFile source, list tokens, 
         int targetIndex = 0;
         While (targetIndex < match.TargetTokens.Count())
         {
-            Token targetToken = [Token](match.TargetTokens.Fetch(targetIndex));
+            Token targetToken = match.TargetTokens[targetIndex];
             prepared.Add(IO.Kinal.Compiler.Lex.Token.Create(
                 IO.Kinal.Compiler.Lex.Token.Kind(targetToken),
                 IO.Kinal.Compiler.Lex.Token.Text(targetToken),
@@ -375,7 +379,7 @@ Safe Function PreparedTokenStream PrepareTokens(SourceFile source, list tokens, 
 Safe Function Token RawAt(ParseCursor cursor, int index)
 {
     If (index < 0 || index >= cursor.TokenCount) Return null;
-    Return [Token](cursor.Tokens.Fetch(index));
+    Return cursor.Tokens[index];
 }
 
 Safe Function TokenKind KindAt(ParseCursor cursor, int index)
@@ -841,7 +845,7 @@ Safe Function bool IsGlobalStart(TokenKind kind)
            kind == TokenKind.Less || IsPrimitiveTypeToken(kind);
 }
 
-Safe Function bool Validate(SourceFile source, list tokens, list diagnostics)
+Safe Function bool Validate(SourceFile source, List<Token> tokens, list diagnostics)
 {
     Return Build(source, tokens, diagnostics) != null;
 }
@@ -924,7 +928,11 @@ Safe Function ExpressionNode NewExpression(int kind, Token token)
 Safe Function bool StartsExpansion(ParseCursor cursor)
 {
     If (!IsContextual(cursor, "Expand")) Return false;
-    TokenKind next = KindAt(cursor, cursor.Position + 1);
+    Return ExpansionOperand(KindAt(cursor, cursor.Position + 1));
+}
+
+Safe Function bool ExpansionOperand(TokenKind next)
+{
     Return next == TokenKind.Identifier || next == TokenKind.KwThis || next == TokenKind.KwBase ||
         next == TokenKind.KwNew || next == TokenKind.KwAwait || next == TokenKind.KwDefault ||
         next == TokenKind.LeftBrace || next == TokenKind.Number || next == TokenKind.String ||
@@ -1528,7 +1536,7 @@ Safe Function ExpressionNode ParseFormattedFragment(ParseCursor cursor, LexerSta
     state.Line = token.Line;
     state.Column = token.Column + start;
     // The expression parser diagnoses malformed literals as it consumes them.
-    list tokens = IO.Kinal.Compiler.Lex.Lexer.ReadTokenList(state, null);
+    List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.ReadTokenList(state, null);
     ParseCursor fragment = New ParseCursor(tokens, cursor.Source, cursor.Diagnostics);
     fragment.AddressedNames = cursor.AddressedNames;
     fragment.ReportBadLiterals = true;
@@ -2061,7 +2069,8 @@ Safe Function int FindDeclarationName(ParseCursor cursor, bool allowContextualNa
     Else
     {
         bool validStart = firstKind == TokenKind.Identifier ||
-            IsPrimitiveTypeToken(firstKind);
+            (cursor.TemplateSyntax && firstKind == TokenKind.KwFunction &&
+             KindAt(cursor, index + 1) == TokenKind.Less) || IsPrimitiveTypeToken(firstKind);
         If (!validStart) Return -1;
         index = index + 1;
         While (KindAt(cursor, index) == TokenKind.Dot)
@@ -2070,18 +2079,13 @@ Safe Function int FindDeclarationName(ParseCursor cursor, bool allowContextualNa
             index = index + 2;
         }
         If (KindAt(cursor, index) == TokenKind.Less &&
-            (JoinTokenText(cursor, cursor.Position, index) == "IO . Async . Task" ||
+            (cursor.TemplateSyntax || JoinTokenText(cursor, cursor.Position, index) == "IO . Async . Task" ||
              RawAt(cursor,cursor.Position).Text == "Function"))
         {
-            int depth = 1;
-            index++;
-            While (index < cursor.TokenCount && depth > 0)
-            {
-                If (KindAt(cursor, index) == TokenKind.Less) depth++;
-                ElseIf (KindAt(cursor, index) == TokenKind.Greater) depth--;
-                index++;
-            }
-            If (depth != 0) Return -1;
+            int close = IO.Kinal.Compiler.Syntax.Specialization.Close(
+                cursor.Tokens, index, TokenKind.Less, TokenKind.Greater);
+            If (close < 0) Return -1;
+            index = close + 1;
         }
     }
     While (KindAt(cursor, index) == TokenKind.Star) index = index + 1;
@@ -3078,6 +3082,8 @@ Safe Function void ReadParameters(ParseCursor cursor, FunctionDecl function)
             If (nameIndex + 1 < declarationEnd)
                 typeName = typeName + " " + JoinTokenText(cursor, nameIndex + 1, declarationEnd);
             ParameterDecl parameter = New ParameterDecl(name, typeName);
+            parameter.Line = RawAt(cursor, nameIndex).Line;
+            parameter.Column = RawAt(cursor, nameIndex).Column;
             parameter.TypeSyntax = ReadTypeReference(cursor, start, nameIndex);
             parameter.TypeSyntax = ReadLegacyTypeReference(cursor, parameter.TypeSyntax, nameIndex + 1, declarationEnd);
             If (hasDefault)
@@ -3135,6 +3141,8 @@ Safe Function void ReadMetaParameters(ParseCursor cursor, MetaDecl meta)
                 typeName = typeName + " " +
                     JoinTokenText(cursor, nameIndex + 1, declarationEnd);
             ParameterDecl parameter = New ParameterDecl(name, typeName);
+            parameter.Line = RawAt(cursor, nameIndex).Line;
+            parameter.Column = RawAt(cursor, nameIndex).Column;
             If (hasDefault)
             {
                 cursor.Position = declarationEnd + 1;
@@ -3386,12 +3394,18 @@ Safe Function void ReadAliasDeclaration(ParseCursor cursor, SyntaxTree tree)
     tree.AddImport(alias);
 }
 
-Safe Function SyntaxTree Build(SourceFile source, list tokens, list diagnostics,
-                              bool allowRecovery = false, bool defer = false)
+Safe Function SyntaxTree Build(SourceFile source, List<Token> tokens, list diagnostics,
+                              bool allowRecovery = false, bool defer = false,
+                              bool templateSyntax = false)
 {
     int errorsBefore = IO.Kinal.Compiler.Core.Diagnostics.ErrorCount(diagnostics);
     PreparedTokenStream prepared = PrepareTokens(source, tokens, diagnostics);
-    ParseCursor cursor = New ParseCursor(prepared.Tokens, source, diagnostics);
+    // Editor trees retain declared generic parameters, but still share
+    // the specializer's distinction between nested angles and shifts.
+    List<Token> input = templateSyntax ?
+        IO.Kinal.Compiler.Syntax.Specialization.Angles(prepared.Tokens) : prepared.Tokens;
+    ParseCursor cursor = New ParseCursor(input, source, diagnostics);
+    cursor.TemplateSyntax = templateSyntax;
     string unitName = "";
     If (prepared.HasPreparationError && !IsEnd(cursor))
     {
@@ -3583,6 +3597,8 @@ Safe Function SyntaxTree Build(SourceFile source, list tokens, list diagnostics,
         Advance(cursor);
         TypeDecl type = New TypeDecl(typeKind, typeName,
             IO.Kinal.Compiler.Lex.Token.Line(typeNameToken), IO.Kinal.Compiler.Lex.Token.Column(typeNameToken));
+        If (templateSyntax && CurrentKind(cursor) == TokenKind.Less)
+            SkipBalancedUnchecked(cursor, TokenKind.Less, TokenKind.Greater);
         If (typeKind == TokenKind.KwClass &&
             Match(cursor, TokenKind.KwBy))
         {

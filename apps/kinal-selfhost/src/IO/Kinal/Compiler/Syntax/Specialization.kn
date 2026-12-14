@@ -1,5 +1,6 @@
 Unit IO.Kinal.Compiler.Syntax.Specialization;
 
+Get IO.Collections;
 Get IO.Text;
 Get IO.Kinal.Compiler.Core.Diagnostics;
 Get IO.Kinal.Compiler.Source.SourceFile;
@@ -11,13 +12,12 @@ Get IO.Kinal.Compiler.Lex.TokenKind;
 // Nominal templates are token trees, not source strings. Substitution retains
 // declaration locations and sends the resulting declarations through normal
 // parsing, visibility, layout, GC and backend checks.
-Safe Function Token At(list tokens, int i)
+Safe Function Token At(List<Token> tokens, int i)
 {
-    If (i < 0 || i >= tokens.Count()) Return null;
-    Return [Token](tokens.Fetch(i));
+    Return tokens.TryFetch(i, null);
 }
 
-Safe Function TokenKind K(list tokens, int i)
+Safe Function TokenKind K(List<Token> tokens, int i)
 {
     Token t = At(tokens,i);
     Return t == null ? TokenKind.Eof : t.Kind;
@@ -28,7 +28,7 @@ Safe Function bool IsName(TokenKind k)
     Return k == TokenKind.Identifier || k == TokenKind.KwSet;
 }
 
-Safe Function bool CallableTypeAt(list tokens, int index)
+Safe Function bool CallableTypeAt(List<Token> tokens, int index)
 {
     If (K(tokens,index) != TokenKind.KwFunction || K(tokens,index+1) != TokenKind.Less) Return false;
     int depth = 1;
@@ -53,7 +53,7 @@ Safe Function bool AngleBoundary(TokenKind k)
         k == TokenKind.GreaterEqual || k == TokenKind.Eof;
 }
 
-Safe Function bool Candidate(list tokens)
+Safe Function bool Candidate(List<Token> tokens)
 {
     If (tokens == null) Return false;
     For (int i = 1; i < tokens.Count(); i++)
@@ -71,7 +71,7 @@ Safe Function bool Candidate(list tokens)
     Return false;
 }
 
-Safe Function int Close(list tokens, int open, TokenKind left, TokenKind right)
+Safe Function int Close(List<Token> tokens, int open, TokenKind left, TokenKind right)
 {
     int level = 1;
     int parens = 0;
@@ -100,9 +100,9 @@ Safe Function int Close(list tokens, int open, TokenKind left, TokenKind right)
 
 // Split shifts only inside a balanced type application. An arithmetic
 // expression such as n >> 1 must retain its original token.
-Safe Function list Angles(list tokens)
+Safe Function List<Token> Angles(List<Token> tokens)
 {
-    list result = list.Create();
+    List<Token> result = New List<Token>(tokens.Count());
     For (int i = 0; i < tokens.Count(); i++)
     {
         Token t = At(tokens,i);
@@ -178,7 +178,7 @@ Safe Function bool Modifier(TokenKind k)
         k == TokenKind.KwOverride || k == TokenKind.KwDelegate;
 }
 
-Safe Function TemplateHeader Header(list tokens, int start, int depth)
+Safe Function TemplateHeader Header(List<Token> tokens, int start, int depth)
 {
     If (K(tokens,start-1) == TokenKind.Dot) Return null;
     int i = start;
@@ -263,9 +263,9 @@ Class TemplateType
 {
     Public string Name;
     Public list Children;
-    Public list Spelling;
+    Public List<Token> Spelling;
 
-    Public Safe Constructor(string name, list spelling)
+    Public Safe Constructor(string name, List<Token> spelling)
     {
         This.Name = name;
         This.Spelling = spelling;
@@ -306,15 +306,15 @@ Class TypeRequest
     Public string NominalUnit;
     Public dict Owners;
     Public string Symbol;
-    Public list Arguments;
+    Public List<List<Token>> Arguments;
 }
 
 Class TemplateFile
 {
     Public SourceFile Source;
     Public SyntaxTree HeaderSyntax;
-    Public list Tokens;
-    Public list Expanded;
+    Public List<Token> Tokens;
+    Public List<Token> Expanded;
     Public TemplateFile Next;
 }
 
@@ -376,7 +376,7 @@ Class Specializer
             message,t.Line,t.Column,1);
     }
 
-    Public Safe Function void IndexNames(SyntaxTree syntax, list tokens)
+    Public Safe Function void IndexNames(SyntaxTree syntax, List<Token> tokens)
     {
         int depth = 0;
         For (int i = 0; i+1 < tokens.Count(); i++)
@@ -404,7 +404,7 @@ Class Specializer
         Return null;
     }
 
-    Private Safe Function string NominalOwner(list tokens, int index)
+    Private Safe Function string NominalOwner(List<Token> tokens, int index)
     {
         If (!This.Nominals.Contains(At(tokens,index).Text)) Return null;
         If (K(tokens,index-1) != TokenKind.Dot) Return This.TypeUnit(At(tokens,index).Text);
@@ -417,7 +417,7 @@ Class Specializer
 
     // A nominal argument's identity includes its declaring Unit even when
     // the caller writes a short name. Preserve the caller's scope on emission.
-    Private Safe Function list CanonicalArgument(list argument)
+    Private Safe Function List<Token> CanonicalArgument(List<Token> argument)
     {
         If (argument.Count() == 0 || !IsName(K(argument,0))) Return argument;
         string root = At(argument,0).Text;
@@ -434,12 +434,12 @@ Class Specializer
             If (IO.Text.IsEmpty(unit)) Return argument;
             prefix = unit + "." + root;
         }
-        list result = This.Shape(prefix).Spelling;
-        For (int i = 1; i < argument.Count(); i++) result.Add(argument.Fetch(i));
+        List<Token> result = This.Shape(prefix).Spelling;
+        For (int i = 1; i < argument.Count(); i++) result.Add(argument[i]);
         Return result;
     }
 
-    Public Safe Function void Include(SourceFile source, list tokens, SyntaxTree syntax)
+    Public Safe Function void Include(SourceFile source, List<Token> tokens, SyntaxTree syntax)
     {
         TemplateFile file = New TemplateFile();
         file.Source = source;
@@ -490,7 +490,7 @@ Class Specializer
 
     // A function using a nominal application of one of its own parameters
     // needs a concrete declaration before ordinary type binding can start.
-    Private Safe Function void IndexDependencies(list tokens)
+    Private Safe Function void IndexDependencies(List<Token> tokens)
     {
         int depth = 0;
         For (int i = 0; i < tokens.Count(); i++)
@@ -517,11 +517,11 @@ Class Specializer
         }
     }
 
-    Public Safe Function TemplateType ReadShape(list tokens, int start, int end)
+    Public Safe Function TemplateType ReadShape(List<Token> tokens, int start, int end)
     {
         If (start >= end) Return null;
-        list spelling = list.Create();
-        For (int i = start; i < end; i++) spelling.Add(tokens.Fetch(i));
+        List<Token> spelling = New List<Token>(end - start);
+        For (int i = start; i < end; i++) spelling.Add(tokens[i]);
         TokenKind last = K(tokens,end-1);
         If (last == TokenKind.RightBracket || last == TokenKind.Star || last == TokenKind.Question)
         {
@@ -554,7 +554,7 @@ Class Specializer
             result.Name = IO.Text.Slice(name,0,mark);
             For (int j = 0; j < request.Arguments.Count(); j++)
             {
-                list arg = [list](request.Arguments.Fetch(j));
+                List<Token> arg = request.Arguments[j];
                 result.Children.Add(This.ReadShape(arg,0,arg.Count()));
             }
             Return result;
@@ -579,14 +579,14 @@ Class Specializer
 
     Public Safe Function TemplateType Shape(string identity)
     {
-        list tokens = Angles(IO.Kinal.Compiler.Lex.Lexer.Tokenize(
+        List<Token> tokens = Angles(IO.Kinal.Compiler.Lex.Lexer.Tokenize(
             New SourceFile("<type>",identity),list.Create()));
         int end = tokens.Count();
         If (K(tokens,end-1) == TokenKind.Eof) end--;
         Return This.ReadShape(tokens,0,end);
     }
 
-    Private Safe Function void IndexSignature(list tokens, TemplateHeader header, string owner)
+    Private Safe Function void IndexSignature(List<Token> tokens, TemplateHeader header, string owner)
     {
         Token name = At(tokens,header.Name);
         string key = This.CurrentSyntax.UnitName + "|" + owner + "|" + name.Text;
@@ -645,7 +645,7 @@ Class Specializer
     Public Safe Function string Demand(TemplateSignature signature, SyntaxTree caller, list types)
     {
         This.CurrentSyntax = caller;
-        list args = list.Create();
+        List<List<Token>> args = New List<List<Token>>();
         For (int i = 0; i < types.Count(); i++)
             args.Add(([TemplateType](types.Fetch(i))).Spelling);
         string symbol = This.Request(caller.Source,signature.Name,args,signature.Owner,signature.Definition.UnitName);
@@ -653,7 +653,7 @@ Class Specializer
         Return symbol;
     }
 
-    Private Safe Function string Request(SourceFile source, Token t, list args, string owner, string definitionUnit = null, string nominalUnit = null)
+    Private Safe Function string Request(SourceFile source, Token t, List<List<Token>> args, string owner, string definitionUnit = null, string nominalUnit = null)
     {
         string key = t.Text + "__G";
         string display = t.Text + "<";
@@ -663,8 +663,8 @@ Class Specializer
             This.Error(source,t,"Wrong number of type arguments for " + t.Text);
         For (int i = 0; i < arity; i++)
         {
-            list arg = This.CanonicalArgument([list](args.Fetch(i)));
-            args.Set(i,arg);
+            List<Token> arg = This.CanonicalArgument(args[i]);
+            args[i] = arg;
             key = key + "_";
             If (i > 0) display = display + ",";
             For (int j = 0; j < arg.Count(); j++)
@@ -728,7 +728,7 @@ Class Specializer
         Return id;
     }
 
-    Private Safe Function int ReadBounds(list tokens, int i, TemplateHeader h, TypeRequest request)
+    Private Safe Function int ReadBounds(List<Token> tokens, int i, TemplateHeader h, TypeRequest request)
     {
         dict seen = dict.Create();
         While (i < h.End && !This.Failed)
@@ -748,7 +748,7 @@ Class Specializer
             bound.Definition = This.CurrentSyntax;
             bound.Site = id;
             bound.Argument = "";
-            list value = [list](request.Arguments.Fetch(index));
+            List<Token> value = request.Arguments[index];
             For (int q = 0; q < value.Count(); q++) bound.Argument = bound.Argument + At(value,q).Text;
             bound.Required = "";
             While (i < h.End && K(tokens,i) != TokenKind.LeftBrace &&
@@ -765,9 +765,9 @@ Class Specializer
         Return i;
     }
 
-    Private Safe Function list Substitute(list tokens, TemplateHeader h, TypeRequest request)
+    Private Safe Function List<Token> Substitute(List<Token> tokens, TemplateHeader h, TypeRequest request)
     {
-        list result = list.Create();
+        List<Token> result = New List<Token>(h.End - h.Start);
         bool inHeader = true;
         For (int i = h.Start; i < h.End; i++)
         {
@@ -796,7 +796,7 @@ Class Specializer
                 For (int j = 0; j < h.Parameters.Count(); j++)
                 {
                     If ([string](h.Parameters.Fetch(j)) != t.Text) Continue;
-                    list value = [list](request.Arguments.Fetch(j));
+                    List<Token> value = request.Arguments[j];
                     For (int q = 0; q < value.Count(); q++)
                     {
                         Token arg = At(value,q);
@@ -816,8 +816,8 @@ Class Specializer
         Return result;
     }
 
-    Private Safe Function void Render(SourceFile source, list tokens, int start, int end,
-        list result, int depth, int nest)
+    Private Safe Function void Render(SourceFile source, List<Token> tokens, int start, int end,
+        List<Token> result, int depth, int nest)
     {
         If (nest > 48)
         {
@@ -857,7 +857,7 @@ Class Specializer
                                 (use.DefinitionUnit != This.CurrentSyntax.UnitName ||
                                 !use.Owners.Contains(h.Free ? "" : owner))) Continue;
                             If (!use.Owners.Contains("") && !use.Owners.Contains(owner)) Continue;
-                            list instance = This.Substitute(tokens,h,use);
+                            List<Token> instance = This.Substitute(tokens,h,use);
                             This.Render(source,instance,0,instance.Count(),result,depth,nest+1);
                         }
                     }
@@ -868,12 +868,12 @@ Class Specializer
                         int j = i;
                         While (j < h.Name && K(tokens,j) != TokenKind.KwFunction)
                         {
-                            result.Add(tokens.Fetch(j));
+                            result.Add(tokens[j]);
                             j++;
                         }
-                        result.Add(tokens.Fetch(j));
+                        result.Add(tokens[j]);
                         This.Render(source,tokens,j+1,h.Name,result,depth,nest+1);
-                        For (int q = h.Name; q <= h.CloseAngle; q++) result.Add(tokens.Fetch(q));
+                        For (int q = h.Name; q <= h.CloseAngle; q++) result.Add(tokens[q]);
                         This.Render(source,tokens,h.CloseAngle+1,h.End,result,depth,nest+1);
                     }
                     i = h.End-1;
@@ -901,7 +901,7 @@ Class Specializer
                         (This.Functions.Contains(t.Text) && standalone);
                     If (generic)
                     {
-                        list args = list.Create();
+                        List<List<Token>> args = New List<List<Token>>();
                         int from = i+2;
                         int level = 0;
                         For (int j = from; j <= close; j++)
@@ -910,7 +910,7 @@ Class Specializer
                             If (j == close || (kind == TokenKind.Comma && level == 0))
                             {
                                 If (from == j) { This.Error(source,t,"Expected a type argument"); Return; }
-                                list arg = list.Create();
+                                List<Token> arg = New List<Token>(j - from);
                                 This.Render(source,tokens,from,j,arg,depth,nest+1);
                                 args.Add(arg);
                                 from = j+1;
@@ -947,7 +947,7 @@ Class Specializer
             While (file != null && !This.Failed)
             {
                 This.CurrentSyntax = file.HeaderSyntax;
-                file.Expanded = list.Create();
+                file.Expanded = New List<Token>(file.Tokens.Count());
                 This.Render(file.Source,file.Tokens,0,file.Tokens.Count(),file.Expanded,0,0);
                 file = file.Next;
             }

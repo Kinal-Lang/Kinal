@@ -1,5 +1,6 @@
 Unit Tests.Selfhost.LexerConsumer;
 
+Get IO.Collections;
 Get IO.Console;
 Get IO.GC;
 Get GC By IO.Kinal.Runtime.GarbageCollector;
@@ -16,10 +17,10 @@ Function void CollectSpellings()
 Function list MiddleSpellings(string path)
 {
     SourceFile source = IO.Kinal.Compiler.Source.SourceFile.Load(path);
-    list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, list.Create());
+    List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, list.Create());
     list chosen = list.Create();
     For (int i = 1; i < tokens.Count() - 1; i += 3)
-        chosen.Add([Token](tokens.Fetch(i)).Text);
+        chosen.Add(tokens[i].Text);
     Return chosen;
 }
 
@@ -41,17 +42,17 @@ Static Function int Main(string[] args)
     }
     SourceFile source = IO.Kinal.Compiler.Source.SourceFile.Load(args[0]);
     CollectSpellings();
-    list tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, list.Create());
+    List<Token> tokens = IO.Kinal.Compiler.Lex.Lexer.Tokenize(source, list.Create());
     list spellings = list.Create();
     For (int i = 0; i < tokens.Count(); i++)
     {
-        Token token = [Token](tokens.Fetch(i));
+        Token token = tokens[i];
         spellings.Add(IO.Kinal.Compiler.Lex.Token.HexText(token.Text));
     }
     CollectSpellings();
     For (int index = 0; index < tokens.Count(); index++)
     {
-        Token token = [Token](tokens.Fetch(index));
+        Token token = tokens[index];
         If ([string](spellings.Fetch(index)) != IO.Kinal.Compiler.Lex.Token.HexText(token.Text)) Return 2;
         IO.Console.PrintLine(IO.Kinal.Compiler.Lex.Token.MachineDump(token));
     }
