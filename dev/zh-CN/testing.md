@@ -8,7 +8,7 @@
 python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --stage0 out/selfhost/stage1/kinal --compiler out/selfhost/stage3/kinal --out-dir out/selfhost/tests
 ```
 
-测试针对同一份源码比较第一代和第三代编译器的行为，覆盖语法分析、类型检查、Native 后端、KNC 执行和命令行。结果写入 `out/selfhost/tests/results.json`。单独运行 Python 单元测试前，请把 `KINAL_VM_PATH` 指向 stage3 的 VM。
+测试针对同一份源码比较第一代和第三代编译器的行为，覆盖语法分析、类型检查、Native 后端、KNC 执行和命令行。KNC 测试覆盖已登记的 VM 程序，另有一组语言用例检查泛型、复合类型和无效输入。通过编译的程序在 stage3 的 VM 上运行，若有 stage1 的 VM，也会交叉执行。测试还检查重复编译的一致性、超级循环优化开关和指令清单。结果写入 `out/selfhost/tests/results.json`。单独运行 Python 单元测试前，请把 `KINAL_VM_PATH` 指向 stage3 的 VM。
 
 ## 原生优化回归测试
 

@@ -8,7 +8,7 @@ Run these commands from the source root after a [three-stage build](build.md). U
 python tests/selfhost/run_selfhost_tests.py --root . --stage0-role bootstrap --stage0 out/selfhost/stage1/kinal --compiler out/selfhost/stage3/kinal --out-dir out/selfhost/tests
 ```
 
-The suite compares the first and third generations of the current sources. It exercises the parser, type checker, Native backend, KNC execution and CLI. See `out/selfhost/tests/results.json` for the results. Set `KINAL_VM_PATH` to the stage3 VM before running Python unit discovery separately.
+The suite compares the first and third generations of the current sources. It exercises the parser, type checker, Native backend, KNC execution and CLI. The KNC tests cover the registered VM programs and a separate language suite with generics, aggregates and invalid inputs. The suite runs successful builds on the stage3 VM and the stage1 VM when present, checks repeated emission and exercises the superloop and listing options. See `out/selfhost/tests/results.json` for the results. Set `KINAL_VM_PATH` to the stage3 VM before running Python unit discovery separately.
 
 ## Native optimization tests
 

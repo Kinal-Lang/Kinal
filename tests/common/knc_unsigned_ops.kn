@@ -8,7 +8,7 @@ Function bool CheckU8()
     u8 two= 2;
     u8 shift= 7;
     int rawHigh= -128;
-    u8 high= rawHigh;
+    u8 high = [u8](rawHigh);
 
     Return high/ two== 64&&
            high% 3== 2&&
@@ -28,7 +28,7 @@ Function bool CheckU16()
     u16 three= 3;
     u16 shift= 15;
     int rawHigh= -32768;
-    u16 high= rawHigh;
+    u16 high = [u16](rawHigh);
 
     Return high/ 2== 16384&&
            high% three== two&&
@@ -46,7 +46,7 @@ Function bool CheckU32()
     u32 two= 2;
     u32 shift= 31;
     int rawHigh= ~2147483647;
-    u32 high= rawHigh;
+    u32 high = [u32](rawHigh);
 
     Return high/ two== 1073741824&&
            high% 3== two&&
@@ -64,7 +64,7 @@ Function bool CheckU64()
     u64 two= 2;
     u64 shift= 63;
     int rawMax= -1;
-    u64 max= rawMax;
+    u64 max = [u64](rawMax);
     u64 half= (one<< 63)- one;
 
     Return max/ 2== half&&
@@ -83,7 +83,7 @@ Function bool CheckUsize()
     usize two= 2;
     usize shift= 63;
     int rawMax= -1;
-    usize max= rawMax;
+    usize max = [usize](rawMax);
     usize half= (one<< 63)- one;
 
     Return max/ two== half&&
@@ -115,7 +115,7 @@ Function bool CheckSignedContrast()
 Static Function int Main()
 {
     int rawMax= -1;
-    u64 max= rawMax;
+    u64 max = [u64](rawMax);
     u64 one= 1;
     int branchHits= 0;
     If (max> one)

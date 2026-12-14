@@ -418,18 +418,23 @@ def main() -> int:
     results.append(check_vm_executor(compiler, root, out_dir / "vm-executor"))
     results.append(check_knc_model(compiler, root, out_dir / "knc-model", vm))
     results.append(check_string_constants(compiler, vm, out_dir / "string-constants"))
-    if args.stage0_role == "reference":
-        reference_vm = stage0.parent / ("kinalvm.exe" if os.name == "nt" else "kinalvm")
-        baseline_vm = reference_vm if reference_vm.is_file() else None
-        knc = check_knc_backend(stage0, vm, root, out_dir / "knc-registered",
-                               compiler=compiler, baseline_vm=baseline_vm, suite="registered")
-        require(knc["ok"], "registered selfhost KNC source/runtime corpus failed")
-        results.append(knc)
-        results.append(check_knc_workflow(stage0, vm, root, out_dir / "knc-workflow",
-                                         compiler=compiler, baseline_vm=baseline_vm))
-    else:
-        results.append({"name": "knc_reference_corpus", "skipped": True,
-                        "reason": "the full differential corpus needs a current reference stage0"})
+    # In bootstrap mode stage0 is stage1 built from this checkout. It can
+    # compile the current KNC corpus even when the published seed cannot.
+    reference_vm = stage0.parent / ("kinalvm.exe" if os.name == "nt" else "kinalvm")
+    baseline_vm = reference_vm if reference_vm.is_file() else None
+    knc = check_knc_backend(stage0, vm, root, out_dir / "knc-registered",
+                           compiler=compiler, baseline_vm=baseline_vm, suite="registered")
+    require(knc["ok"], "registered selfhost KNC source/runtime corpus failed")
+    results.append(knc)
+    if args.stage0_role == "bootstrap":
+        # This suite includes current language features (such as generics)
+        # that the maintenance C compiler cannot accept as a reference.
+        complete = check_knc_backend(stage0, vm, root, out_dir / "knc-language",
+                                     compiler=compiler, baseline_vm=baseline_vm, suite="all")
+        require(complete["ok"], "selfhost KNC language corpus failed")
+        results.append({**complete, "name": "knc_language"})
+    results.append(check_knc_workflow(stage0, vm, root, out_dir / "knc-workflow",
+                                     compiler=compiler, baseline_vm=baseline_vm))
 
     fixture = root / "tests" / "selfhost" / "fixtures" / "lex_basic.kn"
     lex = run([str(compiler), "lex", str(fixture)], cwd=root)
